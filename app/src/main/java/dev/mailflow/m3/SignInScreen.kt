@@ -3,8 +3,10 @@
 package dev.mailflow.m3
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +41,6 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import java.net.URI
 
 @Composable
 fun SignInScreen(vm: MailViewModel) {
@@ -85,38 +86,28 @@ fun SignInScreen(vm: MailViewModel) {
             }
         }
     }
-    var afterPermission by remember(vm) { mutableStateOf<(() -> Unit)?>(null) }
-    val localPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val proceed = afterPermission
-        afterPermission = null
-        if (granted) proceed?.invoke()
-        else vm.authError = tr("로컬 서버에 연결하려면 기기 설정에서 로컬 네트워크 접근을 허용하세요.")
+    val access = vm.localServerAccess
+    val localPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        access.complete(it)
     }
-    fun withPermission(proceed: () -> Unit) {
-        if (afterPermission != null || vm.busy) return
-        val host = runCatching { URI(serverOrigin(vm.server)).host }.getOrNull().orEmpty()
-        val local = host.endsWith(".local") ||
-            host.matches(Regex("""(?:192\.168|169\.254|10\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}""")) ||
-            host.matches(Regex("""\[(?:f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):.+]"""))
-        if (Build.VERSION.SDK_INT >= 37 && credentials && local &&
-            context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
-        ) {
-            afterPermission = proceed
+    LaunchedEffect(access.launchPending) {
+        if (Build.VERSION.SDK_INT >= 37 && access.launchPending) {
+            access.launched()
             localPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
-        } else proceed()
+        }
     }
     fun submit() {
         if (!valid) return
         focus.clearFocus()
-        withPermission { vm.signIn(secret.text.toString(), invite) }
+        vm.signIn(secret.text.toString(), invite)
     }
     fun browser(provider: String? = null) {
         focus.clearFocus()
-        withPermission { vm.startBrowserLogin(provider) { openMailBrowser(context, it) } }
+        vm.startBrowserLogin(provider) { openMailBrowser(context, it) }
     }
     fun checkPolicy(refresh: Boolean = false) {
         if (vm.server.isNotBlank() && (refresh || policy == null && !vm.policyLoading)) {
-            withPermission { vm.checkServer(refresh) }
+            vm.checkServer(refresh)
         }
     }
     LaunchedEffect(stage) {
@@ -133,7 +124,7 @@ fun SignInScreen(vm: MailViewModel) {
     }
     BackHandler(!login && !locked && stage != SignIn.RESTORE) { if (!vm.busy) vm.reset() }
     if (recovery && vm.authEntry == null && vm.authReset == null) {
-        RecoveryDialog(vm, ::withPermission) { recovery = false }
+        RecoveryDialog(vm) { recovery = false }
     }
     if (vm.authEntry != null) AuthEntryConfirmDialog(vm)
     if (vm.authReset != null) AuthResetEntryDialog(vm)
@@ -221,7 +212,7 @@ fun SignInScreen(vm: MailViewModel) {
                     Text(confirmed.email.ifBlank { tr("초대를 확인했습니다.") }, field,
                         color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
                 } else if (inviteRequired || invite.isNotBlank()) {
-                    TextButton({ withPermission { vm.checkInvite(invite) } },
+                    TextButton({ vm.checkInvite(invite) },
                         enabled = !vm.busy && vm.server.isNotBlank() && invite.isNotBlank()) {
                         Icon(Icons.Outlined.Key, null)
                         Spacer(Modifier.width(8.dp))
@@ -235,6 +226,12 @@ fun SignInScreen(vm: MailViewModel) {
             AnimatedVisibility(vm.authError.isNotBlank() || vm.notice.isNotBlank()) {
                 Text(vm.authError.ifBlank { vm.notice }, field, color = if (vm.authError.isNotBlank())
                     MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (access.denied) {
+                TextButton({
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null)))
+                }, enabled = !vm.busy) { Text(tr("시스템 설정 열기")) }
             }
             Spacer(Modifier.height(8.dp))
             if (!ssoOnly) Button({ if (stage == SignIn.RESTORE) vm.restore() else submit() }, Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -281,7 +278,7 @@ fun SignInScreen(vm: MailViewModel) {
 }
 
 @Composable
-private fun RecoveryDialog(vm: MailViewModel, submit: (() -> Unit) -> Unit, close: () -> Unit) {
+private fun RecoveryDialog(vm: MailViewModel, close: () -> Unit) {
     var email by remember { mutableStateOf("") }
     var code by remember(vm.server) { mutableStateOf("") }
     var password by remember(vm.server) { mutableStateOf("") }
@@ -307,7 +304,7 @@ private fun RecoveryDialog(vm: MailViewModel, submit: (() -> Unit) -> Unit, clos
         },
         dismissButton = { TextButton(close, enabled = !vm.busy) { Text(tr("닫기")) } },
         confirmButton = {
-            TextButton({ submit { vm.recover(email, if (reset) code else "", password, confirmation, close) } },
+            TextButton({ vm.recover(email, if (reset) code else "", password, confirmation, close) },
                 enabled = !vm.busy && vm.server.isNotBlank() && if (reset) code.isNotBlank() && password.isNotBlank() &&
                     confirmation.isNotBlank() else email.isNotBlank()
             ) { Text(if (reset) tr("변경") else tr("메일 보내기")) }

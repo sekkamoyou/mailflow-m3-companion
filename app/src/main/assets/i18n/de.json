@@ -521,7 +521,7 @@
   "로그인은 완료됐습니다. Outlook 웹 설정에서 IMAP을 켠 후 다시 연결하세요.": "Anmeldung abgeschlossen. Aktiviere IMAP in Outlook im Web und stelle die Verbindung erneut her.",
   "로그인은 완료됐습니다. 조직의 관리자에게 IMAP 사용 허용을 요청하세요.": "Anmeldung abgeschlossen. Bitte den Administrator deiner Organisation, IMAP freizuschalten.",
   "로그인은 완료됐지만 메일 서버에 연결하지 못했습니다. 이메일 계정에서 다시 연결하세요.": "Die Anmeldung war erfolgreich, aber die Verbindung zum Mailserver ist fehlgeschlagen. Verbinde das Konto unter „E-Mail-Konten“ erneut.",
-  "로컬 서버에 연결하려면 기기 설정에서 로컬 네트워크 접근을 허용하세요.": "Erlauben Sie lokalen Netzwerkzugriff in den Geräteeinstellungen, um eine Verbindung zu einem lokalen Server herzustellen.",
+  "로컬 서버에 연결하려면 앱 권한에서 ‘근처 기기’를 허용한 뒤 다시 시도하세요.": "Erlaube in den App-Berechtigungen den Zugriff auf Geräte in der Nähe und versuche erneut, eine Verbindung zum lokalen Server herzustellen.",
   "리디렉션 URI": "Weiterleitungs-URI",
   "리디렉션 URI를 비워 두면 기기 코드로 로그인합니다.": "Wenn die Weiterleitungs-URI leer bleibt, erfolgt die Anmeldung per Gerätecode.",
   "리디렉션 URI를 확인하세요.": "Überprüfen Sie den Redirect URI.",

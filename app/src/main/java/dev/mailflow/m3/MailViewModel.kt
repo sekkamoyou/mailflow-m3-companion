@@ -23,6 +23,7 @@ enum class SignIn { LOGIN, REGISTER, TOTP, EMAIL, ENROLL, LOCKED, RESTORE }
 
 class MailViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SessionStore(application)
+    internal val localServerAccess = LocalServerAccess()
     private var connection: HttpMailApi? = null
     var server by mutableStateOf(store.lastServer)
         private set
@@ -209,7 +210,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
             require(serverOrigin(server) == entry.origin) {
                 tr("이 링크는 {1} 서버용입니다. 서버 주소를 직접 입력해 확인하세요.", entry.origin)
             }
-            val api = HttpMailApi(origin)
+            val api = signInApi(origin)
             val current = policy?.takeIf { it.origin == origin } ?: api.authPolicy(origin).also { policy = it }
             require(!current.ssoOnly) { tr("이 서버에서는 통합 로그인만 사용할 수 있습니다.") }
             when (entry.type) {
@@ -251,6 +252,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     fun editServer(value: String) {
         if (value == server) return
+        localServerAccess.clearDenial()
         policyJob?.cancel()
         policyLoading = false
         policyError = ""
@@ -272,7 +274,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         policyJob = viewModelScope.launch {
             try {
                 val origin = serverOrigin(server)
-                val api = HttpMailApi(origin)
+                val api = signInApi(origin)
                 val current = api.authPolicy(origin)
                 policy = current
                 if (current.ssoOnly && stage == SignIn.REGISTER && !busy) stage = SignIn.LOGIN
@@ -286,7 +288,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     fun checkInvite(value: String) = attempt {
         verifiedInvite = null
         val origin = serverOrigin(server)
-        val api = HttpMailApi(origin)
+        val api = signInApi(origin)
         val current = policy?.takeIf { it.origin == origin } ?: api.authPolicy(origin).also { policy = it }
         require(!current.ssoOnly) { tr("이 서버에서는 통합 로그인만 사용할 수 있습니다.") }
         verifiedInvite = api.validateInvite(origin, value)
@@ -298,7 +300,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         require(provider == null || current?.providers?.any { it.slug == provider } == true) {
             tr("지원하지 않는 통합 로그인 제공자입니다.")
         }
-        val api = HttpMailApi(origin)
+        val api = signInApi(origin)
         when (api.androidAuthSupport(origin)) {
             AndroidAuthSupport.SUPPORTED -> Unit
             AndroidAuthSupport.UNSUPPORTED ->
@@ -316,7 +318,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recover(email: String, token: String, newPassword: String, confirmation: String, completed: () -> Unit) = attempt {
         browserLogin = null
-        val api = HttpMailApi(serverOrigin(server))
+        val api = signInApi(serverOrigin(server))
         if (token.isBlank()) {
             require(email.trim().matches(directoryAddress)) { tr("복구 이메일 주소를 확인하세요.") }
             api.request("POST", "/auth/forgot-password", json("email" to email.trim()))
@@ -341,7 +343,22 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         connect(api, user)
     }
 
+    private suspend fun ensureServerAccess(origin: String) {
+        if (localServerAccess.denied) {
+            localServerAccess.clearDenial()
+            policyError = ""
+            authError = ""
+        }
+        localServerAccess.ensure(getApplication(), origin)
+    }
+
+    private suspend fun signInApi(origin: String): HttpMailApi {
+        ensureServerAccess(origin)
+        return HttpMailApi(origin)
+    }
+
     private suspend fun client(origin: String, cookie: String? = null): HttpMailApi {
+        ensureServerAccess(origin)
         lateinit var api: HttpMailApi
         val trust = withContext(Dispatchers.IO) { store.trusted(origin) }
         api = HttpMailApi(origin, cookie, trust) { error ->
@@ -533,6 +550,8 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
         authReset = null
         deferredAuthEntry = null
         deferredAuthProblem = null
+        policyJob?.cancel()
+        policyLoading = false
         val sample = SampleMailbox(getApplication<Application>().resources.openRawResource(R.raw.sample_mail).use { it.readBytes() })
         mailbox = Mailbox(sample, sample.user, viewModelScope).also { it.load() }
     }
@@ -744,6 +763,9 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reset(forgetDevice: Boolean = false) {
+        policyJob?.cancel()
+        policyLoading = false
+        localServerAccess.clearDenial()
         clearLockDraft()
         logoutJob?.cancel()
         logoutJob = null
