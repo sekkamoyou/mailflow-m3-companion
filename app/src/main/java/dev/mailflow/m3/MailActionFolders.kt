@@ -100,7 +100,9 @@ internal fun moveOptions(folders: List<JSONObject>, prefs: JSONObject, accountId
         }
         val parent = if (favorite == null) folder?.let(::folderParentLabel).orEmpty() else ""
         val kind = folderKind(path, folder?.str("special_use").orEmpty(), mapping)
-        val haystack = listOfNotNull(path, label, parent, folder?.str("name"), folderName(path))
+        val delimiter = folder?.str("delimiter")?.takeIf { it.isNotBlank() } ?: "/"
+        val normalizedPath = path.split(delimiter).filter { it.isNotEmpty() }.joinToString("/")
+        val haystack = listOfNotNull(path, normalizedPath, label, parent, folder?.str("name"), folderName(path))
         if (query.isBlank() || haystack.any { it.contains(query.trim(), ignoreCase = true) }) {
             options.add(FolderOption(path, label, section, parent, kind))
         }

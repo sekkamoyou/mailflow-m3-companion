@@ -64,6 +64,106 @@ internal fun rowSenderLabel(row: JSONObject): String =
 internal fun rowDisplaySnippet(row: JSONObject, cached: String?): String =
     row.str("snippet").ifBlank { cached.orEmpty() }
 
+internal fun rowsMatchLastViewed(mobile: Boolean, current: Boolean, expanded: Boolean, lastViewed: Boolean): Boolean =
+    !mobile && !current && !expanded && lastViewed
+
+// Web MessageClassification compact, shown in the subject line of a list row: the category
+// (first when there are more than two labels), then the message's other folder paths (the
+// current folder is omitted), at most two chips and a +N overflow count.
+internal data class RowClassification(
+    val labels: List<String>,
+    val titles: List<String>,
+    val overflow: Int,
+)
+
+private fun classificationRole(folder: JSONObject, mapping: JSONObject?): String? {
+    val path = folder.str("path")
+    if (path.equals("INBOX", true)) return "inbox"
+    when (folder.str("special_use").lowercase()) {
+        "\\inbox" -> return "inbox"
+        "\\sent" -> return "sent"
+        "\\drafts" -> return "drafts"
+        "\\trash" -> return "trash"
+        "\\junk" -> return "spam"
+        "\\archive" -> return "archive"
+    }
+    if (mapping != null) for (key in listOf("sent", "drafts", "trash", "spam", "archive")) {
+        if (mapping.str(key) == path) return key
+    }
+    return null
+}
+
+private fun classificationRoleLabel(role: String): String = when (role) {
+    "inbox" -> folderName("inbox")
+    "sent" -> folderName("role:sent")
+    "drafts" -> folderName("role:drafts")
+    "trash" -> folderName("trash")
+    "spam" -> folderName("spam")
+    "archive" -> folderName("role:archive")
+    else -> role
+}
+
+private fun classificationFolderName(folder: JSONObject, mapping: JSONObject?, folders: List<JSONObject>): String {
+    val path = folder.str("path")
+    val role = classificationRole(folder, mapping)
+    if (role != null) {
+        val label = classificationRoleLabel(role)
+        val others = folders.filter { it.str("path") != path }
+        val mapped = mapping?.str(role).orEmpty()
+        val ownedByMapping = mapped.isNotEmpty() && mapped != path && others.any { it.str("path") == mapped }
+        val repeatsName = others.any {
+            it.str("name").equals(label, ignoreCase = true) && classificationRole(it, mapping) != role
+        }
+        if (label.isNotBlank() && !ownedByMapping && !repeatsName) return label
+    }
+    return folder.str("name").ifBlank { path }
+}
+
+internal fun rowClassification(
+    message: JSONObject,
+    folders: List<JSONObject> = emptyList(),
+    account: JSONObject? = null,
+): RowClassification {
+    val raw = message.opt("folder_paths")
+    val paths = when (raw) {
+        is JSONArray -> (0 until raw.length()).mapNotNull { raw.optString(it).takeIf(String::isNotBlank) }
+        is String -> if (raw.isBlank()) listOf(message.str("folder")) else {
+            runCatching { JSONArray(raw) }.getOrNull()?.let { array ->
+                (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }
+            } ?: listOf(raw)
+        }
+        else -> listOf(message.str("folder"))
+    }.filter { it.isNotBlank() }.distinct()
+    val mapping = account?.optJSONObject("folder_mappings")
+    val defaultDelimiter = folders.firstOrNull { it.str("delimiter").isNotBlank() }?.str("delimiter") ?: "/"
+    val current = message.str("folder")
+    val folderItems = paths.filter { it != current }.mapNotNull { path ->
+        val found = folders.firstOrNull { it.str("path") == path }
+        val delimiter = found?.str("delimiter")?.takeIf { it.isNotBlank() } ?: defaultDelimiter
+        val fallbackName = path.split(delimiter).lastOrNull { it.isNotEmpty() } ?: path
+        val rawName = found?.str("name").orEmpty()
+        val folder = JSONObject(found?.toString() ?: "{}")
+            .put("path", path).put("delimiter", delimiter)
+            .put("name", if (rawName.isNotBlank() && rawName != path) rawName else fallbackName)
+        if (folder.str("special_use").equals("\\All", true) && paths.size > 1) return@mapNotNull null
+        val role = classificationRole(folder, mapping)
+        val parent = if (role != null) "" else folderParentLabel(folder)
+        val name = classificationFolderName(folder, mapping, folders)
+        name to listOf(parent, name).filter { it.isNotBlank() }.joinToString(" / ")
+    }
+    val category = message.str("category")
+    val hasCategory = category in setOf("primary", "newsletter", "promotion", "automated", "social")
+    val items = mutableListOf<Pair<String, String>>()
+    if (hasCategory) {
+        val label = categories[category] ?: category
+        items.add(label to label)
+    }
+    items.addAll(folderItems)
+    if (items.isEmpty()) return RowClassification(emptyList(), emptyList(), 0)
+    val shown = items.take(if (hasCategory && items.size > 2) 1 else 2)
+    return RowClassification(shown.map { it.first }, shown.map { it.second }, (items.size - shown.size).coerceAtLeast(0))
+}
+
 // ── Selection (MA-011..019) ────────────────────────────────────────────────
 
 internal const val ROW_SELECTION_LIMIT = 500

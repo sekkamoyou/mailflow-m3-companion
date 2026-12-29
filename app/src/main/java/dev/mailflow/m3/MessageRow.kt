@@ -250,6 +250,20 @@ private fun RowTagBadge(tag: JSONObject) {
 }
 
 @Composable
+private fun RowClassificationChip(label: String, title: String) {
+    Surface(shape = MaterialTheme.shapes.extraSmall, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+        Text(
+            label,
+            Modifier.padding(horizontal = 6.dp, vertical = 2.dp).widthIn(max = 96.dp)
+                .semantics { if (title.isNotBlank() && title != label) contentDescription = title },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Modifier) {
     if (GtdInboxDone.contains(row.id)) return
     val state = rowState(mail)
@@ -258,8 +272,10 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     val expanded = mail.expandedId == row.id
     val expandable = mail.inline(row)
     val isCurrent = mail.current?.id == row.id
-    val lastViewed = !isCurrent && (state.lastViewedId == row.id ||
-        (expanded && mail.inlineMessages.any { it.id == state.lastViewedId }))
+    val configuration = LocalConfiguration.current
+    val mobile = rowsMatchMobile(with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value.toInt() })
+    val lastViewed = rowsMatchLastViewed(mobile, isCurrent, expanded,
+        state.lastViewedId == row.id || (expanded && mail.inlineMessages.any { it.id == state.lastViewedId }))
     val colors = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val unread = rowUnread(row, mail.threaded)
@@ -283,8 +299,6 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     val pointer = remember { RowPointer() }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val configuration = LocalConfiguration.current
-    val mobile = rowsMatchMobile(with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value.toInt() })
     val layoutKey = mailLayout(mail.prefs.str("layout"))
     val narrow = rowsMatchNarrowLayout(layoutKey)
     val showAvatar = rowsMatchAvatarVisible(mobile, narrow, mobileAvatars, selecting)
@@ -309,6 +323,16 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     val tags = mail.tags[row.id].orEmpty()
     val autoSpam = isAutoSpamMessage(row)
     val snoozeUntil = row.str("snooze_until")
+    val snoozeFullText = if (snoozeUntil.isNotBlank()) {
+        messageDate(snoozeUntil, full = true, clock = mail.prefs.str("timeFormat"))
+    } else ""
+    val classification = remember(
+        row.id, row.str("folder_paths"), row.str("folder"), row.str("category"), row.str("account_id"),
+        mail.folders, mail.accounts
+    ) {
+        val accountId = row.str("account_id")
+        rowClassification(row, mail.folders[accountId].orEmpty(), mail.accounts.firstOrNull { it.id == accountId })
+    }
 
     val surface by animateColorAsState(
         when {
@@ -352,14 +376,17 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
         }
     }
     fun completeGtd() {
-        if (selecting || mail.mutating) return
+        if (selecting || mail.mutating || GtdInboxDone.contains(row.id)) return
         val next = if (mail.current?.id == row.id)
             nextRowAfterRemoval(mail.messages, row.id, setOf(row.id), mail.prefs.str("afterRemove")) else null
-        scope.launch {
+        // Optimistic removal disposes this row before the request finishes.
+        mail.scope.launch {
             val outcome = gtdCompleteInboxRow(mail, row, next)
             mail.show(if (outcome.ok) outcome.notices.joinToString("\n") else outcome.error)
         }
     }
+
+    val onDone = if (gtdDoneAvailable && !selecting && !mail.mutating) ::completeGtd else null
 
     LaunchedEffect(mail.query) { mail.resetRowParityForQuery() }
     LaunchedEffect(mail.selection) { mail.syncRowSelectionState() }
@@ -519,7 +546,14 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                                         onClick = { mail.flag(listOf(row), "star", rowStarToggle(row)) },
                                         label = tr("별표 삭제"), enabled = !selecting
                                     ) { Icon(Icons.Filled.Star, null, Modifier.size(18.dp), tint = colors.primary) }
-                                    Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        Modifier.heightIn(min = 24.dp).semantics {
+                                            if (snoozeFullText.isNotBlank()) {
+                                                contentDescription = tr("다시 알림 · {1}", snoozeFullText)
+                                            }
+                                        },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         if (snoozeUntil.isNotEmpty()) {
                                             Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp),
                                                 tint = colors.onSurfaceVariant)
@@ -537,26 +571,34 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                                 }
                             }
                             Spacer(Modifier.height(3.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(row.subject, Modifier.weight(1f), style = subjectStyle,
-                                            fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (unread) colors.onSurface else colors.onSurfaceVariant,
-                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    if (showPreviews) {
-                                        Spacer(Modifier.height(3.dp))
-                                        Row(Modifier.fillMaxWidth().heightIn(min = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(snippet.replace('\n', ' ').ifBlank { "\u00a0" }, Modifier.weight(1f),
-                                                style = previewStyle, color = colors.onSurfaceVariant,
-                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(row.subject, Modifier.weight(1f), style = subjectStyle,
+                                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (unread) colors.onSurface else colors.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (classification.labels.isNotEmpty()) {
+                                        Row(
+                                            Modifier.padding(start = 4.dp).widthIn(max = 180.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            classification.labels.forEachIndexed { index, label ->
+                                                RowClassificationChip(label, classification.titles.getOrElse(index) { label })
+                                            }
+                                            if (classification.overflow > 0) RowClassificationChip(
+                                                "+${classification.overflow}",
+                                                classification.titles.joinToString(", ")
+                                            )
                                         }
                                     }
                                 }
-                                if (gtdDoneAvailable && !selecting) {
-                                    RowInlineTarget(onClick = ::completeGtd, label = tr("완료로 표시"), enabled = !mail.mutating) {
-                                        Icon(Icons.Outlined.Check, null, Modifier.size(22.dp), tint = colors.primary)
+                                if (showPreviews) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Row(Modifier.fillMaxWidth().heightIn(min = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(snippet.replace('\n', ' ').ifBlank { "\u00a0" }, Modifier.weight(1f),
+                                            style = previewStyle, color = colors.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                             }
@@ -595,7 +637,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                     HorizontalDivider(color = colors.outlineVariant)
                 }
                 if (hovered && !selecting && hoverQuickActionsEnabled(mail.prefs)) {
-                    RowHoverActions(mail, row, unread, starred, onAction = { key ->
+                    RowHoverActions(mail, unread, starred, onDone = onDone, onAction = { key ->
                         when (key) {
                             "markRead" -> mail.flag(listOf(row), "read", unread)
                             "star" -> mail.flag(listOf(row), "star", rowStarToggle(row))
@@ -610,7 +652,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
         }
         DropdownMenu(menuOpen, { menuOpen = false }) {
             RowActionMenuItems(
-                mail = mail, row = row, targets = targets, inlineCard = false, showSelect = true,
+                mail = mail, row = row, targets = targets, inlineCard = false, showSelect = true, onDone = onDone,
                 onDialog = ::openDialog, onPrint = { printRow(row) },
                 onSaveEml = {
                     val name = row.str("subject").ifBlank { tr("(제목 없음)") }.take(72)
@@ -648,6 +690,8 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
     val pointer = remember { RowPointer() }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val configuration = LocalConfiguration.current
+    val desktopPointer = pointer.mouse || configuration.touchscreen == Configuration.TOUCHSCREEN_NOTOUCH
     val gtdHover = LocalGtdHover.current
     val gtdStates = mail.gtdIndex.labels[row.id].orEmpty()
     val saveAction = attachmentSaveAction(mail.api, emptyList())
@@ -686,6 +730,7 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
                 .combinedClickable(
                     onClick = { if (!mail.rowSelectionActive()) mail.openInlineRow(row) },
                     onClickLabel = tr("메일 열기"),
+                    onDoubleClick = if (desktopPointer) ({ if (!mail.rowSelectionActive()) mail.detachRow(row) }) else null,
                     onLongClick = { menuOpen = true },
                     onLongClickLabel = tr("메일 메뉴")
                 )
@@ -719,6 +764,10 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
                     Text(row.subject, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     SpamAutoBadge(row, onClick = { openDialog("explain", listOf(row)) })
+                }
+                if (gtdStates.isNotEmpty() && mail.pluginActive("gtd") &&
+                    mail.accounts.any { it.id == row.str("account_id") && it.gtdActive && it.optBoolean("enabled", true) }) {
+                    GtdIndicatorsRow(mail.gtdIndex.info[row.id] ?: GtdMetadata(gtdStates, emptyMap(), row.str("date")))
                 }
                 if (showPreviews && snippet.isNotBlank()) {
                     Text(snippet.replace('\n', ' '), style = MaterialTheme.typography.bodySmall,

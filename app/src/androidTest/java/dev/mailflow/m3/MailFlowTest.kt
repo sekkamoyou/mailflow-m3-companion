@@ -13,6 +13,9 @@ class MailFlowTest {
     private fun text(value: String) = ui.onNodeWithText(value)
     private fun action(label: String) = ui.onNodeWithContentDescription(label).performClick()
 
+    private fun category(label: String) = ui.onNode(hasText(label) and
+        SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab))
+
     @Before fun demo() {
         ui.waitUntil(10000) { ui.onAllNodesWithText("샘플 편지함 둘러보기").fetchSemanticsNodes().isNotEmpty() }
         // The previous test's keyboard may still be sliding off screen during Activity startup.
@@ -350,9 +353,9 @@ class MailFlowTest {
         text("카테고리").performScrollTo().performClick()
         text("받은편지함 자동 분류").performScrollTo().performClick()
         androidx.test.espresso.Espresso.pressBack()
-        ui.waitUntil(5000) { text("뉴스레터").isDisplayed() }
-        text("기본").assertIsSelected()
-        text("뉴스레터").performClick()
+        ui.waitUntil(5000) { category("뉴스레터").isDisplayed() }
+        category("기본").assertIsSelected()
+        category("뉴스레터").performClick()
         text("이번 주의 전시 소식").assertIsDisplayed()
         text("디자인 검토 일정").assertDoesNotExist()
     }
@@ -370,7 +373,7 @@ class MailFlowTest {
         text("모바일 화면 설정 분리").assertDoesNotExist()
         text("받은편지함 자동 분류").performScrollTo().performClick()
         action("뒤로")
-        text("뉴스레터").performClick()
+        category("뉴스레터").performClick()
         text("이번 주의 전시 소식").assertIsDisplayed()
         text("디자인 검토 일정").assertDoesNotExist()
     }

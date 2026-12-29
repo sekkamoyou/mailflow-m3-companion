@@ -122,14 +122,14 @@ internal fun RowListSettings(mail: Mailbox) {
 @Composable
 internal fun RowHoverActions(
     mail: Mailbox,
-    row: JSONObject,
     unread: Boolean,
     starred: Boolean,
+    onDone: (() -> Unit)?,
     onAction: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val actions = hoverActionSet(mail.prefs)
-    if (actions.isEmpty()) return
+    if (actions.isEmpty() && onDone == null) return
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier,
@@ -141,6 +141,11 @@ internal fun RowHoverActions(
         Row(Modifier.padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
+            if (onDone != null) {
+                IconButton(onClick = onDone, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Outlined.Check, tr("완료로 표시"), Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                }
+            }
             actions.forEach { key ->
                 val icon: ImageVector = when (key) {
                     "markRead" -> if (unread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread
@@ -347,12 +352,13 @@ internal fun RowActionMenuItems(
     onSaveEml: () -> Unit,
     onOpen: () -> Unit,
     onDismiss: () -> Unit,
+    onDone: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val first = targets.firstOrNull() ?: row
     val single = targets.size == 1
-    val address = first.str("reply_from_email").ifBlank { first.str("from_email") }.trim()
-    val subject = first.str("reply_subject").ifBlank { first.str("subject") }.trim()
+    val address = row.str("reply_from_email").ifBlank { row.str("from_email") }.trim()
+    val subject = row.str("reply_subject").ifBlank { row.str("subject") }.trim()
     val draft = single && mail.isDraft(first)
     val anyUnread = targets.any { rowUnread(it, mail.threaded) }
     val anyUnstar = targets.any { !rowStarred(it) }
@@ -385,6 +391,9 @@ internal fun RowActionMenuItems(
             if (anyUnstar) Icons.Outlined.StarOutline else Icons.Filled.Star) {
             mail.flag(targets, "star", anyUnstar)
         })
+        if (single && onDone != null) {
+            add(RowActionItem("gtdDone", tr("완료로 표시"), Icons.Outlined.Check, action = onDone))
+        }
         if (showSelect) add(RowActionItem("select", tr("선택"), Icons.Outlined.SelectAll) {
             mail.selectOnlyRow(row)
         })
@@ -395,106 +404,102 @@ internal fun RowActionMenuItems(
         }
     }
     group {
-        if (single) {
-            add(RowActionItem("reply", tr("답장"), Icons.AutoMirrored.Outlined.Reply) {
-                mail.composeReplyFromList(first, false)
-            })
-            add(RowActionItem("replyAll", tr("전체 답장"), Icons.AutoMirrored.Outlined.ReplyAll) {
-                mail.composeReplyFromList(first, true)
-            })
-            add(RowActionItem("forward", tr("전달"), Icons.AutoMirrored.Outlined.Forward) {
-                mail.composeForwardFromRow(first)
-            })
-            add(RowActionItem("forwardAsAttachment", tr("첨부 파일로 전달"), Icons.Outlined.AttachEmail) {
-                mail.composeForwardAsAttachment(first)
-            })
-        }
+        add(RowActionItem("reply", tr("답장"), Icons.AutoMirrored.Outlined.Reply) {
+            mail.composeReplyFromList(row, false)
+        })
+        add(RowActionItem("replyAll", tr("전체 답장"), Icons.AutoMirrored.Outlined.ReplyAll) {
+            mail.composeReplyFromList(row, true)
+        })
+        add(RowActionItem("forward", tr("전달"), Icons.AutoMirrored.Outlined.Forward) {
+            mail.composeForwardFromRow(row)
+        })
+        add(RowActionItem("forwardAsAttachment", tr("첨부 파일로 전달"), Icons.Outlined.AttachEmail) {
+            mail.composeForwardAsAttachment(row)
+        })
         if (!draft) add(RowActionItem("archive", tr("보관"), Icons.Outlined.Archive) {
             mail.change(targets, "archive")
         })
         if (oneAccount) add(RowActionItem("move", tr("이동"), Icons.AutoMirrored.Outlined.DriveFileMove) {
             onDialog("move", targets)
         })
-        if (single) {
-            if (first.snoozed) {
-                add(RowActionItem("resnooze", tr("다시 알림 변경"), Icons.Outlined.Schedule) {
-                    onDialog("resnooze", targets)
-                })
-                add(RowActionItem("unsnooze", tr("다시 알림 취소"), Icons.Outlined.AlarmOff) {
-                    mail.change(targets, "unsnooze")
-                })
-            } else add(RowActionItem("snooze", tr("다시 알림"), Icons.Outlined.Schedule) {
-                onDialog("snooze", targets)
+        if (row.snoozed) {
+            add(RowActionItem("resnooze", tr("다시 알림 변경"), Icons.Outlined.Schedule) {
+                onDialog("resnooze", listOf(row))
             })
-        }
+            add(RowActionItem("unsnooze", tr("다시 알림 취소"), Icons.Outlined.AlarmOff) {
+                mail.change(listOf(row), "unsnooze")
+            })
+        } else add(RowActionItem("snooze", tr("다시 알림"), Icons.Outlined.Schedule) {
+            onDialog("snooze", listOf(row))
+        })
         add(RowActionItem("delete", tr("삭제"), Icons.Outlined.Delete, danger = true) {
             onDialog("delete", targets)
         })
     }
     group {
-        if (single) add(RowActionItem("tags", tr("태그 관리"), Icons.AutoMirrored.Outlined.Label) {
-            onDialog("tags", targets)
+        add(RowActionItem("tags", tr("태그 관리"), Icons.AutoMirrored.Outlined.Label) {
+            onDialog("tags", listOf(row))
         })
-        if (single && first.str("thread_id").isNotBlank()) {
-            add(RowActionItem("thread", tr("대화 작업"), Icons.Outlined.Forum) { onDialog("thread", targets) })
+        if (row.str("thread_id").isNotBlank()) {
+            add(RowActionItem("thread", tr("대화 작업"), Icons.Outlined.Forum) { onDialog("thread", listOf(row)) })
         }
         if (spam.action == "ham" && spam.enabled) {
             add(RowActionItem("ham", tr("스팸 해제"), Icons.Outlined.Report) { onDialog("ham", targets) })
         } else if (!spamPaths.isNullOrEmpty() && spam.action == "spam" && spam.enabled) {
             add(RowActionItem("spam", tr("스팸 신고"), Icons.Outlined.Report) { onDialog("spam", targets) })
         }
-        if (single && mail.categorized) {
-            add(RowActionItem("category", tr("분류 변경"), Icons.Outlined.Category) { onDialog("category", targets) })
-            add(RowActionItem("sender", tr("이 발신자 자동 분류"), Icons.Outlined.FilterAlt) { onDialog("sender", targets) })
+        if (mail.categorized) {
+            add(RowActionItem("category", tr("분류 변경"), Icons.Outlined.Category) { onDialog("category", listOf(row)) })
+            add(RowActionItem("sender", tr("이 발신자 자동 분류"), Icons.Outlined.FilterAlt) { onDialog("sender", listOf(row)) })
         }
-        if (single && address.matches(directoryAddress) && !isOwnMail(first, mail.accounts, mail.folders)) {
-            add(RowActionItem("block", tr("발신자 차단"), Icons.Outlined.Block) { onDialog("block", targets) })
+        if (address.matches(directoryAddress) && !isOwnMail(row, mail.accounts, mail.folders)) {
+            add(RowActionItem("block", tr("발신자 차단"), Icons.Outlined.Block) { onDialog("block", listOf(row)) })
         }
-        if (single && address.isNotBlank()) {
+        if (address.isNotBlank()) {
             add(RowActionItem("rule", tr("발신자 기준 규칙 만들기"), Icons.AutoMirrored.Outlined.Rule) {
                 mail.ruleSender = address
                 mail.page = Page.RULES
             })
         }
-        if (single && canShowUnsubscribeNotice(first, mail.unsubscribedLocally)) {
-            add(RowActionItem("unsubscribe", tr("구독 취소"), Icons.Outlined.Unsubscribe) { onDialog("unsubscribe", targets) })
+        if (canShowUnsubscribeNotice(row, mail.unsubscribedLocally)) {
+            add(RowActionItem("unsubscribe", tr("구독 취소"), Icons.Outlined.Unsubscribe) { onDialog("unsubscribe", listOf(row)) })
         }
-        if (single && !mail.api.demo) {
-            add(RowActionItem("explain", tr("스팸 판정 정보"), Icons.Outlined.Policy) { onDialog("explain", targets) })
+        if (!mail.api.demo) {
+            add(RowActionItem("explain", tr("스팸 판정 정보"), Icons.Outlined.Policy) { onDialog("explain", listOf(row)) })
         }
     }
     group {
-        if (single) add(RowActionItem("headers", tr("메일 헤더"), Icons.Outlined.Info) { onDialog("headers", targets) })
-        if (single) add(RowActionItem("saveEml", tr("원본 저장 (.eml)"), Icons.Outlined.Download) { onSaveEml() })
-        if (single) add(RowActionItem("print", tr("인쇄 및 PDF 저장"), Icons.Outlined.Print) { onPrint() })
+        add(RowActionItem("headers", tr("메일 헤더"), Icons.Outlined.Info) { onDialog("headers", listOf(row)) })
+        add(RowActionItem("saveEml", tr("원본 저장 (.eml)"), Icons.Outlined.Download) { onSaveEml() })
+        add(RowActionItem("print", tr("인쇄 및 PDF 저장"), Icons.Outlined.Print) { onPrint() })
     }
     group {
-        if (single && subject.isNotBlank()) {
+        if (subject.isNotBlank()) {
             add(RowActionItem("findSubject", tr("같은 제목의 메일 찾기"), Icons.Outlined.Search) {
                 mail.endRowSelection()
-                mail.navigate(relatedMail(first.str("account_id"), "subject", subject))
+                mail.navigate(relatedMail(row.str("account_id"), "subject", subject))
             })
             add(RowActionItem("copySubject", tr("제목 복사"), Icons.Outlined.ContentCopy) {
                 copyText(tr("제목"), subject)
             })
         }
-        if (single && address.isNotBlank()) {
+        if (address.isNotBlank()) {
             add(RowActionItem("findSender", tr("이 사람이 보낸 메일 찾기"), Icons.Outlined.PersonSearch) {
                 mail.endRowSelection()
-                mail.navigate(relatedMail(first.str("account_id"), "from", address))
+                mail.navigate(relatedMail(row.str("account_id"), "from", address))
             })
             add(RowActionItem("copySender", tr("보낸 사람 주소 복사"), Icons.Outlined.ContentCopy) {
                 copyText(tr("보낸 사람"), address)
             })
         }
         val api = mail.api as? HttpMailApi
-        if (single && api != null) {
+        if (api != null) {
             add(RowActionItem("copyLink", tr("메일 링크 복사"), Icons.Outlined.Link) {
-                copyText("MailFlow", messageLink(api.origin, first))
+                copyText("MailFlow", messageLink(api.origin, row))
             })
         }
-        if (single) add(RowActionItem("copyFolder", tr("폴더에 복사"), Icons.Outlined.ContentCopy) {
-            onDialog("copy", targets)
+        add(RowActionItem("copyFolder", tr("폴더에 복사"), Icons.Outlined.ContentCopy) {
+            onDialog("copy", listOf(row))
         })
     }
     groups.forEachIndexed { index, items ->
