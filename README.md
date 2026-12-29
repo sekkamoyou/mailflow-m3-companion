@@ -4,7 +4,7 @@ MailFlow M3 Companion is the native Android client for [MailFlow M3](https://git
 
 **Android 8.0+** · **0.4.0-alpha.2** · **AGPL-3.0**
 
-[Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide](RELEASE.md)
+[Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide in Korean](RELEASE.md)
 
 ## Install the alpha
 
@@ -36,16 +36,16 @@ This is an alpha. Start with a test mailbox. Complex HTML may look different fro
 
 ## Try it
 
-Tap **Explore sample inbox** (**샘플 편지함 둘러보기**) to try a disposable mailbox without a server. Its messages, attachments, contacts, drafts, rules and AI tools live in memory and no network request is made. A demo delivery stays in the sample mailbox. End the session with **Exit demo** (**체험 모드 종료**). Server administration, credentials, OAuth and network integrations require a real account.
+Tap **Explore sample inbox** to try a disposable mailbox without a server. Its messages, attachments, contacts, drafts, rules and AI tools live in memory and no network request is made. A demo delivery stays in the sample mailbox. End the session with **Exit demo**. Server administration, credentials, OAuth and network integrations require a real account.
 
 For a live mailbox, enter the HTTPS origin of a MailFlow M3 instance, such as `https://mail.example.org`. The server address is always user-provided and normalized to a bare origin with no path, query, fragment or userinfo. Release builds require HTTPS and a certificate trusted by Android. Debug builds additionally allow cleartext only for `localhost`, `127.0.0.1` and `10.0.2.2`. On Android 17 (API 37), sign-in requests the `ACCESS_LOCAL_NETWORK` permission before contacting a `.local`, private IPv4 or private IPv6 server host. For full functionality the origin must serve the API under `/api`, the WebSocket at `/ws`, the OAuth routes under `/oauth` and the version endpoint `/api/version`. MailFlow stores IMAP and SMTP credentials on the server.
 
 The app stores one active server origin at a time. Session cookies, remembered-device cookies, AI history slots, notification subscriptions, OAuth owner hints, invite and reset links, mail links and scheduled links are bound to that origin. The app never sends the app session or credentials to another origin. A pasted invite or reset link shows its own origin and never fills the server field automatically. A link for another origin is rejected for the current account. Live notification opt-in is also scoped to the server and signed-in user.
 
-- Hold a row or tap its avatar to select mail. Extended selection supports range and select-all up to the selection budget. Swipe left to archive or right to change read status. Configure both directions and mouse hover quick actions in **설정**. Drag selected rows onto a folder in the sidebar or drawer to move them. Undo an archive, move, spam action or deletion from the snackbar before the change reaches IMAP. The app waits briefly before committing these operations, so terminating the app during the undo window can cancel them.
+- Hold a row or tap its avatar to select mail. Extended selection supports range and select-all up to the selection budget. Swipe left to archive or right to change read status. Open **Settings** to customize both swipe directions and the quick actions shown on hover. Drag selected rows onto a folder in the sidebar or drawer to move them. Undo an archive, move, spam action or deletion from the snackbar before the change reaches IMAP. The app waits briefly before committing these operations, so terminating the app during the undo window can cancel them.
 - Tap the search field to filter messages, use search hints and operators such as `from:` and `has:attachment`, or paste a MailFlow message link from the connected server. The profile photo opens account switching. The drawer lists shortcuts, favorites and other tools. Choose a specific account and folder to switch between searching the current folder and all folders. Closing search restores the previous folder. Paginated mode has previous and next controls. The folder tree uses the server delimiter and saves expanded accounts, collapsed branches, hidden folders, favorites and drag-reordered paths.
-- Android 12 and later can use wallpaper colors. **설정 → 배경화면 색상 사용 (선택)** is an explicit opt-in and is off by default. Theme, palette presets and custom colors use the server profile by default and can be separated for mobile with **모바일 화면 설정 분리**. Screen scale is adjustable from 80 to 130 percent through display density without double-scaling system font sizes. Light, dark, system and font scaling are supported.
-- **명령 검색** (`Ctrl+K` on a hardware keyboard) searches commands, mailboxes and folders. **단축키 목록 표시** (`?`) lists bindings and **단축키 설정** lets them be changed with the same override model as the web client. The defaults include `C` for compose, `/` for search, `J` and `K` to move between messages and `Ctrl+P` for printing and PDF export. Sequence bindings time out after one second.
+- On Android 12 and later, open **Settings** and find **Display**. Turn on **Use wallpaper colors (optional)** to use colors from your wallpaper. This option is off by default. To choose a different theme or palette for your phone, turn on **Separate mobile appearance settings**. Screen scale is adjustable from 80% to 130% and respects the system font size.
+- Press `Ctrl+K` on a hardware keyboard to open **Search commands** and find commands, mailboxes or folders. Press `?` for **Show shortcut list**, then choose **Keyboard shortcuts** to change the bindings. The defaults include `C` for compose, `/` for search, `J` and `K` to move between messages and `Ctrl+P` for printing and PDF export. Sequence bindings time out after one second.
 - Android 0.4 adds settings search, an encrypted per-user AI action history, assistant results rendered from safe Markdown, AI reply context and AI writing tools, richer composer formatting, spreadsheet paste into editable tables, attachment risk warnings and preview safeguards, an isolated PDF reader with text selection on Android 15 and later, scheduled-message sections and actions, a native error recovery screen, expanded account and contact workflows and a native one-time browser OAuth outcome channel.
 
 ## Interface, keyboard and tablet layout
@@ -105,7 +105,7 @@ Provider add-account supports Gmail, Yahoo, iCloud, personal Microsoft and Micro
 
 ## Notifications and local data
 
-Enable **알림 → 실시간 메일 알림** and grant notification permission. Android displays a persistent connection notification with a stop action. The opt-in foreground service connects directly to the self-hosted server over WebSocket. It uses category priorities, notification channels, a grouped summary and at most five active alert cards. Sender and subject previews start off. Sender photos are optional and use only server-cached avatar images. Locking the app or signing out pauses the service, removes every pending notification action and clears alerts. Signing out also removes the saved session and local alert opt-in.
+After signing in, open **Settings** → **Notifications**, turn on **Live mail notifications** and grant notification permission. Android displays a persistent connection notification with a stop action. The opt-in foreground service connects directly to the self-hosted server over WebSocket. It uses category priorities, notification channels, a grouped summary and at most five active alert cards. Sender and subject previews start off. Sender photos are optional and use only server-cached avatar images. Locking the app or signing out pauses the service, removes every pending notification action and clears alerts. Signing out also removes the saved session and local alert opt-in.
 
 The notification transport has deliberate platform limits.
 
@@ -143,7 +143,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Use a dedicated, signed-out phone emulator for `./gradlew connectedDebugAndroidTest`. Device tests cover sample mail, editor and rich-text behavior, message actions, settings, administrator forms, login callback validation, attachment previews, assistant history and other UI flows. For a development server on port 3000, run `adb reverse tcp:3000 tcp:3000` and enter `http://127.0.0.1:3000` in a debug build. The only debug cleartext exceptions are localhost, 127.0.0.1 and 10.0.2.2.
 
-`./gradlew lintRelease assembleRelease` creates an optimized unsigned release APK under `app/build/outputs/apk/release/`. Use a private release key for distribution. Signing is opt-in through the environment variables in [RELEASE.md](RELEASE.md), and release builds never fall back to the debug key. Signing keys, local SDK files, temporary test artifacts and account data are excluded from source archives.
+`./gradlew lintRelease assembleRelease` creates an optimized unsigned release APK under `app/build/outputs/apk/release/`. Use a private release key for distribution. Signing is opt-in through the environment variables in [RELEASE.md](RELEASE.md) (in Korean). Release builds never fall back to the debug key. Signing keys, local SDK files, temporary test artifacts and account data are excluded from source archives.
 
 ## License and credits
 
