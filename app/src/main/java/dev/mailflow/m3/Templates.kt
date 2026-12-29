@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -132,7 +133,9 @@ internal suspend fun fillDeferredNames(api: MailApi, form: MailForm, recipient: 
 
 @Composable
 fun TemplatesScreen(mail: Mailbox, back: () -> Unit) {
-    TemplatesLibrary(mail.api, back)
+    val entry = LocalSettingsEntry.current
+    val startNew = rememberSaveable { mutableStateOf(entry == "templates-new") }
+    TemplatesLibrary(mail.api, back, initialNew = startNew.value)
 }
 
 @Composable
@@ -191,7 +194,7 @@ private fun TemplateVariableActions(enabled: Boolean, onInsert: (String) -> Unit
 @Composable
 internal fun TemplatesLibrary(
     api: MailApi, back: () -> Unit, form: MailForm? = null, insert: ((Snippet) -> Unit)? = null,
-    selection: TextRange? = null, plainText: Boolean = false
+    selection: TextRange? = null, plainText: Boolean = false, initialNew: Boolean = false
 ) {
     val demo = if (api.demo) demos.getOrPut(api) {
         mutableListOf(json("id" to "greeting", "name" to tr("일정 확인"), "subject" to tr("일정 확인 요청"),
@@ -199,8 +202,8 @@ internal fun TemplatesLibrary(
     } else null
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var initial by remember { mutableStateOf<Snippet?>(null) }
-    var edit by remember { mutableStateOf<Snippet?>(null) }
+    var initial by remember { mutableStateOf<Snippet?>(if (initialNew) Snippet() else null) }
+    var edit by remember { mutableStateOf<Snippet?>(if (initialNew) Snippet() else null) }
     var busy by remember { mutableStateOf(false) }
     var disabled by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }

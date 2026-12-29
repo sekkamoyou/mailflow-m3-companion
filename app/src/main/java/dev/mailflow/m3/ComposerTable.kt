@@ -5,6 +5,15 @@ import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 
 /** Keep the original table around. Editing a cell must not reconstruct its neighbours. */
+// Quick table sizes insert immediately, like the web table popover, with a header row.
+internal val COMPOSE_TABLE_PRESETS = listOf(2 to 2, 3 to 3, 3 to 4, 4 to 4)
+
+internal fun newTableMarkup(rows: Int, columns: Int): String {
+    val r = rows.coerceIn(1, ComposerTable.MAX_ROWS)
+    val c = columns.coerceIn(1, ComposerTable.MAX_COLUMNS)
+    return ComposerTable.blank(r, c).render(r, c, emptyMap())
+}
+
 internal data class ComposerTable(
     val cells: List<List<String>>,
     val markup: String? = null,

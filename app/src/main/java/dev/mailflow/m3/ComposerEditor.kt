@@ -257,6 +257,7 @@ internal fun FormattingBar(
     compactHeader: Boolean = false,
     onAttach: (() -> Unit)? = null,
     signatureControl: (@Composable () -> Unit)? = null,
+    sourceState: MutableState<Boolean>? = null,
     composeMoreActions: (@Composable () -> Unit)? = null
 ) {
     if (plainText) return
@@ -304,7 +305,9 @@ internal fun FormattingBar(
     var link by remember { mutableStateOf<String?>(null) }
     var styles by remember { mutableStateOf(false) }
     var table by remember { mutableStateOf(false) }
-    var source by remember { mutableStateOf(false) }
+    var tablePick by remember { mutableStateOf(false) }
+    val localSource = remember { mutableStateOf(false) }
+    var source by (sourceState ?: localSource)
     var emoji by remember { mutableStateOf(false) }
     var headingMenu by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
@@ -419,6 +422,13 @@ internal fun FormattingBar(
     fun toggleCodeBlock() {
         release()
         change(document.block(Format.CODEBLOCK, start, end))
+    }
+    fun insertTablePreset(rows: Int, columns: Int) {
+        release()
+        val part = MailDocument("▦", listOf(Mark(0, 1, Format.TABLE, newTableMarkup(rows, columns))))
+        change(cursor.insert(document, part))
+        tablePick = false
+        table = false
     }
     fun insertRule() {
         release()
@@ -574,7 +584,7 @@ internal fun FormattingBar(
             pasteClipboard()
         },
         M3FormatTool("table", Icons.Outlined.TableChart, tr("표 삽입")) {
-            savedRange = cursor.selection; table = true
+            savedRange = cursor.selection; tablePick = true
         },
         M3FormatTool("source", Icons.Outlined.Source, tr("HTML 편집"), selected = source) {
             savedRange = cursor.selection; source = true
@@ -738,6 +748,22 @@ internal fun FormattingBar(
         change(it)
         source = false
     }
+    if (tablePick) AlertDialog(
+        onDismissRequest = { release(); tablePick = false },
+        title = { Text(tr("표 삽입")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for ((rows, columns) in COMPOSE_TABLE_PRESETS) {
+                        FilterChip(false, { insertTablePreset(rows, columns) }, { Text("${rows}×${columns}") })
+                    }
+                }
+                TextButton({ release(); tablePick = false; table = true }) { Text(tr("직접 지정")) }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton({ release(); tablePick = false }) { Text(tr("취소")) } }
+    )
     if (table) TableEditor(remember { ComposerTable.blank() }, { release(); table = false }) {
         release()
         val part = MailDocument("▦", listOf(Mark(0, 1, Format.TABLE, it)))

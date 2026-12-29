@@ -116,8 +116,14 @@ class ComposerEditorTest {
         } }
         ui.waitUntil(10000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 3 }
         ui.onNodeWithContentDescription("서식").assertIsDisplayed()
+        // New messages initially focus To. Wait for that transition, then move focus
+        // to the body before asking the input service to select its contents.
+        ui.waitUntil(5000) { ui.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        val body = ui.onNodeWithText("Studio")
+        body.performSemanticsAction(SemanticsActions.RequestFocus)
+        body.assertIsFocused()
         val selection = TextRange(0, 6)
-        ui.onNodeWithText("Studio").performTextInputSelection(selection)
+        body.performTextInputSelection(selection)
         ui.onNodeWithText("Studio").assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, selection))
         ui.onNodeWithContentDescription("굵게").performSemanticsAction(SemanticsActions.OnClick)
             .assertIsOn()

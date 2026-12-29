@@ -295,9 +295,9 @@ internal fun TableEditor(table: ComposerTable, dismiss: () -> Unit, apply: (Stri
                 if (table.markup == null && table.canResize) {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        for ((r, c) in listOf(2 to 2, 3 to 3, 3 to 4, 4 to 4)) {
+                        for ((r, c) in COMPOSE_TABLE_PRESETS) {
                             FilterChip(rows == r && cols == c, {
-                                rows = r; cols = c; pendingFocus = null
+                                apply(ComposerTable.blank(r, c).render(r, c, emptyMap()))
                             }, { Text("${r}×${c}") })
                         }
                     }
