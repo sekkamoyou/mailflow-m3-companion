@@ -1,0 +1,30 @@
+<style>
+  .receipt { width:640px;max-width:100%;margin:auto;border-collapse:collapse;font:14px/1.5 Arial,sans-serif;color:#182e36;background:#fff; }
+  .receipt td {padding:14px}
+  .receipt .head {background:#163447;color:#fff;font-size:20px;font-weight:bold}
+  .receipt .head img {vertical-align:middle;margin-right:12px}
+  .receipt .summary {background:#e3f4ee;color:#145b49}
+  .receipt .line td {border-bottom:1px solid #bed4db}
+  .receipt .total {text-align:right;font-weight:bold}
+  .receipt .wide {display:block}
+  .receipt .narrow {display:none}
+  @media screen and (max-width:480px) {
+    .receipt .wide {display:none}
+    .receipt .narrow {display:block}
+    .receipt td {padding:9px}
+  }
+</style>
+<table class="receipt" width="640" role="presentation" cellpadding="0" cellspacing="0">
+ <tr><td class="head" colspan="2"><img width="28" height="28" alt="Logo" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAIAAAD9b0jDAAAAJElEQVR4nGP4tcmA6ohh1NBRQ0cNHTV01NBRQ0cNHTV0ZBgKAEOwsgy1m/LHAAAAAElFTkSuQmCC">Studio Paper</td></tr>
+ <tr><td colspan="2"><strong>주문이 완료됐어요</strong>
+   <div class="wide">주문 번호 SP-2041 · 12월 29일</div><div class="narrow">SP-2041 · 12월 29일</div>
+ </td></tr>
+ <tr><td colspan="2" style="padding:0">
+   <table width="100%" cellspacing="0" style="font-size:14px">
+    <tr class="line"><td>디자인 노트 A5</td><td>2개</td><td align="right">18,000원</td></tr>
+    <tr class="line"><td>수성 펜</td><td>1개</td><td align="right">3,000원</td></tr>
+   </table>
+ </td></tr>
+ <tr class="summary"><td>결제 금액</td><td class="total">21,000원</td></tr>
+ <tr><td colspan="2" align="center"><a href="https://example.invalid/order" style="display:inline-block;border-radius:8px;background:#155f97;color:white;padding:10px 30px;text-decoration:none">주문 확인</a></td></tr>
+</table>

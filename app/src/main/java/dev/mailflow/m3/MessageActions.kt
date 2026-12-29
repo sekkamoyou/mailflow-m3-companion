@@ -3,6 +3,7 @@ package dev.mailflow.m3
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -23,6 +24,8 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -67,16 +70,26 @@ fun Reader(mail: Mailbox, message: JSONObject) {
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().pointerInput(message.id, view) {
         var distance = 0f
+        var consumed = false
         detectHorizontalDragGestures(
-            onDragStart = { distance = 0f; drag = 0f },
+            onDragStart = { distance = 0f; drag = 0f; consumed = false },
             onDragEnd = {
                 drag = 0f
-                if (m3ReaderSwipeAccepted(distance, size.width)) {
+                if (m3ReaderSwipeCommit(distance, size.width, consumed)) {
                     (if (distance < 0) next else previous)?.let { mail.open(it) }
                 }
             },
             onDragCancel = { distance = 0f; drag = 0f }
-        ) { _, delta -> distance += delta; drag = distance }
+        ) { change, delta ->
+            if (change.isConsumed) {
+                consumed = true
+                distance = 0f
+                drag = 0f
+            } else {
+                distance += delta
+                drag = distance
+            }
+        }
     }) {
         M3ReaderBackBar(
             subject = m3ReaderHeaderSubject(message, resolvedSubject),
@@ -162,6 +175,7 @@ private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JS
     val rows = remember(sourceRows) { readerConversationRows(sourceRows) }
     if (rows.size < 2) return
     val context = LocalContext.current
+    val screenHeightDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp().value.toInt() }
     val scope = rememberCoroutineScope()
     var expanded by remember { mutableStateOf(false) }
     var openBodies by remember(rows.map { it.id }) { mutableStateOf(setOf<String>()) }
@@ -333,7 +347,10 @@ private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JS
                             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
                         if (open) {
-                            Surface(Modifier.fillMaxWidth().height(320.dp), shape = MaterialTheme.shapes.small) {
+                            val cardBodyHeight = remember(body, screenHeightDp) {
+                                m3ConversationBodyHeightDp(body, screenHeightDp).dp
+                            }
+                            Surface(Modifier.fillMaxWidth().height(cardBodyHeight), shape = MaterialTheme.shapes.small) {
                                 MessageContent(mail.api, row, body, { mail.openMailtoTarget(it) }, Modifier.fillMaxSize(),
                                     mail = mail, showHeaderTags = false,
                                     onRetryBody = { mail.open(row) },
@@ -503,19 +520,22 @@ private fun MessageActions(
             val shortcutKeys = if (draft) listOf("move", "star", "delete") else if (aiReply && maxWidth >= 840.dp) listOf("aiReply") + M3_READER_SHORTCUT_KEYS
                 else M3_READER_SHORTCUT_KEYS
             val shortcutActions = shortcutKeys.mapNotNull { key -> actions.firstOrNull { it.key == key } }
-            // Fixed controls: reply split (2 x 48dp) or draft edit button, archive, More.
-            val fixedWidthDp = 192f
-            val availableDp = (maxWidth.value - 8f - fixedWidthDp).toInt().coerceAtLeast(0)
+            // Web mobile toolbar: reply split (2 x 48dp + 2dp gap) or draft edit button, archive,
+            // shortcuts at a 48dp pitch, then More. State remains surface with an outline-variant
+            // divider, matching the 0.10.0 reader toolbar.
+            val availableDp = if (draft) (maxWidth.value - 176f).toInt().coerceAtLeast(0)
+                else m3ReaderToolbarAvailableDp(maxWidth.value)
             val slots = m3ReaderShortcutSlots(availableDp, M3_READER_TOOLBAR_SLOT_DP, shortcutActions.size)
             val shown = shortcutActions.take(slots)
             val shownKeys = shown.map { it.key }.toSet() + "archive"
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).heightIn(min = 56.dp),
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).height(64.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (draft) {
                     FilledTonalButton(
                         onClick = { mail.compose("draft") },
                         enabled = !mail.mutating,
-                        modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 168.dp),
+                        modifier = Modifier.heightIn(min = 40.dp).widthIn(max = 168.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         Icon(Icons.Outlined.Edit, tr("임시 메일 편집"))
@@ -535,7 +555,7 @@ private fun MessageActions(
                 }
                 Spacer(Modifier.weight(1f))
                 Box {
-                    BarIcon(Icons.Outlined.MoreVert, tr("더보기"), !mail.mutating) { menu = true }
+                    BarIcon(Icons.Outlined.MoreHoriz, tr("더보기"), !mail.mutating) { menu = true }
                     DropdownMenu(menu, { menu = false }) {
                         actions.filterNot { it.key in shownKeys }.forEach { action ->
                             DropdownMenuItem(text = { Text(action.label) }, leadingIcon = { Icon(action.icon, null) },
@@ -543,6 +563,8 @@ private fun MessageActions(
                         }
                     }
                 }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         } else {
             val available = maxWidth - 136.dp

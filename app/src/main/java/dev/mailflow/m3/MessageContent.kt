@@ -39,6 +39,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -264,7 +265,7 @@ fun MessageContent(
     var darkBody by rememberSaveable(darkEnabled) { mutableStateOf(darkEnabled) }
     val empty = shown.str("html").isBlank() && shown.str("text").isBlank()
     var contrastFallback by remember(shown, plain, darkBody) { mutableStateOf(false) }
-    val wantDark = darkTheme && darkBody && !contrastFallback
+    val wantDark = darkTheme && darkBody && !contrastFallback && !shown.optBoolean("lightOnly")
     val lightPaper = darkTheme && !wantDark
     val paper = if (lightPaper) remember { lightColorScheme() } else MaterialTheme.colorScheme
     val translation = rememberAiTranslation(api, message, shown, plain)
@@ -277,21 +278,43 @@ fun MessageContent(
     }
     val allowProxy = shown.optBoolean("remoteImagesProxied") && !shown.optBoolean("remoteImagesBlocked") && proxyAllowed
     val scroll = rememberLazyListState()
-    val blocks by produceState<List<ReaderBlock>?>(null, displayed, paper, plain, allowProxy, empty) {
-        value = null
-        if (empty && !plain) {
-            value = emptyList()
-            return@produceState
+    val html = displayed.str("html")
+    var htmlFailed by remember(displayed, allowProxy) { mutableStateOf(false) }
+    val showDocument = !plain && !empty && !htmlFailed && html.isNotBlank() && search.isBlank()
+    // An envelope change must drop the previous WebView immediately, before a
+    // coroutine starts building the replacement (including on an image revoke).
+    val document by key(displayed, showDocument, wantDark, paper, allowProxy) {
+        produceState<String?>(null) {
+            if (!showDocument) return@produceState
+            fun color(value: Color) = "#%06x".format(value.toArgb() and 0xffffff)
+            val prepared = withContext(Dispatchers.Default) {
+                if (html.length > 8_000_000 || html.count { it == '<' } > 50_000) return@withContext null
+                try {
+                    mailHtmlDocument(html, message.id, allowProxy, wantDark, displayed.str("darkCss"),
+                        shown.optBoolean("lightOnly"), color(paper.surface), color(paper.onSurface), color(paper.primary))
+                } catch (_: IllegalArgumentException) { null }
+            }
+            if (prepared.isNullOrBlank()) htmlFailed = true else value = prepared
         }
-        val source = displayed
-        val html = if (plain) "" else source.str("html")
-        val result = withContext(Dispatchers.Default) {
-            readerBlocks(html, source.str("text"), source.str("snippet").ifBlank { message.str("snippet") }, message.id,
-                allowProxy, paper.primary, paper.surface, paper.onSurface) { destination = it }
+    }
+    // Text-only mail, in-body search, and devices without a usable WebView keep
+    // the selectable native reader. Do not parse a rich document twice on open.
+    val blocks by key(displayed, paper, plain, allowProxy, empty, showDocument, selectAll) {
+        produceState<List<ReaderBlock>?>(null) {
+            if (empty && !plain || showDocument && !selectAll) {
+                value = emptyList()
+                return@produceState
+            }
+            val source = displayed
+            val result = withContext(Dispatchers.Default) {
+                readerBlocks(if (plain) "" else html, source.str("text"),
+                    source.str("snippet").ifBlank { message.str("snippet") }, message.id,
+                    allowProxy, paper.primary, paper.surface, paper.onSurface) { destination = it }
+            }
+            if (!showDocument && wantDark && paper.surface.luminance() < .35f &&
+                readerContrastIssue(result, paper.surface, paper.onSurface)) contrastFallback = true
+            value = result
         }
-        if (wantDark && paper.surface.luminance() < .35f &&
-            readerContrastIssue(result, paper.surface, paper.onSurface)) contrastFallback = true
-        value = result
     }
     val fullText = remember(blocks, shown, plain) {
         blocks?.let { readerBodyText(it) }.orEmpty().ifBlank {
@@ -321,7 +344,12 @@ fun MessageContent(
         }
     }
     val tables = remember(blocks) {
-        blocks.orEmpty().mapNotNull { (it as? ReaderText)?.table?.group }.distinct().associateWith { ScrollState(0) }
+        buildMap<Int, ReaderTableState> {
+            blocks.orEmpty().forEachIndexed { index, block ->
+                val group = (block as? ReaderText)?.table?.group
+                if (group != null) getOrPut(group) { ReaderTableState(index) }
+            }
+        }
     }
     val searchResult = remember(blocks, search, matchCase) {
         readerSearch(blocks.orEmpty(), search, matchCase)
@@ -383,7 +411,7 @@ fun MessageContent(
                     plain = plain, togglePlain = { plain = !plain },
                     darkBody = if (darkTheme) darkBody else null, toggleDark = { darkBody = !darkBody },
                     onSaveRaw = { save("/mail/messages/${encode(message.id)}/raw.eml", "${subject.take(72)}.eml") },
-                    canSelectAll = blocks != null && fullText.isNotBlank(),
+                    canSelectAll = showDocument || (blocks != null && fullText.isNotBlank()),
                     onSelectAll = { selectAll = true },
                     contrastFallback = contrastFallback,
                     onSpamExplain = mail?.let { { showSpamExplain = true } },
@@ -397,7 +425,8 @@ fun MessageContent(
                 if (!plain) MessageImageControls(api, mail, message, shown) { shown = it }
                 if (files.isNotEmpty()) AttachmentList(api, message.id, files, !saving, save)
                 Spacer(Modifier.height(16.dp))
-                if (blocks == null && !empty) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (!empty && (if (showDocument) document == null else blocks == null))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
             if (plainTruncated) item(key = "plain-truncated") {
@@ -415,7 +444,14 @@ fun MessageContent(
                     }
                 }
             }
-            itemsIndexed(blocks.orEmpty()) { index, block ->
+            val rendered = document
+            if (showDocument && rendered != null) item(key = "mail-document") {
+                DisableSelection {
+                    MailHtmlView(rendered, api, message.id, allowProxy,
+                        onLink = { destination = it }, onFailure = { htmlFailed = true })
+                }
+            }
+            if (!showDocument) itemsIndexed(blocks.orEmpty()) { index, block ->
                 val paperPadding = if (lightPaper) 12.dp else 0.dp
                 val blockMatches = remember(matches, index) {
                     matches.mapIndexedNotNull { matchIndex, item ->
@@ -432,7 +468,7 @@ fun MessageContent(
                                 InlineImage(api, block) { destination = it }
                             }
                             is ReaderText -> ReaderParagraph(block, blockMatches, currentMatch,
-                                paper, block.table?.let { tables[it.group] })
+                                paper, block.table?.let { tables[it.group] }, index)
                         }
                     }
                 }
@@ -472,7 +508,7 @@ fun MessageContent(
     if (headers) HeaderDialog(api, message, onSubjectResolved = { resolvedSubject = it; onSubjectResolved(it) }) {
         headers = false
     }
-    if (selectAll) SelectAllDialog(fullText) { selectAll = false }
+    if (selectAll && blocks != null) SelectAllDialog(fullText) { selectAll = false }
     if (fullPlainView) PagedTextDialog(tr("전체 텍스트"), plainSource, { fullPlainView = false }) {
         saveFullPlain.launch("mailflow-message.txt")
     }
@@ -546,9 +582,14 @@ private fun readerTableCellStyle(base: androidx.compose.ui.text.TextStyle, scale
     return base.copy(fontSize = size.sp, lineHeight = (size * 1.35f).sp)
 }
 
+private class ReaderTableState(val firstRow: Int) {
+    val scroll = ScrollState(0)
+    var originalWidth by mutableStateOf(false)
+}
+
 @Composable
 private fun ReaderParagraph(block: ReaderText, matches: List<Pair<Int, IntRange>>, currentMatch: Int?,
-                           colors: ColorScheme, scroll: ScrollState?) {
+                           colors: ColorScheme, tableState: ReaderTableState?, index: Int) {
     val marked = remember(matches, currentMatch, block, colors) {
         if (matches.isEmpty()) block.value else AnnotatedString.Builder(block.value).apply {
             for ((matchIndex, range) in matches) {
@@ -561,11 +602,12 @@ private fun ReaderParagraph(block: ReaderText, matches: List<Pair<Int, IntRange>
     }
     val currentRange = matches.firstOrNull { it.first == currentMatch }?.second
     val table = block.table
-    var originalWidth by remember(table?.group) { mutableStateOf(false) }
-    if (table == null || scroll == null) {
+    if (table == null || tableState == null) {
         BodyText(marked, block.alignment, currentRange?.first, Modifier.fillMaxWidth(),
             MaterialTheme.typography.bodyLarge.withReaderDirection(block.direction))
     } else BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val scroll = tableState.scroll
+        val originalWidth = tableState.originalWidth
         val unit = readerTableUnitWidth(maxWidth, table.columns, originalWidth)
         val tableWidth = if (originalWidth) unit * table.columns else maxWidth
         val canOverflow = readerTableHasOverflow(maxWidth, table.columns)
@@ -583,12 +625,12 @@ private fun ReaderParagraph(block: ReaderText, matches: List<Pair<Int, IntRange>
             }
         }
         Column(Modifier.fillMaxWidth()) {
-            if (canOverflow) DisableSelection {
+            if (canOverflow && tableState.firstRow == index) DisableSelection {
                 Row(Modifier.fillMaxWidth().padding(bottom = 4.dp),
                     horizontalArrangement = Arrangement.End) {
                     FilterChip(
                         selected = originalWidth,
-                        onClick = { originalWidth = !originalWidth },
+                        onClick = { tableState.originalWidth = !originalWidth },
                         label = { Text(tr("원래 너비")) },
                     )
                 }
@@ -746,7 +788,7 @@ private fun SenderIdentity(sender: String, email: String) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val small = MaterialTheme.typography.bodySmall
     Column {
-        Text(sender, style = MaterialTheme.typography.titleMedium)
+        Text(sender, style = MaterialTheme.typography.titleSmall)
         if (email.isNotBlank() && email != sender) {
             Text(email, style = small, color = muted)
         }
@@ -764,7 +806,7 @@ private fun SenderDate(
         horizontalAlignment = if (compact) Alignment.Start else Alignment.End
     ) {
         Text(date, style = small, color = muted)
-        if (accountName.isNotBlank() || account.isNotBlank()) {
+        if (accountName.isNotBlank() || account.isNotBlank() && !compact) {
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.size(6.dp).background(accountColor ?: MaterialTheme.colorScheme.primary, CircleShape))
@@ -803,12 +845,11 @@ private fun SenderInfo(
     val dateText = messageDate(message.str("date"), clock = clock)
     Surface(
         Modifier.fillMaxWidth().padding(top = 8.dp),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        color = MaterialTheme.colorScheme.surface
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 10.dp),
+                Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 Column(Modifier.weight(1f)) {
@@ -818,7 +859,7 @@ private fun SenderInfo(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SelectionContainer {
-                            Text(subjectText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(subjectText, style = MaterialTheme.typography.titleLarge)
                         }
                         for (label in folders) M3ReaderChip(label)
                         categoryLabel?.let {
@@ -838,9 +879,9 @@ private fun SenderInfo(
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val compactSender = maxWidth <= 380.dp
+                val compactSender = maxWidth < 560.dp
+                Column(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth().clickable { expanded = !expanded }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -853,7 +894,6 @@ private fun SenderInfo(
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         if (compactSender) {
                             SenderIdentity(sender, email)
-                            SenderDate(dateText, accountName, account, accountColor, compact = true)
                         } else {
                             Row(verticalAlignment = Alignment.Top) {
                                 Column(Modifier.weight(1f)) { SenderIdentity(sender, email) }
@@ -867,7 +907,8 @@ private fun SenderInfo(
                             Text("${tr("원래 발신자")}  $forwarded" + forwardedVia.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
                                 style = small, color = muted)
                         }
-                        Text(tr("받는 사람  {1}", addresses(to, compact = true).ifBlank { account }), style = small,
+                        val recipients = addresses(to, compact = true).ifBlank { account }
+                        if (recipients.isNotBlank()) Text(tr("받는 사람  {1}", recipients), style = small,
                             color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val ccText = addresses(cc, compact = true)
                         if (ccText.isNotBlank()) {
@@ -884,6 +925,10 @@ private fun SenderInfo(
                     }
                     Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                         if (expanded) tr("상세 정보 접기") else tr("상세 정보 펼치기"), tint = muted)
+                }
+                if (compactSender) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+                    SenderDate(dateText, accountName, account, accountColor, compact = true)
+                }
                 }
             }
             AnimatedVisibility(expanded) {

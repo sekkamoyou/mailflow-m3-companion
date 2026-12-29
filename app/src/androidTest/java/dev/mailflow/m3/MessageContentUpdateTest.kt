@@ -9,7 +9,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import java.io.OutputStream
 import org.json.JSONObject
@@ -86,21 +86,24 @@ class MessageContentUpdateTest {
             "from_email" to "sender@example.org",
             "date" to "2026-01-02T03:04:05Z"
         )
+        val browser = MailFrameProbe { ui.waitForIdle() }
         ui.setContent {
+            browser.root = LocalView.current
             MaterialTheme {
                 MessageContent(
                     api = api, message = message,
-                    body = json("html" to """<p dir="rtl">مرحبا بالعالم</p><ul dir="ltr"><li>List item</li></ul>"""),
+                    body = json("html" to """<p dir="rtl"><span style="background:#e21748">مرحبا بالعالم</span></p><ul dir="ltr"><li><span style="background:#1252ce">List item</span></li></ul>"""),
                     onCompose = {}
                 )
             }
         }
-        ui.waitUntil(10000) {
-            ui.onAllNodesWithText("مرحبا بالعالم", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        browser.assertPixels("RTL paragraph and LTR list") { bm, area ->
+            val rtl = bm.colorBounds(area, 0xe21748)
+            val ltr = bm.colorBounds(area, 0x1252ce)
+            !rtl.isEmpty && !ltr.isEmpty && rtl.centerX() > area.centerX() &&
+                ltr.centerX() < area.centerX() && rtl.bottom < ltr.top
         }
-        val rtl = layoutResult(ui.onNodeWithText("مرحبا بالعالم", useUnmergedTree = true))
-        assertEquals(ResolvedTextDirection.Rtl, rtl.getParagraphDirection(0))
-        val list = layoutResult(ui.onNodeWithText("• List item", useUnmergedTree = true))
-        assertEquals(ResolvedTextDirection.Ltr, list.getParagraphDirection(0))
+        browser.assertInDocument("مرحبا بالعالم")
+        browser.assertInDocument("List item")
     }
 }

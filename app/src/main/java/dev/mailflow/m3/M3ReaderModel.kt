@@ -67,3 +67,30 @@ internal fun readerConversationRows(messages: List<JSONObject>): List<JSONObject
 
 internal fun m3ReaderSwipeAccepted(distance: Float, paneWidth: Int): Boolean =
     paneWidth > 0 && distance.isFinite() && kotlin.math.abs(distance) >= paneWidth / 2f
+
+// Web mobile reader toolbar geometry: 8dp side padding, the 48+2+48 reply split, archive and More.
+// The shortcut buttons fill the space between the fixed archive button and More at a 48dp pitch.
+internal const val M3_READER_TOOLBAR_PADDING_DP = 8
+internal const val M3_READER_SPLIT_WIDTH_DP = 98
+internal const val M3_READER_FIXED_TOOLBAR_DP = 194
+
+internal fun m3ReaderToolbarAvailableDp(widthDp: Float): Int =
+    (widthDp - M3_READER_TOOLBAR_PADDING_DP * 2f - M3_READER_FIXED_TOOLBAR_DP).toInt().coerceAtLeast(0)
+
+// A horizontal scroll inside the message body consumes the drag before the reader sees it.
+internal fun m3ReaderSwipeCommit(distance: Float, paneWidth: Int, consumed: Boolean): Boolean =
+    !consumed && m3ReaderSwipeAccepted(distance, paneWidth)
+
+// Conversation cards have no fixed 320dp window. Estimate the room needed for the card body,
+// growing with the message and capping at 70% of the screen so long bodies scroll inside the card.
+internal fun m3ConversationBodyHeightDp(body: JSONObject, screenHeightDp: Int): Int {
+    val text = body.str("text").ifBlank {
+        body.str("html").replace(Regex("""<[^>]*>"""), " ")
+    }
+    val lines = text.split('\n').sumOf { line ->
+        if (line.isBlank()) 1 else (line.length + 59) / 60
+    }.coerceAtLeast(1)
+    val estimated = 280 + lines * 26
+    val cap = (screenHeightDp.coerceAtLeast(320) * 0.7f).toInt().coerceAtLeast(280)
+    return estimated.coerceIn(280, cap)
+}

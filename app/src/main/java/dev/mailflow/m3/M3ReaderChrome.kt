@@ -1,19 +1,25 @@
 package dev.mailflow.m3
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.ReplyAll
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -30,30 +36,62 @@ internal fun M3ReaderBackBar(
     onPrev: () -> Unit,
     onNext: () -> Unit
 ) {
-    Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth(), color = colors.surfaceContainerLowest) {
         Column {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr("목록으로"))
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.heightIn(min = 48.dp).semantics {
+                        contentDescription = tr("목록으로")
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Outlined.ChevronLeft, null, Modifier.size(24.dp))
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        tr("뒤로"),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
                 Text(
                     subject,
-                    Modifier.weight(1f).padding(horizontal = 4.dp),
-                    style = MaterialTheme.typography.titleMedium,
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                IconButton(onClick = onPrev, enabled = hasPrev, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, tr("이전 메일"))
+                IconButton(
+                    onClick = onPrev,
+                    enabled = hasPrev,
+                    modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        contentColor = colors.onSurfaceVariant,
+                        disabledContentColor = colors.onSurfaceVariant.copy(alpha = 0.3f)
+                    )
+                ) {
+                    Icon(Icons.Outlined.ExpandLess, tr("이전 메일"))
                 }
-                IconButton(onClick = onNext, enabled = hasNext, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, tr("다음 메일"))
+                IconButton(
+                    onClick = onNext,
+                    enabled = hasNext,
+                    modifier = Modifier.size(48.dp),
+                    colors = IconButtonDefaults.iconButtonColors(
+                        contentColor = colors.onSurfaceVariant,
+                        disabledContentColor = colors.onSurfaceVariant.copy(alpha = 0.3f)
+                    )
+                ) {
+                    Icon(Icons.Outlined.ExpandMore, tr("다음 메일"))
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = colors.outlineVariant)
         }
     }
 }
@@ -69,26 +107,49 @@ internal fun M3ReaderSplitButton(
     onReply: (String) -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(
-            onClick = { onReply(primary.mode) },
-            enabled = enabled,
-            modifier = Modifier.size(48.dp)
+    val colors = MaterialTheme.colorScheme
+    val firstShape = RoundedCornerShape(
+        topStart = 20.dp, bottomStart = 20.dp, topEnd = 4.dp, bottomEnd = 4.dp
+    )
+    val secondShape = RoundedCornerShape(
+        topStart = 4.dp, bottomStart = 4.dp, topEnd = 20.dp, bottomEnd = 20.dp
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Box(
+            Modifier
+                .size(width = 48.dp, height = 40.dp)
+                .clip(firstShape)
+                .background(colors.secondaryContainer)
+                .clickable(enabled = enabled) { onReply(primary.mode) }
+                .semantics { contentDescription = primary.label },
+            contentAlignment = Alignment.Center
         ) {
-            Icon(m3ReplyIcon(primary.mode), primary.label)
+            Icon(
+                m3ReplyIcon(primary.mode), null,
+                tint = colors.onSecondaryContainer.copy(alpha = if (enabled) 1f else 0.38f)
+            )
         }
         Box {
-            IconButton(
-                onClick = { menu = true },
-                enabled = enabled,
-                modifier = Modifier.size(48.dp)
+            Box(
+                Modifier
+                    .size(width = 48.dp, height = 40.dp)
+                    .clip(secondShape)
+                    .background(colors.secondaryContainer)
+                    .clickable(enabled = enabled) { menu = true }
+                    .semantics { contentDescription = tr("답장 옵션") },
+                contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Outlined.ExpandMore, tr("답장 옵션"))
+                Icon(
+                    Icons.Outlined.ExpandMore, null,
+                    tint = colors.onSecondaryContainer.copy(alpha = if (enabled) 1f else 0.38f)
+                )
             }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem(
                     text = { Text(secondary.label) },
-                    leadingIcon = { Icon(m3ReplyIcon(secondary.mode), null) },
                     onClick = {
                         menu = false
                         onReply(secondary.mode)

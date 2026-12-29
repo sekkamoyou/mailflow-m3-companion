@@ -7,6 +7,7 @@ import android.os.Build
 import android.util.Base64
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import java.io.ByteArrayOutputStream
@@ -57,13 +58,16 @@ class AttachmentPreviewTest {
           <tr><th>Subject</th><th>Count</th><th>Region</th><th>Contact</th></tr>
           <tr><td>A</td><td>4</td><td>North</td><td>Rebecca</td></tr></table>""")
         val search = mutableStateOf("")
+        val browser = MailFrameProbe { compose.waitForIdle() }
         compose.setContent {
+            browser.root = LocalView.current
             MaterialTheme {
                 MessageContent(api, json("id" to id, "subject" to "Schedule"), body, {}, search = search.value)
             }
         }
-        compose.waitUntil(10000) { compose.onNodeWithText("Subject").isDisplayed() }
-        compose.onNodeWithText("Count").assertIsDisplayed()
+        browser.assertInDocument("Subject")
+        browser.assertInDocument("Count")
+        browser.assertInDocument("Rebecca")
         compose.runOnIdle { search.value = "rebecca" }
         compose.waitUntil(10000) { compose.onNodeWithText("Rebecca").isDisplayed() }
         compose.onNodeWithText("1 / 1").assertIsDisplayed()
@@ -151,12 +155,17 @@ class AttachmentPreviewTest {
         val remote = json("remoteImagesBlocked" to false, "remoteImagesProxied" to true,
             "html" to """<img alt="Remote logo" width="40" src="/api$path"><img src="https://example.invalid/never">""")
         val api = Fixture(bytes, remote)
-        compose.setContent { MaterialTheme { MessageContent(api, message, initial, {}) } }
-        compose.waitUntil(10000) { compose.onNodeWithContentDescription("Inline logo").isDisplayed() }
+        val browser = MailFrameProbe { compose.waitForIdle() }
+        compose.setContent {
+            browser.root = LocalView.current
+            MaterialTheme { MessageContent(api, message, initial, {}) }
+        }
+        browser.assertPixels("Inline logo") { bm, area -> bm.colorBounds(area, Color.RED).width() > 10 }
         assertTrue(api.downloads.isEmpty())
         compose.onNodeWithText("이미지 표시").performClick()
         compose.onNodeWithText("이 메일에만 표시").performClick()
-        compose.waitUntil(10000) { compose.onNodeWithContentDescription("Remote logo").isDisplayed() }
+        compose.waitUntil(10000) { api.downloads.isNotEmpty() }
+        browser.assertPixels("Remote logo") { bm, area -> bm.colorBounds(area, Color.RED).width() > 10 }
         assertEquals(listOf(path), api.downloads)
     }
 }

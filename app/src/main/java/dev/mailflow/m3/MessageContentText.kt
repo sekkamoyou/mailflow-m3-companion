@@ -70,7 +70,12 @@ internal fun readerImageSource(source: String, id: String, allowProxy: Boolean):
     if (source.startsWith("data:", true)) {
         val separator = source.indexOf(',')
         return source.takeIf {
-            source.length <= 8_000_000 && separator in 1..32 && rasterData.matches(source.substring(0, separator))
+            source.length <= 8_000_000 && separator in 1..32 && separator < source.lastIndex &&
+                rasterData.matches(source.substring(0, separator)) &&
+                (separator + 1 until source.length).all { index ->
+                    val ch = source[index]
+                    ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch in "+/= \n\r\t"
+                }
         }
     }
     if (!allowProxy || !messageId.matches(id)) return null
