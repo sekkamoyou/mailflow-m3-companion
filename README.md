@@ -2,20 +2,20 @@
 
 MailFlow M3 Companion is the native Android client for [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3). Read, search, organize and compose mail on phones and tablets. The reader and editor use Kotlin, Jetpack Compose and Material 3 Expressive.
 
-**Android 8.0+** · **0.4.0-alpha.2** · **AGPL-3.0**
+**Android 8.0+** · **0.4.0-alpha.3** · **AGPL-3.0**
 
 [Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide in Korean](RELEASE.md)
 
 ## Install the alpha
 
-Once the pre-release is published, choose an installation method.
+Choose an installation method for the latest pre-release.
 
-- **GitHub Releases** — Download `MailFlow-M3-0.4.0-alpha.2.apk` from [Companion releases](https://github.com/sekkamoyou/mailflow-m3-companion/releases) and open it on the device.
+- **GitHub Releases** — Download `MailFlow-M3-0.4.0-alpha.3.apk` from [Companion releases](https://github.com/sekkamoyou/mailflow-m3-companion/releases) and open it on the device.
 - **Obtainium** — Add `https://github.com/sekkamoyou/mailflow-m3-companion` as the source and enable pre-releases.
 
-Look for **MailFlow M3** in the launcher. The package ID is `dev.mailflow.m3`. The signed APK updates alpha 1 in place. If you previously installed a debug build under this ID, save unsynced drafts and local files before uninstalling it. Uninstalling removes local app data.
+Look for **MailFlow M3** in the launcher. The package ID is `dev.mailflow.m3`. The signed APK updates alpha 1 and alpha 2 in place. If you previously installed a debug build under this ID, save unsynced drafts and local files before uninstalling it. Uninstalling removes local app data.
 
-To check the signing certificate, run `apksigner verify --print-certs MailFlow-M3-0.4.0-alpha.2.apk` and compare the signer’s SHA-256 digest with the release certificate below.
+To check the signing certificate, run `apksigner verify --print-certs MailFlow-M3-0.4.0-alpha.3.apk` and compare the signer’s SHA-256 digest with the release certificate below.
 
 ```text
 26cf88a3301d8453096e01865ad86d5801b2bbbd1d6bab0f5befd64f2a2ccbd1
@@ -26,6 +26,12 @@ To check the signing certificate, run `apksigner verify --print-certs MailFlow-M
 You can explore the sample inbox offline. For live mail, enter the HTTPS address of your existing MailFlow M3 server. Browser sign-in, browser-based account linking and missed-alert recovery require the main project’s `dev/companion` branch or the [equivalent server patch](server/README.md). Both clients share one backend and database.
 
 This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and live notifications depend on a running connection.
+
+## Changes in alpha 3
+
+Android 17 can block access to a local mail server even when its address looks like a public domain. The app now checks the addresses returned by DNS before checking sign-in options, starting browser sign-in or restoring a session. When the server resolves to a private or link-local address, Android may ask for **Nearby devices** permission. Allow it to reach the server on your network. If you denied it, use **Open system settings** to change the permission and retry.
+
+Keep using the original HTTPS name on both Wi-Fi and mobile data. The app still verifies the certificate against that name. This update needs no server changes.
 
 ## Changes in alpha 2
 
@@ -38,7 +44,7 @@ This is an alpha. Start with a test mailbox. Complex HTML may look different fro
 
 Tap **Explore sample inbox** to try a disposable mailbox without a server. Its messages, attachments, contacts, drafts, rules and AI tools live in memory and no network request is made. A demo delivery stays in the sample mailbox. End the session with **Exit demo**. Server administration, credentials, OAuth and network integrations require a real account.
 
-For a live mailbox, enter the HTTPS origin of a MailFlow M3 instance, such as `https://mail.example.org`. The server address is always user-provided and normalized to a bare origin with no path, query, fragment or userinfo. Release builds require HTTPS and a certificate trusted by Android. Debug builds additionally allow cleartext only for `localhost`, `127.0.0.1` and `10.0.2.2`. On Android 17 (API 37), sign-in requests the `ACCESS_LOCAL_NETWORK` permission before contacting a `.local`, private IPv4 or private IPv6 server host. For full functionality the origin must serve the API under `/api`, the WebSocket at `/ws`, the OAuth routes under `/oauth` and the version endpoint `/api/version`. MailFlow stores IMAP and SMTP credentials on the server.
+For a live mailbox, enter the HTTPS origin of a MailFlow M3 instance, such as `https://mail.example.org`. The server address is always user-provided and normalized to a bare origin with no path, query, fragment or userinfo. Release builds require HTTPS and a certificate trusted by Android. Debug builds additionally allow cleartext only for `localhost`, `127.0.0.1` and `10.0.2.2`. On Android 17 (API 37), sign-in requests the `ACCESS_LOCAL_NETWORK` permission for `.local` names and servers that use private or link-local IPv4 or IPv6 addresses, including names resolved by DNS. For full functionality the origin must serve the API under `/api`, the WebSocket at `/ws`, the OAuth routes under `/oauth` and the version endpoint `/api/version`. MailFlow stores IMAP and SMTP credentials on the server.
 
 The app stores one active server origin at a time. Session cookies, remembered-device cookies, AI history slots, notification subscriptions, OAuth owner hints, invite and reset links, mail links and scheduled links are bound to that origin. The app never sends the app session or credentials to another origin. A pasted invite or reset link shows its own origin and never fills the server field automatically. A link for another origin is rejected for the current account. Live notification opt-in is also scoped to the server and signed-in user.
 

@@ -12,7 +12,7 @@ A server using SSO alone needs the companion routes to sign in from Android. The
 
 ## Build the matching revision
 
-The main project maintains the integration on its `dev/companion` branch. Alpha 2 targets commit `c1080251dd22c89a90a2ffb64ade4f4d76b2008a` in that repository. Use the complete checkout, including the web approval screen. The base branch and its prebuilt images do not contain the integration.
+The main project maintains the integration on its `dev/companion` branch. Alpha 2 and alpha 3 target commit `c1080251dd22c89a90a2ffb64ade4f4d76b2008a` in that repository. Use the complete checkout, including the web approval screen. The base branch and its prebuilt images do not contain the integration.
 
 When that branch is unavailable, [the compatibility patch](mailflow-m3-companion.patch) reproduces its 39-file change on [the 4.8.1 Material baseline](https://github.com/sekkamoyou/mailflow-m3/tree/651e889b52959a1753897d5fdf0795f12ace7724). Run the commands below from this Android repository with an unused destination directory. Skip them when using the companion branch directly.
 
