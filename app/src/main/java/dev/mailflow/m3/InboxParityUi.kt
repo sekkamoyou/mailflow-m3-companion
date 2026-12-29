@@ -1102,12 +1102,21 @@ internal fun InboxSidebarContent(
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
         }
-        @Composable fun item(label: String, icon: ImageVector, active: Boolean = false, count: Int = 0, action: () -> Unit) {
+        @Composable fun item(
+            label: String, icon: ImageVector, active: Boolean = false, count: Int = 0,
+            badgeText: String = "", badgeDescription: String = "", action: () -> Unit
+        ) {
             NavigationDrawerItem(
                 label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 selected = active && mail.page == Page.MAIL,
                 icon = { Icon(icon, null) },
-                badge = { if (count > 0) Text(count.toString()) },
+                badge = {
+                    val shown = badgeText.ifBlank { if (count > 0) count.toString() else "" }
+                    if (shown.isNotBlank()) Text(
+                        shown,
+                        Modifier.semantics { if (badgeDescription.isNotBlank()) contentDescription = badgeDescription }
+                    )
+                },
                 onClick = { close(); action() }
             )
         }
@@ -1129,13 +1138,8 @@ internal fun InboxSidebarContent(
                 mail.navigate(unifiedInboxQuery(target))
             }
         )
-        if (!pinned || view.search == "is:starred") {
-            item(tr("별표편지함"), Icons.Outlined.StarOutline, view.search == "is:starred") {
-                mail.navigate(MailQuery(search = "is:starred"))
-            }
-        }
         val snoozed = mail.counts.optInt("snoozed")
-        if (!pinned || snoozed > 0 || view.folder == "Snoozed") {
+        if (snoozed > 0 || (view.account.isEmpty() && view.folder == "Snoozed")) {
             item(folderName("Snoozed"), Icons.Outlined.Schedule,
                 view.account.isEmpty() && view.folder == "Snoozed", snoozed) {
                 mail.navigate(MailQuery(folder = "Snoozed"))
@@ -1148,9 +1152,11 @@ internal fun InboxSidebarContent(
             if (attentionScheduled > 0) scheduledAttentionLabel(attentionScheduled) else null,
             if (pendingScheduled > 0) scheduledPendingLabel(pendingScheduled) else null
         ).joinToString(", ")
-        if (!pinned || pendingScheduled > 0 || attentionScheduled > 0) NavigationDrawerItem(
+        val showScheduled = pendingScheduled > 0 || attentionScheduled > 0 ||
+            mail.page == Page.SCHEDULED || (mail.api.demo && scheduled == null)
+        if (showScheduled) NavigationDrawerItem(
             label = { Text(tr("예약 메일함"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            selected = false,
+            selected = mail.page == Page.SCHEDULED,
             icon = { Icon(Icons.AutoMirrored.Outlined.ScheduleSend, null) },
             badge = {
                 if (pendingScheduled > 0 || attentionScheduled > 0) {

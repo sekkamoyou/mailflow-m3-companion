@@ -285,29 +285,112 @@ internal suspend fun copyLabelChoice(api: MailApi, message: JSONObject, targetPa
 internal fun gtdPanelApplicable(mail: Mailbox): Boolean =
     mail.pluginActive("gtd") && gtdActiveForContext(mail.accounts, mail.query.account)
 
+private fun prefList(prefs: JSONObject, key: String, account: String): List<String> {
+    val array = prefs.optJSONObject(key)?.optJSONArray(account) ?: return emptyList()
+    return (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) }.distinct()
+}
+
+private val ROOT_SPECIAL_USES = setOf("\\archive", "\\drafts", "\\inbox", "\\junk", "\\sent", "\\trash")
+
+// The folder rows web Sidebar.jsx renders for one expanded account, including INBOX and
+// implied ancestors, sorted by saved folderOrder then path, respecting collapsed branches,
+// hidden paths and no_select folders.
+internal fun visibleFolderShortcutPaths(
+    folders: List<JSONObject>, prefs: JSONObject, accountId: String
+): List<String> {
+    if (folders.isEmpty()) return emptyList()
+    val delimiter = folders.firstOrNull { it.str("delimiter").isNotBlank() }?.str("delimiter") ?: "/"
+    val map = linkedMapOf<String, JSONObject>()
+    folders.forEach { folder ->
+        val path = folder.str("path")
+        if (path.isNotBlank()) map[path] = JSONObject(folder.toString())
+    }
+    for (folder in folders) {
+        val path = folder.str("path")
+        if (path.isBlank()) continue
+        val parts = path.split(delimiter).filter { it.isNotEmpty() }
+        for (depth in 1 until parts.size) {
+            val ancestor = parts.take(depth).joinToString(delimiter)
+            if (ancestor !in map) {
+                map[ancestor] = json("path" to ancestor, "name" to parts[depth - 1], "delimiter" to delimiter)
+            }
+        }
+    }
+    val children = map.keys.associateWith { mutableListOf<String>() }.toMutableMap()
+    val roots = mutableListOf<String>()
+    for (path in map.keys.sorted()) {
+        val folder = map.getValue(path)
+        val parent = path.substringBeforeLast(delimiter, "")
+        val rootSpecial = folder.str("special_use").lowercase() in ROOT_SPECIAL_USES
+        if (!rootSpecial && parent.isNotEmpty() && parent != path && parent in map) children.getValue(parent).add(path)
+        else roots.add(path)
+    }
+    val orderArray = prefs.optJSONObject("folderOrder")?.optJSONArray(accountId)
+    val rank = orderArray?.let { array ->
+        (0 until array.length()).map { array.optString(it) }.withIndex().associate { it.value to it.index }
+    }.orEmpty()
+    fun sorted(paths: List<String>): List<String> =
+        paths.sortedWith(compareBy({ rank[it] ?: Int.MAX_VALUE }, { it }))
+    val collapsed = prefs.optJSONArray("collapsedFolders")?.let { array ->
+        (0 until array.length()).map { array.optString(it) }.toSet()
+    }.orEmpty()
+    val present = map.keys
+    val hidden = prefList(prefs, "hiddenFolders", accountId).filter { it in present }.toSet()
+    val out = mutableListOf<String>()
+    fun visit(path: String) {
+        if (path in hidden) return
+        val folder = map.getValue(path)
+        if (!folder.optBoolean("no_select")) out += path
+        if ("$accountId:$path" !in collapsed) sorted(children.getValue(path)).forEach(::visit)
+    }
+    sorted(roots).forEach(::visit)
+    return out
+}
+
+// Web Sidebar.jsx visible rows: unified inbox (2+ enabled accounts), Snoozed when it has
+// something or is open, Scheduled when pending/attention or open, Favorites, then each enabled
+// account header and (when expanded) its folder tree. Ctrl+1..9 indexes this list live.
 internal fun mailboxShortcutTargets(
-    accounts: List<JSONObject>, folders: Map<String, List<JSONObject>>, prefs: JSONObject, queryAccount: String
-): List<VisibleMailbox> = buildList {
-    add(VisibleMailbox(query = MailQuery()))
-    add(VisibleMailbox(query = MailQuery(search = "is:starred")))
-    for (folder in listOf("Snoozed", "role:sent", "role:drafts", "role:archive")) {
-        add(VisibleMailbox(query = MailQuery(folder = folder)))
+    accounts: List<JSONObject>, folders: Map<String, List<JSONObject>>, prefs: JSONObject,
+    queryAccount: String, queryFolder: String = "INBOX", querySearch: String = "",
+    page: Page = Page.MAIL, snoozedCount: Int = 0, scheduled: ScheduledCounts? = null,
+    sidebarCollapsed: Boolean = false
+): List<VisibleMailbox> {
+    val enabled = accounts.filter { it.optBoolean("enabled", true) }
+    val query = MailQuery(queryAccount, queryFolder, querySearch)
+    return buildList {
+        if (unifiedInboxVisible(enabled.size)) {
+            val view = unifiedInboxSelectedView(query)
+            add(VisibleMailbox(query = MailQuery(folder = view)))
+        }
+        if (snoozedCount > 0 || (queryAccount.isBlank() && queryFolder == "Snoozed")) {
+            add(VisibleMailbox(query = MailQuery(folder = "Snoozed")))
+        }
+        val pending = scheduled?.pending ?: 0
+        val attention = scheduled?.attention ?: 0
+        if (pending > 0 || attention > 0 || page == Page.SCHEDULED) {
+            add(VisibleMailbox(page = Page.SCHEDULED))
+        }
+        if (!sidebarCollapsed) {
+            val enabledIds = enabled.map { it.id }.toSet()
+            prefs.optJSONArray("favoriteFolders")?.objects().orEmpty()
+                .filter { it.str("accountId") in enabledIds && it.str("path").isNotEmpty() }
+                .forEach { add(VisibleMailbox(query = MailQuery(it.str("accountId"), it.str("path")))) }
+        }
+        for (account in enabled) {
+            val id = account.id
+            add(VisibleMailbox(query = MailQuery(id)))
+            val expanded = unifiedAccountOpen(prefs, id, queryAccount, enabled.size == 1)
+            if (!expanded || sidebarCollapsed) continue
+            for (path in visibleFolderShortcutPaths(folders[id].orEmpty(), prefs, id)) {
+                add(VisibleMailbox(query = MailQuery(id, path)))
+            }
+        }
     }
-    add(VisibleMailbox(page = Page.SCHEDULED))
-    val enabledAccounts = accounts.filter { it.optBoolean("enabled", true) }
-    for (account in enabledAccounts) {
-        val id = account.id
-        val expanded = prefs.optJSONObject("expandedAccounts")?.optBoolean(id, queryAccount == id) ?: (queryAccount == id)
-        if (!expanded) continue
-        add(VisibleMailbox(query = MailQuery(id)))
-        val rows = orderedFolders(folders[id].orEmpty(), prefs, id, false)
-        for (row in drawerFolders(rows, id, prefs)) add(VisibleMailbox(query = MailQuery(id, row.path)))
-    }
-    val enabledIds = enabledAccounts.map { it.id }.toSet()
-    prefs.optJSONArray("favoriteFolders")?.objects().orEmpty()
-        .filter { it.str("accountId") in enabledIds && it.str("path").isNotEmpty() }
-        .forEach { add(VisibleMailbox(query = MailQuery(it.str("accountId"), it.str("path")))) }
 }
 
 internal fun Mailbox.visibleMailboxTargets(): List<VisibleMailbox> =
-    mailboxShortcutTargets(accounts, folders, prefs, query.account)
+    mailboxShortcutTargets(
+        accounts, folders, prefs, query.account, query.folder, query.search,
+        page, counts.optInt("snoozed"), scheduledSidebarCounts(this)
+    )

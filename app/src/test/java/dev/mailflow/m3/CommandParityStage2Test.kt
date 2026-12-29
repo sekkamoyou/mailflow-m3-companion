@@ -203,18 +203,30 @@ class CommandParityStage2Test {
             "expandedAccounts" to json("a" to true),
             "favoriteFolders" to JSONArray(listOf(json("accountId" to "a", "path" to "Favorites", "label" to "Fav")))
         )
+        // Web Sidebar.jsx rows for this fixture: Favorites, account header, then the expanded
+        // folder tree (INBOX plus implied Work/Work/Sub). A single enabled account has no
+        // unified inbox row and zero snoozed/scheduled counts hide those rows.
         val targets = mailboxShortcutTargets(accounts, folders, prefs, "a")
-        assertEquals(10, targets.size)
-        assertEquals(MailQuery(), targets[0].query)
-        assertEquals(MailQuery(search = "is:starred"), targets[1].query)
-        assertEquals(MailQuery(folder = "Snoozed"), targets[2].query)
-        assertEquals(Page.SCHEDULED, targets[6].page)
-        assertEquals(MailQuery("a"), targets[7].query)
-        assertEquals(MailQuery("a", "Work/Sub"), targets[8].query)
-        assertEquals(MailQuery("a", "Favorites"), targets[9].query)
+        assertEquals(5, targets.size)
+        assertEquals(MailQuery("a", "Favorites"), targets[0].query)
+        assertEquals(MailQuery("a"), targets[1].query)
+        assertEquals(MailQuery("a", "INBOX"), targets[2].query)
+        assertEquals(MailQuery("a", "Work"), targets[3].query)
+        assertEquals(MailQuery("a", "Work/Sub"), targets[4].query)
         val collapsed = mailboxShortcutTargets(accounts, folders, prefs.with("expandedAccounts", json("a" to false)), "a")
-        assertEquals(8, collapsed.size)
-        assertEquals(MailQuery("a", "Favorites"), collapsed[7].query)
+        assertEquals(2, collapsed.size)
+        assertEquals(MailQuery("a", "Favorites"), collapsed[0].query)
+        assertEquals(MailQuery("a"), collapsed[1].query)
         assertTrue(collapsed.none { it.query?.folder == "Work/Sub" })
+        val withStates = mailboxShortcutTargets(
+            accounts, folders, prefs, "a", snoozedCount = 1, scheduled = ScheduledCounts(2, 0)
+        )
+        assertEquals(7, withStates.size)
+        assertEquals(MailQuery(folder = "Snoozed"), withStates[0].query)
+        assertEquals(Page.SCHEDULED, withStates[1].page)
+        assertEquals(MailQuery("a", "Favorites"), withStates[2].query)
+        assertEquals(MailQuery("a"), withStates[3].query)
+        assertEquals(MailQuery("a", "Work"), withStates[5].query)
+        assertEquals(MailQuery("a", "Work/Sub"), withStates[6].query)
     }
 }
