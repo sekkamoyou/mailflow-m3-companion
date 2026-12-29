@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.text.TextRange
@@ -115,8 +116,11 @@ class ComposerEditorTest {
         } }
         ui.waitUntil(10000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 3 }
         ui.onNodeWithContentDescription("서식").assertIsDisplayed()
-        ui.onNodeWithText("Studio").performTextInputSelection(TextRange(0, 6))
+        val selection = TextRange(0, 6)
+        ui.onNodeWithText("Studio").performTextInputSelection(selection)
+        ui.onNodeWithText("Studio").assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, selection))
         ui.onNodeWithContentDescription("굵게").performSemanticsAction(SemanticsActions.OnClick)
+            .assertIsOn()
         ui.onNodeWithContentDescription("추가 서식 도구").performClick()
         ui.onNodeWithText("임시 저장").performSemanticsAction(SemanticsActions.OnClick)
         ui.waitUntil(10000) { api.saved != null }

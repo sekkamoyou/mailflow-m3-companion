@@ -348,15 +348,19 @@ internal fun FormattingBar(
         importImage(uri, cursor.selection)
     }
 
-    fun toggle(kind: Format, icon: ImageVector, label: String) {
-        val selected = kind in active
-        if (start == end) {
-            val next = if (selected) active - kind else active + kind
-            cursor.typing = next
-            cursor.typingValues = cursor.typingValues.filterKeys { it in next }
-        } else {
-            change(document.toggle(kind, start, end))
+    fun toggle(kind: Format) {
+        // Selection and the toolbar click can arrive before the next composition.
+        val current = savedRange ?: cursor.selection
+        val from = current.min.coerceIn(0, document.text.length)
+        val to = current.max.coerceIn(from, document.text.length)
+        if (from != to) {
+            change(document.toggle(kind, from, to))
+            return
         }
+        val marks = cursor.typing ?: document.active(from, to)
+        val next = if (kind in marks) marks - kind else marks + kind
+        cursor.typing = next
+        cursor.typingValues = cursor.typingValues.filterKeys { it in next }
     }
 
     fun applyInlineStyle(kind: Format, value: String) {
@@ -524,16 +528,16 @@ internal fun FormattingBar(
     var showMore by remember { mutableStateOf(false) }
     val tools = listOf(
         M3FormatTool("bold", Icons.Outlined.FormatBold, tr("굵게"), selected = Format.BOLD in active) {
-            toggle(Format.BOLD, Icons.Outlined.FormatBold, tr("굵게"))
+            toggle(Format.BOLD)
         },
         M3FormatTool("italic", Icons.Outlined.FormatItalic, tr("기울임"), selected = Format.ITALIC in active) {
-            toggle(Format.ITALIC, Icons.Outlined.FormatItalic, tr("기울임"))
+            toggle(Format.ITALIC)
         },
         M3FormatTool("underline", Icons.Outlined.FormatUnderlined, tr("밑줄"), selected = Format.UNDERLINE in active) {
-            toggle(Format.UNDERLINE, Icons.Outlined.FormatUnderlined, tr("밑줄"))
+            toggle(Format.UNDERLINE)
         },
         M3FormatTool("strike", Icons.Outlined.StrikethroughS, tr("취소선"), selected = Format.STRIKE in active) {
-            toggle(Format.STRIKE, Icons.Outlined.StrikethroughS, tr("취소선"))
+            toggle(Format.STRIKE)
         },
         M3FormatTool("styles", Icons.Outlined.FormatColorText, tr("글꼴 및 정렬")) {
             savedRange = cursor.selection; styles = true
@@ -549,7 +553,7 @@ internal fun FormattingBar(
         },
         M3FormatTool("quote", Icons.Outlined.FormatQuote, tr("인용"), selected = quoteActive) { toggleQuote() },
         M3FormatTool("code", Icons.Outlined.Code, tr("인라인 코드"), selected = Format.CODE in active) {
-            toggle(Format.CODE, Icons.Outlined.Code, tr("인라인 코드"))
+            toggle(Format.CODE)
         },
         M3FormatTool("codeblock", Icons.Outlined.Terminal, tr("코드 블록"), selected = codeBlockActive) { toggleCodeBlock() },
         M3FormatTool("rule", Icons.Outlined.HorizontalRule, tr("수평 구분선")) { insertRule() },

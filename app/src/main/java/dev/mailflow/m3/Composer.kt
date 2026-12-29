@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -1248,7 +1249,8 @@ fun ComposerScreen(
                         Text(
                             form.sender?.label ?: if (options.isEmpty()) tr("메일 계정을 추가하세요") else tr("계정 선택"),
                             Modifier.weight(1f).padding(start = 4.dp),
-                            style = inputStyle, color = colors.onSurface,
+                            style = inputStyle.copy(letterSpacing = 0.sp), color = colors.onSurface,
+                            autoSize = TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = 16.sp),
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                         Icon(Icons.Outlined.ArrowDropDown, tr("발신 계정 선택"), tint = colors.onSurfaceVariant)
