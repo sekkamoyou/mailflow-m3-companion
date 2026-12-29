@@ -403,4 +403,21 @@ class ReaderIntegrationTest {
         staleScope.cancel()
     }
 
+
+    @Test fun explicitUnreadCancelsThePendingAutomaticRead() = runBlocking {
+        val api = FakeApi(listOf(account("a")), json("markReadBehavior" to "delay", "markReadDelay" to 1)) {
+            _, params -> listResponse(params, 1)
+        }
+        val mail = Mailbox(api, user(), this)
+        try {
+            mail.load()
+            kotlinx.coroutines.withTimeout(3000) { while (mail.messages.isEmpty()) yield() }
+            mail.open(mail.messages.first())
+            kotlinx.coroutines.withTimeout(3000) { while (mail.body == null) yield() }
+            mail.flag(listOf(checkNotNull(mail.current)), "read", false)
+            kotlinx.coroutines.delay(1250)
+            assertEquals(listOf(false), api.posts("/mail/messages/bulk-read").map { it.third?.getBoolean("read") })
+            assertFalse(checkNotNull(mail.current).read)
+        } finally { mail.close() }
+    }
 }

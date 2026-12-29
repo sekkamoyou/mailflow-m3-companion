@@ -118,7 +118,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     var conversation by mutableStateOf(emptyList<JSONObject>())
         private set
     var recentSearches by mutableStateOf(emptyList<String>())
-    val pictures by lazy { android.util.LruCache<String, android.graphics.Bitmap>(80) }
+    private val pictureCache = lazy { android.util.LruCache<String, android.graphics.Bitmap>(80) }
+    val pictures by pictureCache
     val conversationMode get() = conversationMode(prefs)
     private fun categorizedFor(account: String) = prefs.optBoolean("categorizationEnabled") ||
         (account.isNotBlank() && accounts.any { it.id == account && it.optBoolean("categorization_enabled") })
@@ -181,6 +182,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     private var listJob: Job? = null
     private var loadJob: Job? = null
     private var bodyJob: Job? = null
+    private var manualReadRevision = 0L
     private var idleRefresh: Job? = null
     private var prefetchJob: Job? = null
     private var offset = 0
@@ -1469,13 +1471,14 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             query.folder.equals("Draft", true)
     }
 
-    private suspend fun markConversationReadOnOpen(row: JSONObject) {
+    private suspend fun markConversationReadOnOpen(row: JSONObject, revision: Long) {
         val threadRow = isThreadRow(row)
         val unified = query.account.isBlank()
         val members = try {
             api.threadMembers(row, threadRow, unified, if (unified) null else row.str("account_id"))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { show(e.userMessage()); return }
+        if (revision != manualReadRevision || current?.id != row.id) return
         val unread = members.filter { !it.read }
         if (unread.isEmpty()) return
         val unreadIds = unread.map { it.id }.toSet()
@@ -1641,6 +1644,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         maybeScheduleAutoReplyDraft(row, reply)
         val threadRow = isThreadRow(row)
         val unreadCount = row.optInt("unread_count", if (row.read) 0 else 1)
+        val readRevision = manualReadRevision
         val othersUnread = threadRow && unreadCount > if (row.read) 0 else 1
         bodyJob = task({ bodyError = it }) {
             val loaded = loadReaderBodyForPolicy(row)
@@ -1650,9 +1654,9 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             if (reply != null && current?.id == row.id) compose(reply)
             if ((!row.read || othersUnread) && prefs.str("markReadBehavior") != "manual") {
                 if (prefs.str("markReadBehavior") == "delay") delay(prefs.optInt("markReadDelay", 1).coerceIn(1, 10) * 1000L)
-                if (current?.id == row.id) {
+                if (current?.id == row.id && readRevision == manualReadRevision) {
                     if (othersUnread) {
-                        markConversationReadOnOpen(row)
+                        markConversationReadOnOpen(row, readRevision)
                     } else if (current?.read == false) {
                         flag(listOf(current ?: row), "read", true, automatic = true)
                     }
@@ -1724,6 +1728,15 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         val visible = rows.distinctBy { it.id }.filter { it.id.isNotBlank() }
         if (visible.isEmpty()) return
         val starred = kind == "star"
+        if (!starred && !automatic) {
+            visible.forEach(GtdOpenTracker::cancelAutoReadFor)
+            val opened = current
+            if (opened != null && visible.any { candidate ->
+                    candidate.id == opened.id || (candidate.str("thread_id").isNotEmpty() &&
+                        candidate.str("thread_id") == opened.str("thread_id") &&
+                        candidate.str("account_id") == opened.str("account_id"))
+                }) manualReadRevision++
+        }
         val field = if (starred) "is_starred" else "is_read"
         val threadFlags = visible.associate { it.id to isThreadRow(it) }
         val effectiveValue = if (starred && visible.size == 1) {
@@ -2221,7 +2234,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         editors.clear()
         windows.clear()
         aiHistory.clear()
-        pictures.evictAll()
+        if (pictureCache.isInitialized()) pictures.evictAll()
         scope.cancel()
     }
 }
