@@ -373,9 +373,12 @@ fun AccountSwitcher(mail: Mailbox, close: () -> Unit, logout: () -> Unit) {
                 BarIcon(Icons.Outlined.Close, tr("계정 전환 닫기"), action = close)
             }
             Spacer(Modifier.height(16.dp))
-            NavigationDrawerItem(label = { Text(tr("모든 받은편지함")) }, selected = mail.query.account == "",
-                icon = { Icon(Icons.Outlined.AllInbox, null) }, onClick = { close(); mail.navigate(MailQuery()) })
-            mail.accounts.filter { it.optBoolean("enabled", true) }.forEach { acc ->
+            val enabledAccounts = mail.accounts.filter { it.optBoolean("enabled", true) }
+            if (unifiedInboxVisible(enabledAccounts.size)) NavigationDrawerItem(
+                label = { Text(tr("모든 받은편지함")) }, selected = mail.query.account == "",
+                icon = { Icon(Icons.Outlined.AllInbox, null) }, onClick = { close(); mail.navigate(MailQuery()) }
+            )
+            enabledAccounts.forEach { acc ->
                 val alert = inboxAccountAlert(acc)
                 NavigationDrawerItem(selected = mail.query.account == acc.id,
                     label = {
@@ -388,7 +391,7 @@ fun AccountSwitcher(mail: Mailbox, close: () -> Unit, logout: () -> Unit) {
                             )
                         }
                     }, icon = { AccountMark(acc, 32.dp) },
-                    badge = { mail.counts.optJSONObject("byAccount")?.optInt(acc.id)?.takeIf { it > 0 }?.let { Text(it.toString()) } },
+                    badge = { inboxAccountUnreadBadge(mail.counts, acc.id)?.let { Text(it.text) } },
                     onClick = { close(); mail.getFolders(acc.id); mail.navigate(MailQuery(acc.id)) })
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))

@@ -189,6 +189,161 @@ internal fun inboxFolderRoleForRow(row: JSONObject, account: JSONObject?): Strin
     }
 }
 
+// Web folderDisplayName: a role folder keeps its translated label even when the IMAP server
+// names it in another language; user folders keep the server's name (or the path leaf).
+internal fun inboxFolderDisplayName(row: JSONObject?, account: JSONObject?, fallbackPath: String): String {
+    if (row != null) {
+        val role = inboxFolderRoleForRow(row, account)
+        val semantic = when (role) {
+            "inbox" -> folderName("INBOX")
+            "sent" -> folderName("role:sent")
+            "drafts" -> folderName("role:drafts")
+            "trash" -> folderName("trash")
+            "spam" -> folderName("spam")
+            "archive" -> folderName("role:archive")
+            else -> ""
+        }
+        if (semantic.isNotBlank()) return semantic
+        val name = row.str("name").trim()
+        if (name.isNotBlank()) return name
+        val delimiter = row.str("delimiter").ifBlank { "/" }
+        val leaf = row.str("path").substringAfterLast(delimiter)
+        if (leaf.isNotBlank()) return folderName(leaf)
+    }
+    return folderName(fallbackPath)
+}
+
+internal fun inboxFolderMatchesQuery(folder: JSONObject, query: String): Boolean {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return false
+    return q in folder.str("name").lowercase() || q in folder.str("path").lowercase()
+}
+
+internal data class InboxFolderSearchHit(
+    val accountId: String, val accountName: String, val account: JSONObject?, val folder: JSONObject
+)
+
+private val inboxFolderSearchOperator = Regex(
+    """(?:^|\s)-?(?:from|to|subject|has|is|cc|bcc|in|after|before):""", RegexOption.IGNORE_CASE
+)
+
+// Web MessageList folder matches: plain searches also list matching folders from loaded accounts.
+internal fun inboxFolderSearchResults(
+    query: String, accounts: List<JSONObject>, folders: Map<String, List<JSONObject>>
+): List<InboxFolderSearchHit> {
+    val q = query.trim()
+    if (q.isEmpty() || inboxFolderSearchOperator.containsMatchIn(q)) return emptyList()
+    val result = mutableListOf<InboxFolderSearchHit>()
+    for (account in accounts) {
+        if (!account.optBoolean("enabled", true)) continue
+        for (folder in folders[account.id].orEmpty()) {
+            if (!inboxFolderMatchesQuery(folder, q)) continue
+            result.add(
+                InboxFolderSearchHit(
+                    account.id,
+                    account.str("name").ifBlank { account.str("email_address") },
+                    account, folder
+                )
+            )
+        }
+    }
+    return result
+}
+
+internal data class InboxAccountUnread(val text: String, val count: Int, val stale: Boolean)
+
+internal fun inboxAccountUnreadBadge(counts: JSONObject, accountId: String): InboxAccountUnread? {
+    val snapshot = counts.optJSONObject("snapshots")?.optJSONObject(accountId)
+    if (snapshot != null && !snapshot.optBoolean("known", true)) return null
+    val value = inboxJsonInt(counts.optJSONObject("byAccount") ?: JSONObject(), accountId) ?: return null
+    if (value <= 0) return null
+    val stale = snapshot?.optBoolean("stale", false) == true
+    val shown = if (value > 999) "999+" else value.toString()
+    return InboxAccountUnread((if (stale) "~" else "") + shown, value, stale)
+}
+
+internal enum class InboxEmptyAction { NONE, CLEAR_SEARCH, SHOW_ALL, COMPOSE, ACCOUNTS }
+
+internal data class InboxEmptyMessage(
+    val title: String, val detail: String, val action: String = "",
+    val actionKind: InboxEmptyAction = InboxEmptyAction.NONE, val category: String? = null
+)
+
+internal fun inboxEmptyMessage(
+    view: MailQuery, hasEnabledAccounts: Boolean, categorized: Boolean
+): InboxEmptyMessage {
+    if (view.search.isNotBlank()) return InboxEmptyMessage(
+        tr("검색 결과가 없습니다."),
+        tr("‘{1}’에 대한 검색 결과가 없습니다.", view.search),
+        tr("검색어 지우기"), InboxEmptyAction.CLEAR_SEARCH
+    )
+    if (view.unread) return InboxEmptyMessage(
+        tr("모두 확인했습니다"),
+        tr("여기에 읽지 않은 메시지가 없습니다."),
+        tr("모두 표시"), InboxEmptyAction.SHOW_ALL
+    )
+    if (!hasEnabledAccounts) return InboxEmptyMessage(
+        tr("이메일 계정을 연결하세요"),
+        tr("계정을 연결하면 이곳에서 메일을 주고받을 수 있습니다."),
+        tr("이메일 계정"), InboxEmptyAction.ACCOUNTS
+    )
+    if (view.folder == "Snoozed") return InboxEmptyMessage(
+        tr("다시 알림 대기 중인 메일 없음"),
+        tr("다시 알림으로 미룬 메일은 돌아올 때까지 여기에서 기다립니다.")
+    )
+    if (view.folder == "INBOX" && categorized && view.category in categories) {
+        return InboxEmptyMessage("", "", category = view.category)
+    }
+    if (view.folder == "INBOX") return InboxEmptyMessage(
+        tr("편지함이 비어 있습니다"),
+        tr("아래로 당겨 새 메일을 확인하세요."),
+        tr("메일 쓰기"), InboxEmptyAction.COMPOSE
+    )
+    return InboxEmptyMessage(tr("비어 있습니다"), tr("이 폴더에 메시지가 없습니다"))
+}
+
+internal fun inboxHeadingTitle(mail: Mailbox, view: MailQuery): String {
+    if (view.search.isNotBlank() || view.account.isEmpty() || view.folder.startsWith("role:")) return view.title
+    val account = mail.accounts.find { it.id == view.account }
+    val row = inboxFolderRow(mail.folders[view.account].orEmpty(), view.folder) ?: return view.title
+    if (inboxFolderRoleForRow(row, account) == null) return view.title
+    return inboxFolderDisplayName(row, account, view.folder)
+}
+
+internal fun inboxFavoriteKey(favorite: JSONObject): String =
+    favorite.str("accountId") + "\u0000" + favorite.str("path")
+
+internal fun inboxFavoriteWithLabel(favorite: JSONObject, label: String): JSONObject {
+    val copy = JSONObject(favorite.toString())
+    val clean = label.trim()
+    if (clean.isEmpty()) copy.remove("label") else copy.put("label", clean)
+    return copy
+}
+
+internal fun inboxReorderFavorites(
+    favorites: List<JSONObject>, draggedKey: String, insertIndex: Int
+): List<JSONObject>? {
+    val dragged = favorites.firstOrNull { inboxFavoriteKey(it) == draggedKey } ?: return null
+    val others = favorites.filterNot { inboxFavoriteKey(it) == draggedKey }
+    val index = insertIndex.coerceIn(0, others.size)
+    val next = others.toMutableList().also { it.add(index, dragged) }
+    return if (next.map(::inboxFavoriteKey) == favorites.map(::inboxFavoriteKey)) null else next
+}
+
+internal fun inboxMoveFolderBy(
+    folders: List<JSONObject>, saved: List<String>, path: String, delta: Int
+): List<String>? {
+    if (delta == 0) return null
+    val delimiter = inboxFolderDelimiter(folders)
+    val current = inboxNormalizeFolderOrder(folders, saved)
+    val parent = inboxFolderParent(path, delimiter)
+    val siblings = current.filter { inboxFolderParent(it, delimiter) == parent }
+    val index = siblings.indexOf(path)
+    if (index < 0) return null
+    val target = siblings.getOrNull(index + delta) ?: return null
+    return inboxReorderFolderPaths(folders, saved, path, target, after = delta > 0)
+}
+
 internal fun inboxJsonInt(row: JSONObject, vararg keys: String): Int? {
     for (key in keys) {
         if (!row.has(key) || row.isNull(key)) continue

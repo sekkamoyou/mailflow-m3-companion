@@ -386,6 +386,9 @@ private fun Inbox(
     }
     val motion = MaterialTheme.motionScheme
     val showFab = showComposeFab && !selecting && mail.current == null
+    val folderHits = remember(view.search, mail.accounts, mail.folders) {
+        inboxFolderSearchResults(view.search, mail.accounts, mail.folders)
+    }
     val surface = if (wide) Modifier.clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)) else Modifier
     Box(Modifier.fillMaxSize().then(surface).background(colors.surface)) {
         Column(Modifier.fillMaxSize()) {
@@ -413,23 +416,41 @@ private fun Inbox(
                     ) {
                         // A stable first item lets a live arrival appear when already at the top.
                         item(key = "top") { Spacer(Modifier.height(1.dp)) }
+                        if (folderHits.isNotEmpty()) item(key = "folder-results") {
+                            InboxFolderSearchResults(mail, folderHits)
+                        }
                         if (mail.error.isNotEmpty()) item {
-                            StatusPanel(Icons.Outlined.CloudOff, tr("메일을 불러올 수 없습니다"), mail.error, tr("다시 시도")) { mail.load() }
+                            val searching = view.search.isNotBlank()
+                            StatusPanel(
+                                Icons.Outlined.CloudOff,
+                                if (searching) tr("검색 실패") else tr("메일을 불러올 수 없습니다"),
+                                mail.error, tr("다시 시도"),
+                                secondaryAction = if (searching) tr("검색어 지우기") else "",
+                                secondaryClick = { if (searching) mail.closeSearch() }
+                            ) { if (searching) mail.refresh() else mail.load() }
                         }
                         if (mail.messages.isEmpty() && !mail.loading && mail.error.isBlank()) item {
-                            when {
-                                mail.accounts.none { it.optBoolean("enabled", true) } ->
-                                    StatusPanel(Icons.Outlined.AddCircleOutline, tr("이메일 계정을 연결하세요"),
-                                        tr("계정을 연결하면 이곳에서 메일을 주고받을 수 있습니다."), tr("이메일 계정")) { mail.page = Page.ACCOUNTS }
-                                view.search.isBlank() && !view.unread && mail.categorized &&
-                                    view.folder == "INBOX" && view.category in categories ->
-                                    EmptyInboxCategory(view.category, mail.categoryCounts)
-                                view.search.isNotEmpty() || view.unread || view.category.isNotEmpty() ->
-                                    StatusPanel(Icons.Outlined.SearchOff, tr("조건에 맞는 메일이 없습니다"),
-                                        tr("다른 검색어나 필터를 사용해 보세요."), tr("필터 지우기")) {
-                                        mail.navigate(MailQuery(view.account, view.folder))
+                            val empty = inboxEmptyMessage(
+                                view, mail.accounts.any { it.optBoolean("enabled", true) }, mail.categorized
+                            )
+                            if (empty.category != null) {
+                                EmptyInboxCategory(empty.category, mail.categoryCounts)
+                            } else {
+                                val icon = when {
+                                    view.search.isNotBlank() || view.unread -> Icons.Outlined.SearchOff
+                                    view.folder == "Snoozed" -> Icons.Outlined.Schedule
+                                    view.folder == "INBOX" -> Icons.Outlined.Inbox
+                                    else -> Icons.Outlined.Folder
+                                }
+                                StatusPanel(icon, empty.title, empty.detail, empty.action) {
+                                    when (empty.actionKind) {
+                                        InboxEmptyAction.CLEAR_SEARCH -> mail.closeSearch()
+                                        InboxEmptyAction.SHOW_ALL -> mail.navigate(view.copy(unread = false))
+                                        InboxEmptyAction.COMPOSE -> mail.compose()
+                                        InboxEmptyAction.ACCOUNTS -> mail.page = Page.ACCOUNTS
+                                        InboxEmptyAction.NONE -> Unit
                                     }
-                                else -> StatusPanel(Icons.Outlined.Inbox, tr("편지함이 비어 있습니다"), tr("아래로 당겨 새 메일을 확인하세요."))
+                                }
                             }
                         }
                         mail.messages.forEach { row ->
@@ -467,6 +488,11 @@ private fun Inbox(
                             Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
                                 if (mail.loading) LoadingIndicator() else TextButton({ mail.refresh(append = true) }) { Text(tr("메일 더 보기")) }
                             }
+                        } else if (!mail.paginated && mail.messages.isNotEmpty() && !mail.loading && mail.error.isBlank()) item {
+                            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                                Text(tr("더 이상 메시지가 없습니다"), style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -489,7 +515,10 @@ private fun Inbox(
 }
 
 @Composable
-internal fun StatusPanel(icon: ImageVector, title: String, detail: String, action: String = "", click: () -> Unit = {}) {
+internal fun StatusPanel(
+    icon: ImageVector, title: String, detail: String, action: String = "",
+    secondaryAction: String = "", secondaryClick: () -> Unit = {}, click: () -> Unit = {}
+) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 56.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Surface(shape = MaterialShapes.Cookie12Sided.toShape(), color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -497,7 +526,13 @@ internal fun StatusPanel(icon: ImageVector, title: String, detail: String, actio
         }
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (action.isNotEmpty()) FilledTonalButton(click) { Text(action) }
+        if (action.isNotEmpty() || secondaryAction.isNotEmpty()) Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (action.isNotEmpty()) FilledTonalButton(click) { Text(action) }
+            if (secondaryAction.isNotEmpty()) TextButton(secondaryClick) { Text(secondaryAction) }
+        }
     }
 }
 
@@ -540,7 +575,7 @@ private fun InboxHeading(
             Column(Modifier.weight(1f).clickable(onClickLabel = tr("계정 전환"), onClick = accounts)
                 .heightIn(min = 48.dp).padding(start = if (menu == null) 12.dp else 4.dp),
                 verticalArrangement = Arrangement.Center) {
-                Text(view.title, style = MaterialTheme.typography.titleMedium,
+                Text(inboxHeadingTitle(mail, view), style = MaterialTheme.typography.titleMedium,
                     color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (orderSummary.isNotBlank()) Text(orderSummary, style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

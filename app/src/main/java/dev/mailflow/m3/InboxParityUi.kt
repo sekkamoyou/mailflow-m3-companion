@@ -5,7 +5,10 @@ package dev.mailflow.m3
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -14,9 +17,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.*
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,11 +30,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -43,6 +53,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -160,6 +171,113 @@ internal fun InboxDragOverlay(controller: InboxDragController) {
             style = MaterialTheme.typography.labelLarge
         )
     }
+}
+
+// ── Shared sidebar toggles and search folder matches ───────────────────────
+
+@Composable
+internal fun rememberInboxSearchAllFolders(): MutableState<Boolean> {
+    val context = LocalContext.current
+    val state = remember { mutableStateOf(inboxSavedSearchAllFolders(context)) }
+    DisposableEffect(context) {
+        val prefs = inboxSearchScopePreferences(context)
+        state.value = prefs.getBoolean(INBOX_SEARCH_ALL_KEY, false)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { values, key ->
+            if (key == null || key == INBOX_SEARCH_ALL_KEY) {
+                state.value = values.getBoolean(INBOX_SEARCH_ALL_KEY, false)
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return state
+}
+
+internal fun inboxApplySearchAllFolders(
+    mail: Mailbox, context: android.content.Context, value: Boolean
+) {
+    inboxSetSearchAllFolders(context, value)
+    if (mail.query.search.isNotBlank() && mail.query.canScope) {
+        mail.inboxSearch(mail.query.search, value)
+    }
+}
+
+@Composable
+internal fun InboxFolderSearchResults(mail: Mailbox, hits: List<InboxFolderSearchHit>) {
+    if (hits.isEmpty()) return
+    val favorites = favoriteFolders(mail)
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            tr("폴더"),
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        hits.forEach { hit ->
+            val path = hit.folder.str("path")
+            val label = inboxFolderDisplayName(hit.folder, hit.account, path)
+            val favorite = favorites.find { it.str("accountId") == hit.accountId && it.str("path") == path }
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    mail.navigate(MailQuery(hit.accountId, path))
+                }.semantics {
+                    contentDescription = tr("{1} 폴더 열기", label)
+                }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    inboxFolderRowIcon(hit.folder, hit.account, false),
+                    null, Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium)
+                    Text(hit.accountName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = {
+                    val next = if (favorite != null) favorites - favorite
+                    else favorites + json("accountId" to hit.accountId, "path" to path)
+                    mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
+                }, modifier = Modifier.semantics {
+                    contentDescription = if (favorite != null) tr("{1} 즐겨찾기 해제", label)
+                    else tr("{1} 즐겨찾기 추가", label)
+                }) {
+                    Icon(
+                        if (favorite != null) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                        null,
+                        tint = if (favorite != null) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        HorizontalDivider()
+    }
+}
+
+private fun inboxFolderRowIcon(row: JSONObject, account: JSONObject?, open: Boolean): ImageVector =
+    when (inboxFolderRoleForRow(row, account)) {
+        "inbox" -> Icons.Outlined.Inbox
+        "sent" -> Icons.AutoMirrored.Outlined.Send
+        "drafts" -> Icons.Outlined.Edit
+        "trash" -> Icons.Outlined.Delete
+        "spam" -> Icons.Outlined.Report
+        "archive" -> Icons.Outlined.Archive
+        else -> if (open) Icons.Outlined.FolderOpen else Icons.Outlined.Folder
+    }
+
+private fun inboxRoleIcon(role: String, open: Boolean): ImageVector = when (role) {
+    "inbox" -> Icons.Outlined.Inbox
+    "sent" -> Icons.AutoMirrored.Outlined.Send
+    "drafts" -> Icons.Outlined.Edit
+    "trash" -> Icons.Outlined.Delete
+    "spam" -> Icons.Outlined.Report
+    "archive" -> Icons.Outlined.Archive
+    else -> if (open) Icons.Outlined.FolderOpen else Icons.Outlined.Folder
 }
 
 // ── Initial load recovery (IN-001) ──────────────────────────────────────────
@@ -592,18 +710,8 @@ internal fun InboxSidebarContent(
 ) {
     val view = mail.query
     val context = LocalContext.current
-    var searchAll by remember { mutableStateOf(inboxSavedSearchAllFolders(context)) }
-    DisposableEffect(context) {
-        val prefs = inboxSearchScopePreferences(context)
-        searchAll = prefs.getBoolean(INBOX_SEARCH_ALL_KEY, false)
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { values, key ->
-            if (key == null || key == INBOX_SEARCH_ALL_KEY) {
-                searchAll = values.getBoolean(INBOX_SEARCH_ALL_KEY, false)
-            }
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
+    val searchAllState = rememberInboxSearchAllFolders()
+    val searchAll = searchAllState.value
     Column(modifier.verticalScroll(rememberScrollState())
         .padding(horizontal = 12.dp, vertical = if (pinned) 0.dp else 8.dp)) {
         if (!pinned) {
@@ -722,11 +830,8 @@ internal fun InboxSidebarContent(
             Switch(
                 checked = searchAll,
                 onCheckedChange = { value ->
-                    searchAll = value
-                    inboxSetSearchAllFolders(context, value)
-                    if (mail.query.search.isNotBlank() && mail.query.canScope) {
-                        mail.inboxSearch(mail.query.search, value)
-                    }
+                    searchAllState.value = value
+                    inboxApplySearchAllFolders(mail, context, value)
                 },
                 modifier = Modifier.semantics { contentDescription = tr("모든 폴더 검색") }
             )
@@ -852,6 +957,8 @@ internal fun InboxUserMenu(
     close: () -> Unit
 ) {
     val name = mail.user.str("displayName").ifBlank { mail.user.str("username") }
+    val context = LocalContext.current
+    val searchAll = rememberInboxSearchAllFolders()
     Column(Modifier.widthIn(min = 240.dp, max = 320.dp)) {
         Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
             Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
@@ -866,6 +973,16 @@ internal fun InboxUserMenu(
             onClick = { close(); onSwitchAccount() }
         )
         Box(Modifier.padding(horizontal = 8.dp)) { MessageContentPrivacy(mail, showAllowlist = false) }
+        DropdownMenuItem(
+            text = { Text(tr("모든 폴더 검색")) },
+            leadingIcon = { Icon(Icons.Outlined.Folder, null) },
+            trailingIcon = { Switch(checked = searchAll.value, onCheckedChange = null) },
+            onClick = {
+                val next = !searchAll.value
+                searchAll.value = next
+                inboxApplySearchAllFolders(mail, context, next)
+            }
+        )
         HorizontalDivider()
         @Composable fun entry(label: String, icon: ImageVector, action: () -> Unit) {
             DropdownMenuItem(
