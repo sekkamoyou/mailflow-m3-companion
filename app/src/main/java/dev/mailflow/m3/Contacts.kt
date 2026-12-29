@@ -543,6 +543,18 @@ internal fun contactPhoneType(type: String): String = when (type) {
     else -> tr("기타")
 }
 
+// The editor offers the same fixed set the web form does (mobile/work/home/other),
+// with a legacy "cell"/"iphone" value shown as mobile instead of raw server text.
+internal fun contactEntryType(entryType: String, email: Boolean): String {
+    val type = entryType.trim().lowercase()
+    if (email) return if (type in setOf("work", "home", "other")) type else "other"
+    return when (type) {
+        "", "mobile", "cell", "iphone" -> "mobile"
+        "work", "home", "fax", "other" -> type
+        else -> "other"
+    }
+}
+
 @Composable
 private fun ContactEditor(
     api: MailApi, contact: JSONObject, close: () -> Unit,
@@ -562,6 +574,8 @@ private fun ContactEditor(
             else -> tr("연락처 수정")
         },
         dirty = form != original, close = close,
+        // PATCH promotes an automatically collected contact even when no field has changed.
+        allowUnchangedSave = !readOnly && id.isNotBlank() && contact.optBoolean("is_auto"),
         onChanged = {
             val result = saved
             if (deleted) onDeleted() else if (result != null) onSaved(result) else close()
@@ -624,7 +638,7 @@ private fun ContactEntryOptions(entry: ContactEntry, email: Boolean, index: Int,
                                 entries: List<ContactEntry>, change: (List<ContactEntry>) -> Unit) {
     val choices = linkedMapOf("work" to tr("직장"), "home" to tr("집"), "other" to tr("기타"))
     if (!email) choices.putAll(mapOf("mobile" to tr("휴대전화"), "fax" to tr("팩스")))
-    val type = entry.type.ifBlank { if (email) "other" else "mobile" }
+    val type = contactEntryType(entry.type, email)
     var expanded by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         Box {

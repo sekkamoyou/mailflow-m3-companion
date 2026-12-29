@@ -55,6 +55,7 @@ internal fun DirectoryEditor(
     deleteDetail: String = tr("이 연락처가 서버 주소록에서 삭제됩니다."),
     saveLabel: String = tr("저장"),
     saveEnabled: Boolean = true,
+    allowUnchangedSave: Boolean = false,
     content: @Composable ColumnScope.(Boolean) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -87,7 +88,7 @@ internal fun DirectoryEditor(
                     Icon(Icons.Outlined.Delete, deleteLabel)
                 }
             }
-            if (save != null) TextButton({ commit(save) }, enabled = dirty && !busy && saveEnabled) { Text(saveLabel) }
+            if (save != null) TextButton({ commit(save) }, enabled = (dirty || allowUnchangedSave) && !busy && saveEnabled) { Text(saveLabel) }
         }
     }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize(),
