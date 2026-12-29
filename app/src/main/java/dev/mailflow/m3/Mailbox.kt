@@ -214,6 +214,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     private val scheduledNotices = ScheduledNoticeTracker()
     private val flags = Mutex()
     private val removing = mutableSetOf<String>()
+    private val removingThreads = mutableSetOf<String>()
 
     fun show(message: String) {
         scope.launch {
@@ -434,7 +435,10 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             pageStart = if (paged) result.start else 0
             total = result.total
             offset = result.start + result.rows.size
-            messages = ((if (append && !paged) messages else emptyList()) + result.rows).filterNot { it.id in removing }.distinctBy { it.id }
+            messages = ((if (append && !paged) messages else emptyList()) + result.rows)
+                .filterNot { row ->
+                    row.id in removing || threadRemovalKey(row)?.let { it in removingThreads } == true
+                }.distinctBy { it.id }
             selection = selection.intersect(messages.map { it.id }.toSet())
             more = result.more
             loading = false
@@ -1835,18 +1839,27 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         messages = list.distinctBy { it.id }
     }
 
+    private fun threadRemovalKey(row: JSONObject): String? {
+        val thread = row.str("thread_id")
+        if (thread.isBlank()) return null
+        return listOf(thread, row.str("account_id"), row.str("folder")).joinToString("\u0000")
+    }
+
     // Delay irreversible IMAP operations. An IMAP move may replace the source UID entirely.
     internal fun removeWithUndo(rows: List<JSONObject>, action: String, notice: String? = null,
-                                commit: (suspend () -> Unit)? = null) {
+                                guardThreads: Boolean = false, commit: (suspend () -> Unit)? = null) {
         val distinct = rows.distinctBy { it.id }.filter { it.id.isNotBlank() }
         val ids = distinct.map { it.id }.toSet()
-        if (ids.isEmpty() || ids.any { it in removing }) return
+        val threadKeys: Set<String> =
+            if (guardThreads) distinct.mapNotNull { threadRemovalKey(it) }.toSet() else emptySet()
+        if (ids.isEmpty() || ids.any { it in removing } || threadKeys.any { it in removingThreads }) return
         val viewAtAction = query
         val pageAtAction = pageStart
         val positions = distinct.associate { row -> row.id to messages.indexOfFirst { it.id == row.id } }
         val inList = distinct.filter { (positions[it.id] ?: -1) >= 0 }
         fun viewUnchanged() = query == viewAtAction && pageStart == pageAtAction
         removing.addAll(ids)
+        removingThreads.addAll(threadKeys)
         advanceAfterRemoval(ids)
         selection = emptySet()
         if (expandedId in ids) collapseThread()
@@ -1906,6 +1919,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 show(e.userMessage())
             } finally {
                 removing.removeAll(ids)
+                removingThreads.removeAll(threadKeys)
                 if (scope.isActive && (committing || !viewUnchanged())) {
                     refresh()
                     refreshCounts()
@@ -2043,6 +2057,20 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
     }
 
+    internal fun snooze(row: JSONObject, target: String, fromReader: Boolean) {
+        if (mutating || row.id.isBlank()) return
+        val until = try { snoozeTarget(target) } catch (e: Exception) { show(e.userMessage()); return }
+        val unified = query.account.isBlank()
+        // The reader may still hold the grouped row's message_count. Only the list represents
+        // subject-only siblings. An individual snooze lets the server resolve its reply chain.
+        val group = !fromReader && isThreadRow(row)
+        val accountsNow = accounts
+        val foldersNow = folders
+        removeWithUndo(listOf(row), "snooze", tr("다시 알림을 설정했습니다."), guardThreads = group) {
+            snoozeListRow(api, row, until, unified, accountsNow, foldersNow, group)
+        }
+    }
+
     private fun scheduleOther(visible: List<JSONObject>, action: String, target: String) {
         if (visible.size != 1) {
             show(tr("메일 한 개를 선택하세요."))
@@ -2053,9 +2081,12 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         mutating = true
         task({ mutating = false; show(it); refresh() }) {
             try {
+                var pending = 0
                 when (action) {
-                    "snooze" -> api.request("POST", "$path/snooze", json("until" to snoozeTarget(target).toString()))
-                    "unsnooze" -> api.request("POST", "$path/$action")
+                    "unsnooze" -> {
+                        val response = api.request("POST", "$path/$action")
+                        pending = unsnoozePendingCount(response)
+                    }
                     "category" -> api.request("PATCH", "$path/category", json("category" to target))
                     "resnooze" -> api.request("PATCH", "$path/snooze", json("until" to snoozeTarget(target).toString()))
                     else -> error(tr("지원하지 않는 메일 작업입니다."))
@@ -2066,8 +2097,19 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 selection = emptySet()
                 refresh()
                 refreshCounts()
+                if (pending > 0) {
+                    val view = query
+                    val rounds = pendingUnsnoozeRefreshRounds(pending)
+                    scope.launch {
+                        repeat(rounds) {
+                            delay(UNSNOOZE_PENDING_REFRESH_DELAY_MS)
+                            if (!scope.isActive) return@launch
+                            if (query == view) refresh()
+                            refreshCounts()
+                        }
+                    }
+                }
                 show(when (action) {
-                    "snooze" -> tr("다시 알림을 설정했습니다.")
                     "unsnooze" -> tr("다시 알림을 취소했습니다.")
                     "category" -> tr("분류를 변경했습니다.")
                     "resnooze" -> tr("다시 알림을 변경했습니다.")
@@ -2085,7 +2127,9 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             "archive", "delete", "move" -> scheduleRemoval(visible, action, target)
             "spam", "ham" -> scheduleSpam(visible, action)
             "copy" -> scheduleCopy(visible, target)
-            "snooze", "unsnooze", "resnooze", "category" -> scheduleOther(visible, action, target)
+            "snooze" -> if (visible.size == 1) snooze(visible.single(), target, fromReader = false)
+                else show(tr("메일 한 개를 선택하세요."))
+            "unsnooze", "resnooze", "category" -> scheduleOther(visible, action, target)
             else -> show(tr("지원하지 않는 메일 작업입니다."))
         }
     }

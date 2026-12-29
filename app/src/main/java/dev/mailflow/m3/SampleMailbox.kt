@@ -151,8 +151,54 @@ class SampleMailbox(image: ByteArray? = null) : MailApi {
             route.endsWith("/bulk-delete") -> ok.put("deleted", ids).also {
                 selected.forEach { if (it.str("folder") == "Trash") rows.remove(it) else it.put("folder", "Trash") }
             }
-            route.endsWith("/snooze") -> ok.also { message?.put("folder", "Snoozed")?.put("snooze_until", data.str("until")) }
-            route.endsWith("/unsnooze") || route.endsWith("/ham") -> ok.also { message?.put("folder", "INBOX")?.remove("snooze_until") }
+            route.endsWith("/snooze") && method == "PATCH" -> ok.also { result ->
+                val until = data.str("until")
+                val group = message?.str("snooze_group").orEmpty()
+                rows.filter { row ->
+                    if (group.isNotBlank()) row.str("snooze_group") == group else row.id == message?.id
+                }.forEach { row -> row.put("snooze_until", until) }
+                result.put("until", until)
+            }
+            route.endsWith("/snooze") -> ok.also {
+                val until = data.str("until")
+                val anchor = message
+                val folder = anchor?.str("folder").orEmpty()
+                val account = anchor?.str("account_id").orEmpty()
+                val group = java.util.UUID.randomUUID().toString()
+                val withIds = data.optJSONArray("with")?.let { array ->
+                    (0 until array.length()).map { array.optString(it) }
+                }.orEmpty()
+                val companions = withIds.distinct()
+                    .filter { it.isNotBlank() && it != anchor?.id }
+                    .mapNotNull { id -> rows.find { it.id == id } }
+                    .filter { row ->
+                        anchor != null && row.str("account_id") == account && row.str("folder") == folder &&
+                            !row.optBoolean("is_draft") && !row.str("folder").equals("Drafts", true)
+                    }
+                (listOfNotNull(anchor) + companions).distinctBy { it.id }.forEach { row ->
+                    row.put("snooze_from", row.str("folder"))
+                        .put("folder", "Snoozed")
+                        .put("snooze_until", until)
+                        .put("snooze_group", group)
+                }
+            }
+            route.endsWith("/unsnooze") -> ok.also { result ->
+                val group = message?.str("snooze_group").orEmpty()
+                val waking = rows.filter { row ->
+                    if (group.isNotBlank()) row.str("snooze_group") == group else row.id == message?.id
+                }
+                waking.forEach { row ->
+                    row.put("folder", row.str("snooze_from").ifBlank { "INBOX" })
+                    row.remove("snooze_until")
+                    row.remove("snooze_group")
+                    row.remove("snooze_from")
+                }
+                result.put("restored", waking.size).put("pending", 0)
+            }
+            route.endsWith("/ham") -> ok.also {
+                message?.put("folder", "INBOX")
+                message?.remove("snooze_until")
+            }
             route.endsWith("/spam") -> ok.also { message?.put("folder", "Spam") }
             route.endsWith("/category") -> ok.also { message?.put("category", data.str("category")) }
             route.startsWith("/mail/sync") -> ok

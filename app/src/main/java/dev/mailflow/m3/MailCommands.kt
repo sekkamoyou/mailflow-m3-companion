@@ -290,7 +290,7 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
                     mail.change(rows, "move", path)
                     close()
                 }
-            rows.firstOrNull() != null -> MailActionDialog(mail, rows, modal, close)
+            rows.firstOrNull() != null -> MailActionDialog(mail, rows, modal, close = close)
         }
     }
 }

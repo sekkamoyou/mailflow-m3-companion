@@ -1,10 +1,7 @@
 package dev.mailflow.m3
 
 import kotlinx.coroutines.CancellationException
-import org.json.JSONArray
 import org.json.JSONObject
-
-private const val SNOOZE_WITH_MAX = 500
 
 internal fun isOwnMail(row: JSONObject, accounts: List<JSONObject>, folders: Map<String, List<JSONObject>>): Boolean {
     if (folderRoleOf(row, accounts, folders) == "sent") return true
@@ -81,10 +78,11 @@ internal fun sameThreadTargets(approved: List<JSONObject>, current: List<JSONObj
         approved.map { it.threadIdentity() }.toSet() == current.map { it.threadIdentity() }.toSet()
 
 internal suspend fun snoozeConversation(api: MailApi, targets: List<JSONObject>, target: String) {
+    require(targets.isNotEmpty())
     val newest = targets.last()
-    val body = json("until" to snoozeTarget(target).toString())
-    if (targets.size > 1) body.put("with", JSONArray(targets.dropLast(1).map { it.id }))
-    api.request("POST", "/mail/messages/${encode(newest.id)}/snooze", body)
+    val companions = targets.dropLast(1).map { it.id }.filter { it.isNotBlank() && it != newest.id }
+    api.request("POST", "/mail/messages/${encode(newest.id)}/snooze",
+        snoozeRequestBody(snoozeTarget(target), companions))
 }
 
 internal val threadLabels get() = linkedMapOf("archive" to tr("보관"), "move" to tr("이동"), "snooze" to tr("다시 알림"),
@@ -93,7 +91,7 @@ internal val threadLabels get() = linkedMapOf("archive" to tr("보관"), "move" 
 internal fun Mailbox.actOnThread(scope: ThreadScope, action: String, approved: List<JSONObject>, target: String) {
     require(action in threadLabels && approved.isNotEmpty())
     val notice = tr("대화에서 메일 {1}개 {2}", approved.size, threadLabels.getValue(action))
-    removeWithUndo(approved, action, notice) {
+    removeWithUndo(approved, action, notice, guardThreads = action == "snooze") {
         val current = scope.targets(scope.read(api), action, accounts, folders)
         // Don't silently expand a confirmed destructive action to newly delivered messages.
         check(sameThreadTargets(approved, current) && (action != "snooze" || approved.last().id == current.last().id)) {

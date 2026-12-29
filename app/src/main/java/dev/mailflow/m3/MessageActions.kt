@@ -477,11 +477,11 @@ private fun MessageActions(mail: Mailbox, rows: List<JSONObject>, reader: Boolea
         }
     }
     if (mail.mutating && reader) LinearProgressIndicator(Modifier.fillMaxWidth())
-    if (dialog.isNotBlank()) MailActionDialog(mail, rows, dialog) { dialog = "" }
+    if (dialog.isNotBlank()) MailActionDialog(mail, rows, dialog, fromReader = reader) { dialog = "" }
 }
 
 @Composable
-fun MailActionDialog(mail: Mailbox, rows: List<JSONObject>, dialog: String, close: () -> Unit) {
+fun MailActionDialog(mail: Mailbox, rows: List<JSONObject>, dialog: String, fromReader: Boolean = false, close: () -> Unit) {
     val first = rows.first()
     when (dialog) {
         "tags" -> TagDialog(mail, first.id, close)
@@ -491,7 +491,8 @@ fun MailActionDialog(mail: Mailbox, rows: List<JSONObject>, dialog: String, clos
         "explain" -> SpamExplanation(mail, first.id, close)
         "unsubscribe" -> Unsubscribe(mail, first, close)
         "snooze", "resnooze" -> SnoozePicker(close) {
-            mail.change(rows, if (first.snoozed) "resnooze" else "snooze", it.toString())
+            if (first.snoozed) mail.change(rows, "resnooze", it.toString())
+            else mail.snooze(first, it.toString(), fromReader = fromReader)
             close()
         }
         "delete", "spam", "ham" -> {
