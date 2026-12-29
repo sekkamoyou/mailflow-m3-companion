@@ -65,8 +65,22 @@ fun SignInScreen(vm: MailViewModel) {
         mutableStateOf(if (stage == SignIn.REGISTER) vm.verifiedInvite?.token.orEmpty() else "")
     }
     var pendingAction by remember { mutableStateOf("") }
+    var emailFailed by remember(stage) { mutableStateOf(false) }
+    var resending by remember(stage) { mutableStateOf(false) }
 
-    LaunchedEffect(vm.busy) { if (!vm.busy) pendingAction = "" }
+    LaunchedEffect(vm.busy) {
+        if (!vm.busy) {
+            if (resending && stage == SignIn.EMAIL) {
+                emailFailed = vm.authError.isNotBlank()
+                resending = false
+            }
+            pendingAction = ""
+        }
+    }
+    LaunchedEffect(vm.authError) {
+        if (vm.authError.isNotBlank() && !resending &&
+            (stage == SignIn.TOTP || stage == SignIn.EMAIL || stage == SignIn.ENROLL)) otp = ""
+    }
     LaunchedEffect(vm.verifiedInvite, stage) {
         val verified = vm.verifiedInvite
         if (stage == SignIn.REGISTER && verified != null &&
@@ -133,6 +147,7 @@ fun SignInScreen(vm: MailViewModel) {
         if (vm.busy) return
         focus.clearFocus()
         pendingAction = "resend"
+        resending = true
         vm.resend()
     }
     fun browser(provider: String? = null) {
@@ -146,6 +161,9 @@ fun SignInScreen(vm: MailViewModel) {
     }
     LaunchedEffect(stage) {
         pendingAction = ""
+        resending = false
+        emailFailed = stage == SignIn.EMAIL &&
+            vm.authError == tr("인증 코드 전송에 실패했습니다. 다시 전송하세요.")
         if (stage != SignIn.ENROLL) enrollStep = AuthEnrollStep.INTRO
         if (stage != SignIn.LOGIN) { panel = AuthPanel.NONE; forgotSent = false }
         if (credentials && vm.server.isNotBlank()) checkPolicy()
@@ -252,7 +270,7 @@ fun SignInScreen(vm: MailViewModel) {
                         }
                         stage == SignIn.TOTP || stage == SignIn.EMAIL -> OtpCard(
                             vm, stage, otp, { otp = it; vm.authError = "" }, valid, pendingAction,
-                            { submit() }, { resend() }, { backToLogin() }
+                            { submit() }, { resend() }, { backToLogin() }, emailFailed
                         )
                         stage == SignIn.ENROLL -> EnrollCard(vm, enrollStep, { step ->
                             enrollStep = step; otp = ""; vm.authError = ""
@@ -625,7 +643,8 @@ private fun OtpCard(
     pendingAction: String,
     submit: () -> Unit,
     resend: () -> Unit,
-    back: () -> Unit
+    back: () -> Unit,
+    emailFailed: Boolean
 ) {
     val title = if (stage == SignIn.TOTP) tr("2단계 인증") else tr("이메일을 확인하세요")
     M3AuthHeading(title, if (stage == SignIn.TOTP) Icons.Outlined.Lock else Icons.Outlined.Mail)
@@ -633,7 +652,7 @@ private fun OtpCard(
     if (stage == SignIn.TOTP) {
         M3AuthDescription(tr("인증 앱의 6자리 코드를 입력하세요."))
     } else {
-        if (vm.hint.isNotBlank()) M3AuthDescription(tr("인증 코드가 {1}(으)로 전송되었습니다.", vm.hint))
+        emailOtpSentDescription(vm.hint, emailFailed)?.let { M3AuthDescription(it) }
     }
     Spacer(Modifier.height(20.dp))
     M3AuthCodeField(code, !vm.busy, setCode)
