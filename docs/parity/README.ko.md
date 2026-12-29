@@ -2,7 +2,7 @@
 
 [기능별 대조표](features.tsv)는 기존 1,107개 항목과 이번에 추가한 9개 항목을 합친다. 같은 기능 안에서도 화면 이동과 실제 서버 요청은 따로 확인한다. 검색할 때는 ID나 기능명을 사용한다.
 
-기준은 메인 저장소의 `dev/companion` 커밋 `c1080251dd22c89a90a2ffb64ade4f4d76b2008a`와 Material 클라이언트 0.10.0이다. 앱의 비교 시작점은 `v0.4.0-alpha.3`이다. 앱 파일의 기준 경로는 `app/src/main/java/dev/mailflow/m3`이며 웹 파일은 `frontend-material`에서 시작한다. 원본 동작 참조 구간은 메인 저장소 기준이다.
+기준은 메인 저장소의 `dev/companion` 커밋 `7b2905709b47ec0b6753bb9fb7363a38cfa867d6`와 Material 클라이언트 0.10.0이다. 이번 검토는 로컬 앱 `0.5.0-alpha.4`의 `bff3bbd`에서 시작했다. 앱 파일의 기준 경로는 `app/src/main/java/dev/mailflow/m3`이며 웹 파일은 `frontend-material`에서 시작한다. 원본 동작 참조 구간은 메인 저장소 기준이다.
 
 | 현 상태 | 해석 |
 | --- | --- |
@@ -14,6 +14,14 @@
 | 동작 불일치·누락 | 웹 동작과 다르게 실행되거나 앱에서 접근할 경로가 없는 경우다. |
 
 이전 판정의 C는 당시 코드 경로 확인, P는 부분 구현, B는 브라우저 위임, X는 플랫폼 차이를 뜻한다. 이전 검토 메모에는 이미 바뀐 내용도 있다. 검토에는 현 상태와 검증 근거를 사용한다. 웹·서버 참조 2,270개 구간은 이전 검토본과 기준 커밋에서 내용이 같았다. 원본 목록을 만든 뒤 추가된 웹 기능까지 자동으로 찾아내는 검사는 아니다.
+
+## 0.5.0-alpha.5 동작 확인
+
+[기능별 테스트](tests.tsv)는 기능 ID와 관련 테스트 메서드를 연결한다. `-`는 해당 동작을 직접 확인하는 테스트를 연결하지 못한 경우다. 한 메서드에서 여러 동작을 함께 확인할 수 있고, 한 기능에 여러 테스트가 필요할 수 있다. 메서드의 존재, 실행 성공, 사용자 시나리오 전체가 확인된 범위는 따로 판단한다.
+
+특히 본문 표는 강제 최소 폭이 740px인 시료를 사용한다. 실제 WebView의 양쪽 셀 색상과 마지막 링크를 검사하고 창 크기를 바꿔 다시 확인한다. 외부 이미지를 차단했을 때에는 서버가 보낸 회색 사각형에서 폭과 높이만 추출한다. 창의 폭을 바꿔도 높이 비율이 유지되고 다음 행이 보이는지 픽셀로 검사한다. HTML 일반 검색은 페이지를 유지하며 대소문자 구분 검색은 텍스트와 표 셀에서 실행한다. 실제 메일 서버에서 다른 형식의 메시지까지 확인하려면 발신자가 제공한 문서의 구조와 이미지 정책을 함께 확인해야 한다.
+
+예약함과 알림, 폴더 및 관리자 작업의 쓰기 테스트는 테스트용 서버 응답이나 샘플 데이터를 사용한다. 프로젝트에 기록된 이전 버전의 외부 연동 결과는 그 시점의 기록이다.
 
 ## 0.5.0-alpha.2 알림 추가 검증
 
@@ -28,7 +36,10 @@ python3 tools/check-parity.py ../mailflow-m3/frontend-material
 python3 tools/check-catalogs.py
 ./gradlew testDebugUnitTest lintDebug lintRelease assembleDebug assembleDebugAndroidTest
 ./gradlew connectedDebugAndroidTest
+python3 tools/check-parity-tests.py --junit app/build/test-results/testDebugUnitTest
 ```
+
+이미 설치한 테스트 APK를 특정 에뮬레이터에서 실행할 때는 `adb -s "$SERIAL" shell am instrument -r -w dev.mailflow.m3.test/dev.mailflow.m3.MailFlowTestRunner > run.log`로 각 메서드의 상태를 남긴다. 위 검사 명령에 `--android run.log`를 추가한다. 같은 빌드의 여러 기기 결과를 검사할 때는 기기별 로그를 각각 `--android`로 지정한다. 검사기는 테스트 누락, 중복, 중단, 실패와 건너뛴 테스트를 구분한다.
 
 첫 검사는 원본 ID와 중복, 근거 파일, 참조 행 범위를 확인한다. 두 번째 검사는 번역 카탈로그 간 키, 중복, 자리표시자와 정적 한국어 문자열을 확인한다. 동적 키의 번역 품질과 실제 화면 잘림은 기기 검사가 필요하다.
 
