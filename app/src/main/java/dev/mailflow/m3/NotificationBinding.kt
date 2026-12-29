@@ -50,6 +50,7 @@ object MailNotifications {
     internal var tapped by mutableStateOf<AlertTap?>(null)
     internal var connection by mutableStateOf("")
     internal var recoveryStatus by mutableStateOf("")
+    internal var startError by mutableStateOf("")
 
     // In-memory only: the activity is foreground and unlocked. A service reads this to
     // suppress an OS notification while the in-app snackbar handles the same event.
@@ -77,12 +78,20 @@ object MailNotifications {
 
     // Local opt-in is scoped to this signed-in user. Lock keeps the choice but
     // invalidates every previously issued PendingIntent until a successful unlock.
-    fun pause(context: Context) {
+    fun pause(context: Context) = stopActive(context, clearOwner = false)
+
+    // Turning notifications off in settings keeps device-only display preferences
+    // (sender/subject preview, photos, recovery) like the web's local settings.
+    fun disable(context: Context) = stopActive(context, clearOwner = true)
+
+    private fun stopActive(context: Context, clearOwner: Boolean) {
         leaveForeground(null)
         tapped = null
         connection = ""
         recoveryStatus = ""
+        startError = ""
         context.alerts.edit {
+            if (clearOwner) remove("owner")
             remove("session")
             remove("replayId")
             remove("received")
@@ -167,6 +176,7 @@ object MailNotifications {
     }
 
     internal fun start(context: Context, mail: Mailbox, enable: Boolean = false) {
+        startError = ""
         val owner = owner(mail) ?: return
         val prefs = context.alerts
         val previous = prefs.getString("owner", null)
@@ -202,14 +212,18 @@ object MailNotifications {
                 remove("session")
                 remove("replayId")
             }
-            connection = tr("앱을 다시 열어 알림을 연결하세요.")
+            val message = tr("앱을 다시 열어 알림을 연결하세요.")
+            connection = message
+            startError = message
         } catch (_: SecurityException) {
             if (!hadSession) prefs.edit {
                 remove("owner")
                 remove("session")
                 remove("replayId")
             }
-            connection = tr("기기 설정에서 알림 권한을 확인하세요.")
+            val message = tr("기기 설정에서 알림 권한을 확인하세요.")
+            connection = message
+            startError = message
         }
     }
 }

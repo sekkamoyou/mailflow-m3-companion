@@ -26,7 +26,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 @Composable
 fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
@@ -40,19 +39,35 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
     var recover by remember { mutableStateOf(prefs.getBoolean("recover", true)) }
     var enabled by remember { mutableStateOf(false) }
     var savingAccount by remember { mutableStateOf(false) }
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf("") }
     var soundMenu by remember { mutableStateOf(false) }
     var soundId by remember { mutableStateOf(notificationSoundId(mail.prefs.str("notificationSound"))) }
     var customSoundName by remember { mutableStateOf(NotificationSoundStore.name(context)) }
     var soundError by remember { mutableStateOf("") }
-    var basePriorities by remember { mutableStateOf(normalizedPushPriorities(mail.prefs.optJSONObject("pushPriorities"))) }
-    var draftPriorities by remember { mutableStateOf(basePriorities) }
-    var priorityStatus by remember { mutableStateOf("idle") }
+    val priorityController = remember(mail, mail.api, scope) {
+        M3NoticePriorityController(
+            api = mail.api,
+            scope = scope,
+            serverPrefs = mail.prefs,
+            onSaved = { mail.reloadPrefs() },
+            onError = { mail.show(it.userMessage()) },
+            onLoaded = { loaded ->
+                val loadedPriorities = normalizedPushPriorities(loaded.optJSONObject("pushPriorities"))
+                val currentPriorities = normalizedPushPriorities(mail.prefs.optJSONObject("pushPriorities"))
+                val loadedCategory = loaded.opt("categorizationEnabled") as? Boolean
+                if (loadedPriorities != currentPriorities ||
+                    (loadedCategory != null && loadedCategory != mail.prefs.optBoolean("categorizationEnabled", false))
+                ) mail.reloadPrefs()
+            }
+        )
+    }
+    DisposableEffect(priorityController) {
+        onDispose { priorityController.close() }
+    }
 
     fun reload() {
         permitted = context.notifications.areNotificationsEnabled()
-        enabled = permitted && owner != null && prefs.getString("owner", null) == owner
+        enabled = m3NoticeLiveEnabled(permitted, owner, prefs.getString("owner", null))
         preview = prefs.getBoolean("preview", false)
         images = prefs.getBoolean("images", true)
         recover = prefs.getBoolean("recover", true)
@@ -70,13 +85,8 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
     }
     val serverSound = notificationSoundId(mail.prefs.str("notificationSound"))
     LaunchedEffect(serverSound) { soundId = serverSound }
-    val serverPriorities = mail.prefs.optJSONObject("pushPriorities")?.toString().orEmpty()
-    LaunchedEffect(serverPriorities) {
-        val next = normalizedPushPriorities(mail.prefs.optJSONObject("pushPriorities"))
-        if (draftPriorities == basePriorities || priorityStatus == "saved") {
-            basePriorities = next
-            draftPriorities = next
-        }
+    LaunchedEffect(mail.prefs, priorityController) {
+        if (mail.prefs.length() > 0) priorityController.onServerPrefs(mail.prefs)
     }
 
     fun enable() {
@@ -112,38 +122,20 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
             }
         }
     }
-    val priorityChanges = draftPriorities.filter { (key, value) -> basePriorities[key] != value }
-    fun savePriorities() {
-        if (priorityChanges.isEmpty() || priorityStatus == "saving" || mail.api.demo) return
-        val changes = priorityChanges
-        priorityStatus = "saving"
-        scope.launch {
-            try {
-                val payload = JSONObject().apply { changes.forEach { (key, value) -> put(key, value) } }
-                mail.api.request("PATCH", "/auth/preferences", json("pushPriorities" to payload))
-                basePriorities = basePriorities + changes
-                draftPriorities = basePriorities
-                priorityStatus = "saved"
-                mail.reloadPrefs()
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                priorityStatus = "save-error"
-                mail.show(e.userMessage())
-            }
-        }
-    }
-
     Scaffold(topBar = { DirectoryBar(tr("알림"), back) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
             .padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                if (mail.updatingPrefs || savingAccount) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                }
                 Surface(Modifier.padding(horizontal = 16.dp), shape = MaterialTheme.shapes.extraLarge,
                     color = if (enabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(Modifier.fillMaxWidth().toggleable(value = enabled, enabled = !mail.api.demo,
                         role = Role.Switch, onValueChange = { checked ->
                             error = ""
                             if (!checked) {
-                                MailNotifications.clear(context)
+                                MailNotifications.disable(context)
                                 reload()
                             } else if (!permitted && Build.VERSION.SDK_INT >= 33) {
                                 permission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -156,22 +148,51 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                         Switch(enabled, null, enabled = !mail.api.demo)
                     }
                 }
+                val connection = MailNotifications.connection
+                val startError = MailNotifications.startError
+                val statusText = m3NoticeLiveStatus(mail.api.demo, permitted, enabled, connection)
                 Text(
-                    when {
-                        mail.api.demo -> tr("실시간 알림은 서버에 로그인한 뒤 사용할 수 있습니다.")
-                        !permitted -> tr("알림 권한이 꺼져 있습니다. 시스템 설정에서 MailFlow 알림을 허용하세요.")
-                        enabled -> MailNotifications.connection.ifBlank { tr("메일 서버에 연결하는 중") }
-                        MailNotifications.connection.isNotBlank() -> MailNotifications.connection
-                        else -> tr("앱이 닫혀 있어도 새 메일을 받습니다. 서버에 연결하는 동안 상태 알림이 표시되며 배터리 사용량이 늘 수 있습니다.")
-                    },
+                    statusText,
                     Modifier.padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (m3NoticeLiveError(connection, startError) && statusText == connection)
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (!permitted && !mail.api.demo) TextButton({ openSystemSettings() }, Modifier.padding(horizontal = 12.dp)) {
+                if (startError.isNotBlank() && startError != statusText) {
+                    Text(startError, Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (!permitted && !mail.api.demo) TextButton({ openSystemSettings() },
+                    Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp)) {
                     Text(tr("시스템 설정 열기"))
                 }
                 if (error.isNotBlank()) Text(error, Modifier.padding(horizontal = 24.dp),
                     color = MaterialTheme.colorScheme.error)
+                if (m3NoticeShowPrefsError(mail.hasPendingPrefs, mail.updatingPrefs, mail.api.demo)) {
+                    Surface(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                tr("저장하지 못했습니다. 변경 내용은 유지됩니다. 다시 시도하세요."),
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedButton(
+                                onClick = { mail.retryPrefs() },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(tr("다시 시도"))
+                            }
+                        }
+                    }
+                }
                 NotificationToggle(tr("보낸 사람 및 제목 표시"), tr("끄면 메일 도착 여부만 표시됩니다. 잠금 화면 내용은 Android 알림 설정에 따라 가려질 수 있습니다."), preview, enabled) {
                     preview = it
                     prefs.edit { putBoolean("preview", it) }
@@ -241,7 +262,11 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                     },
                     trailingContent = {
                         Box {
-                            TextButton({ soundMenu = true }, enabled = !mail.updatingPrefs && !mail.api.demo) {
+                            TextButton(
+                                { soundMenu = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                enabled = !mail.updatingPrefs && !mail.api.demo
+                            ) {
                                 Text(
                                     if (soundId == "custom") customSoundName.ifBlank { tr("사용자 지정") }
                                     else notificationSoundLabel(soundId)
@@ -276,10 +301,14 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                         }
                     }
                 )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedButton(
                         onClick = { NotificationSoundPlayer.play(context, soundId) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         enabled = soundId != "none" && (soundId != "custom" || customSoundName.isNotBlank())
                     ) {
                         Icon(Icons.Outlined.VolumeUp, null, Modifier.size(18.dp))
@@ -288,6 +317,7 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                     }
                     OutlinedButton(
                         onClick = { soundPicker.launch(arrayOf("audio/*")) },
+                        modifier = Modifier.heightIn(min = 48.dp),
                         enabled = !mail.api.demo
                     ) {
                         Icon(Icons.Outlined.Upload, null, Modifier.size(18.dp))
@@ -312,68 +342,11 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                     mail.savePrefs(json("showAppBadge" to checked))
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                NotificationHeading(tr("분류별 중요도"))
-                Text(tr("Android에서는 중요도에 따라 알림 채널을 선택합니다. 소리와 진동은 기기 채널 설정을 따릅니다."),
-                    Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(tr("중요도는 알림 전송 신속성에 대한 요청이며 OS의 소리·팝업·무음 설정과는 다릅니다. 높음도 즉시 도착을 보장하지 않으며 낮음·매우 낮음은 지연될 수 있다는 뜻입니다."),
-                    Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(tr("여러 메일이 묶인 알림은 그중 가장 높은 우선순위를 사용합니다."),
-                    Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!mail.prefs.optBoolean("categorizationEnabled")) {
-                    Text(tr("메일 자동 분류를 켜면 분류별로 알림 중요도를 적용할 수 있습니다."),
-                        Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton({ mail.savePrefs(json("categorizationEnabled" to true)) }, Modifier.padding(horizontal = 12.dp),
-                        enabled = !mail.updatingPrefs && !mail.api.demo) { Text(tr("자동 분류 켜기")) }
-                }
-                categories.forEach { (key, name) ->
-                    ListItem(content = { Text(name) }, trailingContent = {
-                        Box {
-                            val selected = draftPriorities[key] ?: "high"
-                            TextButton(
-                                { selectedCategory = key },
-                                enabled = !mail.api.demo && priorityStatus != "saving"
-                            ) {
-                                Text(notificationPriorities.getValue(selected))
-                                Icon(Icons.Outlined.ArrowDropDown, null)
-                            }
-                            DropdownMenu(selectedCategory == key, { selectedCategory = null }) {
-                                notificationPriorities.forEach { (value, label) ->
-                                    DropdownMenuItem(text = { Text(label) }, trailingIcon = {
-                                        if (selected == value) Icon(Icons.Outlined.Check, null)
-                                    }, onClick = {
-                                        selectedCategory = null
-                                        draftPriorities = draftPriorities + (key to value)
-                                        if (priorityStatus != "saving") priorityStatus = "idle"
-                                    })
-                                }
-                            }
-                        }
-                    })
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = { savePriorities() },
-                        enabled = priorityChanges.isNotEmpty() && priorityStatus != "saving" && !mail.api.demo
-                    ) {
-                        Text(
-                            when (priorityStatus) {
-                                "saving" -> tr("저장 중…")
-                                "save-error" -> tr("다시 시도")
-                                else -> tr("저장")
-                            }
-                        )
-                    }
-                    if (priorityStatus == "saved") Text(tr("계정에 저장했습니다."),
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                if (priorityStatus == "save-error") Text(tr("저장하지 못했습니다. 변경 내용은 유지됩니다. 다시 시도하세요."),
-                    Modifier.padding(horizontal = 20.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error)
+                M3NoticePrioritySection(
+                    controller = priorityController,
+                    actionsEnabled = !mail.updatingPrefs,
+                    onEnableCategorization = { mail.savePrefs(json("categorizationEnabled" to true)) }
+                )
                 if (enabled) {
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                     NotificationHeading(tr("중요도별 소리와 진동"))
