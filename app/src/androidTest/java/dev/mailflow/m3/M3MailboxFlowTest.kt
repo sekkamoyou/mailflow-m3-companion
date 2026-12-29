@@ -13,8 +13,8 @@ class M3MailboxFlowTest {
     private fun button(value: String) = ui.onNodeWithContentDescription(value)
 
     @Before fun sample() {
-        ui.waitUntil(10000) { text("샘플 편지함 둘러보기").isDisplayed() }
-        text("샘플 편지함 둘러보기").performScrollTo().performClick()
+        ui.waitUntil(10000) { ui.onAllNodesWithText("샘플 편지함 둘러보기").fetchSemanticsNodes().isNotEmpty() }
+        text("샘플 편지함 둘러보기").performScrollTo().assertIsDisplayed().performClick()
         ui.waitUntil(10000) { text("디자인 검토 일정").isDisplayed() }
     }
 

@@ -1,7 +1,6 @@
 package dev.mailflow.m3
 
 import android.app.Application
-import android.content.Context
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,8 +16,9 @@ class M3AccessAuthUiTest {
 
     private fun freshViewModel(): MailViewModel {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
-        app.getSharedPreferences("mailflow", Context.MODE_PRIVATE).edit().clear().commit()
-        return MailViewModel(app).also { it.reset() }
+        val model = ui.runOnIdle { MailViewModel(app) }
+        ui.waitUntil(5000) { !model.busy && model.stage == SignIn.LOGIN }
+        return model
     }
 
     @Test fun loginScreenUsesBrandCardToggleAndKeepsDemoEntry() {
@@ -65,7 +65,7 @@ class M3AccessAuthUiTest {
 
     @Test fun otpTakesSixDigitsAndLockPinNeedsFour() {
         val vm = freshViewModel()
-        vm.stage = SignIn.TOTP
+        ui.runOnIdle { vm.stage = SignIn.TOTP }
         ui.setContent { MaterialExpressiveTheme { SignInScreen(vm) } }
         ui.waitUntil(10000) { ui.onAllNodesWithText("2단계 인증").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithTag("m3-auth-primary").assertIsNotEnabled()

@@ -47,15 +47,15 @@ class M3SchedulePickerComposeTest {
         // The phone sheet keeps its header while picking, as the web SendLaterSheet does.
         ui.onNodeWithText("나중에 보내기").assertIsDisplayed()
         ui.onNodeWithText("뒤로").assertIsDisplayed()
-        ui.onNodeWithText("예약 전송").assertIsDisplayed()
-        ui.onNodeWithText("취소").assertIsDisplayed()
-        ui.onNodeWithText("날짜").assertIsDisplayed()
+        ui.onNodeWithText("예약 전송").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("취소").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("날짜").performScrollTo().assertIsDisplayed()
         ui.waitUntil(5000) {
             ui.onAllNodesWithText("시간", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(ui.onAllNodesWithText("시간대:", substring = true).fetchSemanticsNodes().isNotEmpty())
 
-        ui.onNodeWithText("뒤로").performClick()
+        ui.onNodeWithText("뒤로").performScrollTo().performClick()
         ui.waitUntil(5000) {
             ui.onAllNodesWithText("날짜 및 시간 선택").fetchSemanticsNodes().isNotEmpty()
         }
