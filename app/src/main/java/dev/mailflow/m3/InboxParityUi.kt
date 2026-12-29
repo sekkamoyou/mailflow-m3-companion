@@ -631,90 +631,222 @@ internal fun InboxFolderTree(
 }
 
 @Composable
+private fun InboxCreateFolderDialog(mail: Mailbox, accountId: String, close: () -> Unit) {
+    var name by remember(accountId) { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!busy) close() },
+        title = { Text(tr("새 폴더")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                DirectoryField(tr("폴더 이름"), name, !busy) { name = it }
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton({
+                if (busy) return@TextButton
+                busy = true
+                error = ""
+                scope.launch {
+                    try {
+                        mail.api.request("POST", "/mail/folders", json("accountId" to accountId, "name" to name.trim()))
+                        mail.getFolders(accountId)
+                        mail.show(tr("폴더를 만들었습니다."))
+                        close()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.userMessage()
+                    } finally {
+                        busy = false
+                    }
+                }
+            }, enabled = !busy && name.isNotBlank()) { Text(tr("확인")) }
+        },
+        dismissButton = { TextButton(close, enabled = !busy) { Text(tr("취소")) } }
+    )
+}
+
+@Composable
 internal fun InboxAccountSection(
     mail: Mailbox, account: JSONObject, controller: InboxDragController?, close: () -> Unit
 ) {
     val id = account.id
     val open = mail.isExpanded(id)
     val alert = inboxAccountAlert(account)
+    val unread = inboxAccountUnreadBadge(mail.counts, id)
     var showAlert by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var creating by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
+    fun openInbox() {
+        close()
+        mail.getFolders(id)
+        mail.navigate(MailQuery(id))
+    }
+    fun runAction(block: suspend () -> String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val message = block()
+                if (message.isNotBlank()) mail.show(message)
+                mail.load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mail.show(e.userMessage())
+            } finally {
+                busy = false
+            }
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().clickable(enabled = !mail.updatingPrefs) { mail.toggleAccount(id) }
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ShellMatchAccountMark(account, 8.dp)
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(account.str("name"), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall)
-                if (alert == null) {
-                    Text(account.str("email_address"), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                } else {
-                    Row(
-                        Modifier.clickable { showAlert = true }.semantics {
-                            contentDescription = tr("계정 연결 오류: {1}", account.str("name"))
-                        },
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Outlined.WarningAmber, null, Modifier.size(14.dp), tint = colors.error)
-                        Spacer(Modifier.width(2.dp))
-                        Text(tr(alert.labelKey), style = MaterialTheme.typography.bodySmall,
-                            color = colors.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(
+                Modifier.weight(1f).clickable(enabled = !mail.updatingPrefs) { openInbox() }
+                    .padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ShellMatchAccountMark(account, 8.dp)
+                Spacer(Modifier.width(8.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(account.str("name"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall)
+                    if (alert == null) {
+                        Text(account.str("email_address"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    } else {
+                        Row(
+                            Modifier.clickable { showAlert = true }.semantics {
+                                contentDescription = tr("계정 연결 오류: {1}", account.str("name"))
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Outlined.WarningAmber, null, Modifier.size(14.dp), tint = colors.error)
+                            Spacer(Modifier.width(2.dp))
+                            Text(tr(alert.labelKey), style = MaterialTheme.typography.bodySmall,
+                                color = colors.error, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
-            val unread = mail.counts.optJSONObject("byAccount")?.optInt(id, 0) ?: 0
-            if (unread > 0) {
+            if (unread != null) {
                 val badgeColor = shellAccountColor(account.str("color")) ?: colors.primary
                 Surface(shape = RoundedCornerShape(12.dp), color = badgeColor) {
                     Text(
-                        if (unread > 999) "999+" else unread.toString(),
+                        unread.text,
                         Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            .semantics { contentDescription = tr("{1}개", unread) },
+                            .semantics {
+                                contentDescription = if (unread.stale) tr("오래된 안 읽음 {1}", unread.count)
+                                else tr("{1}개", unread.count)
+                            },
                         color = Color.White, style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(2.dp))
             }
             if (alert != null) {
                 IconButton(
                     onClick = { showAlert = true },
-                    modifier = Modifier.size(34.dp).semantics {
+                    modifier = Modifier.size(32.dp).semantics {
                         contentDescription = tr("계정 연결 오류: {1}", account.str("name"))
                     }
                 ) {
                     Icon(Icons.Outlined.WarningAmber, null, Modifier.size(18.dp), tint = colors.error)
                 }
             }
-            Icon(Icons.Outlined.ChevronRight,
-                if (open) tr("폴더 접기") else tr("폴더 펼치기"),
-                Modifier.size(20.dp).rotate(if (open) 90f else 0f), tint = colors.onSurfaceVariant)
-        }
-        if (open) {
-            NavigationDrawerItem(
-                label = { Text(tr("받은편지함"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                selected = mail.query.account == id && mail.query.folder == "INBOX",
-                icon = { Icon(Icons.Outlined.Inbox, null) },
-                badge = {
-                    val count = mail.counts.optJSONObject("byAccount")?.optInt(id, 0) ?: 0
-                    if (count > 0) Text(count.toString())
-                },
-                onClick = {
-                    close()
-                    mail.navigate(MailQuery(id))
+            Box {
+                IconButton(
+                    onClick = { menu = true },
+                    modifier = Modifier.size(32.dp).semantics {
+                        contentDescription = tr("{1} 계정 메뉴", account.str("name"))
+                    },
+                    enabled = !busy
+                ) {
+                    Icon(Icons.Outlined.MoreVert, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                 }
-            )
+                DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    @Composable fun item(label: String, enabled: Boolean = !busy, action: () -> Unit) {
+                        DropdownMenuItem(text = { Text(label) }, enabled = enabled,
+                            onClick = { menu = false; action() })
+                    }
+                    item(tr("새 폴더")) { creating = true }
+                    item(tr("모두 읽음으로 표시")) {
+                        runAction {
+                            mail.api.request("POST", "/mail/mark-all-read",
+                                json("accountId" to id, "folder" to "INBOX"))
+                            tr("모두 읽음으로 표시했습니다.")
+                        }
+                    }
+                    if (!mail.api.demo) {
+                        item(tr("지금 동기화")) {
+                            runAction {
+                                mail.api.request("POST", "/mail/sync", json("accountId" to id))
+                                tr("동기화를 시작했습니다.")
+                            }
+                        }
+                        item(tr("폴더 목록 동기화")) {
+                            runAction {
+                                mail.api.request("POST", "/mail/sync-folders", json("accountId" to id))
+                                tr("폴더 목록을 동기화합니다.")
+                            }
+                        }
+                    }
+                    val index = mail.accounts.indexOfFirst { it.id == id }
+                    if (index >= 0 && mail.accounts.size > 1) {
+                        HorizontalDivider()
+                        item(tr("위로 이동"), enabled = !busy && index > 0) {
+                            runAction {
+                                mail.api.request("PATCH", "/accounts/order",
+                                    reorderAccounts(mail.accounts, index, index - 1))
+                                tr("계정 순서를 변경했습니다.")
+                            }
+                        }
+                        item(tr("아래로 이동"), enabled = !busy && index < mail.accounts.lastIndex) {
+                            runAction {
+                                mail.api.request("PATCH", "/accounts/order",
+                                    reorderAccounts(mail.accounts, index, index + 1))
+                                tr("계정 순서를 변경했습니다.")
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                    item(tr("계정 설정")) { close(); mail.page = Page.ACCOUNTS }
+                    if (!mail.api.demo) item(tr("다시 연결")) {
+                        runAction { inboxReconnectAccount(mail, id) }
+                    }
+                }
+            }
+            IconButton(
+                onClick = { mail.toggleAccount(id) },
+                modifier = Modifier.size(32.dp),
+                enabled = !mail.updatingPrefs
+            ) {
+                Icon(Icons.Outlined.ChevronRight,
+                    if (open) tr("폴더 접기") else tr("폴더 펼치기"),
+                    Modifier.size(20.dp).rotate(if (open) 90f else 0f), tint = colors.onSurfaceVariant)
+            }
+        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (open) {
             InboxFolderTree(mail, account, controller, close, Modifier.padding(start = 4.dp))
         }
     }
     if (showAlert && alert != null) {
         InboxAccountErrorDialog(mail, account) { showAlert = false }
     }
+    if (creating) InboxCreateFolderDialog(mail, id) { creating = false }
 }
 
 // ── Sidebar content shared by the drawer and fixed left pane ────────────────

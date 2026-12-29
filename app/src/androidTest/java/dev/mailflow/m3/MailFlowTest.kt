@@ -325,9 +325,9 @@ class MailFlowTest {
         text("디자인 검토 일정").assertDoesNotExist()
         action("탐색 메뉴")
         text("프로젝트").assertExists()
-        text("스튜디오").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("폴더 접기").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("프로젝트").fetchSemanticsNodes().isEmpty() }
-        text("스튜디오").performClick()
+        ui.onNodeWithContentDescription("폴더 펼치기").performClick()
         text("프로젝트").performScrollTo().performClick()
         text("디자인 검토 일정").assertIsDisplayed()
     }
