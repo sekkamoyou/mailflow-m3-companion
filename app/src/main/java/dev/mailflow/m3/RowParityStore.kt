@@ -232,9 +232,12 @@ internal suspend fun prefetchRowBody(mail: Mailbox, row: JSONObject): String {
         val target = rowPrefetchTarget(mail, row) ?: return@withLock "skip"
         if (state.bodyCache.has(row.id) || mail.cachedReaderBody(row.id) != null) return@withLock "cached"
         if (!state.budget.take(target.account, target.perMinute)) return@withLock "skip"
+        val policy = swipePrefetchPolicySnapshot(mail, mail.query)
         val outcome = try {
             val result = mail.api.request("GET", "/mail/messages/${encode(row.id)}/body?prefetch=1") as? JSONObject
-            if (result != null && (result.str("html").isNotBlank() || result.str("text").isNotBlank())) {
+            if (swipePrefetchPolicySnapshot(mail, mail.query) != policy) {
+                "stale"
+            } else if (result != null && (result.str("html").isNotBlank() || result.str("text").isNotBlank())) {
                 state.bodyCache.put(row.id, result)
                 mail.cacheReaderBody(row.id, result)
                 val snippet = result.str("snippet").ifBlank {
@@ -243,6 +246,8 @@ internal suspend fun prefetchRowBody(mail: Mailbox, row: JSONObject): String {
                 if (snippet.isNotBlank()) state.snippets[row.id] = snippet
                 "ok"
             } else "declined"
+        } catch (e: PrefetchDeclined) {
+            e.outcome
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -43,6 +43,19 @@ interface MailApi {
     suspend fun download(path: String, output: OutputStream)
 }
 
+// A refusal to prefetch is an account budget signal. Ordinary 204 requests
+// still return an empty JSON object, including explicit message actions.
+internal class PrefetchDeclined(val outcome: String) : IOException()
+
+internal fun prefetchDecline(method: String, path: String, hint: String?): String? {
+    if (method != "GET" || !path.startsWith("/mail/messages/") || !path.endsWith("/body?prefetch=1")) return null
+    return when (hint) {
+        "never" -> "never"
+        "repair" -> "skip"
+        else -> "declined"
+    }
+}
+
 class ApiError(val status: Int, val details: JSONObject) : IOException(
     when (details.str("error")) {
         "Invalid credentials" -> tr("사용자 이름 또는 비밀번호가 올바르지 않습니다.")
@@ -153,7 +166,10 @@ class HttpMailApi(
             idempotencyKey?.let { header("X-Idempotency-Key", it) }
         }.build()
         execute(request) {
-            if (it.code == 204) return@execute JSONObject()
+            if (it.code == 204) {
+                prefetchDecline(method, path, it.header("X-Prefetch"))?.let { reason -> throw PrefetchDeclined(reason) }
+                return@execute JSONObject()
+            }
             val data = JSONTokener(it.body!!.string()).nextValue()
             if (data !is JSONObject && data !is JSONArray) throw JSONException("Expected JSON")
             data

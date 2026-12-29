@@ -176,6 +176,8 @@ internal suspend fun prefetchSwipeNeighbor(mail: Mailbox, view: MailQuery, row: 
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
+        } catch (e: PrefetchDeclined) {
+            outcome = e.outcome
         } catch (e: Exception) {
             val status = (e as? ApiError)?.status
             outcome = if (status == 429 || status == 503 || status == 504) "throttled" else "failed"
