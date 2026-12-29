@@ -207,7 +207,7 @@ internal fun scheduledHoldDue(row: JSONObject, now: Instant = Instant.now()): Bo
 internal fun isScheduleSendShortcut(event: android.view.KeyEvent): Boolean =
     event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
         event.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
-        (event.isCtrlPressed || event.isMetaPressed) && event.isShiftPressed && !event.isAltPressed
+        (event.isCtrlPressed != event.isMetaPressed) && event.isShiftPressed && !event.isAltPressed
 
 internal fun isComposerSendShortcut(event: android.view.KeyEvent): Boolean =
     event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&

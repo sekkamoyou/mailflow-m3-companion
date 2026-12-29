@@ -186,7 +186,7 @@ fun SchedulePicker(close: () -> Unit, title: String? = null, choose: (Instant) -
                     onClick = { submit() },
                     enabled = problem == null && chosen != null,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp)
-                ) { Text(tr("예약 전송")) }
+                ) { Text(title ?: tr("예약 전송")) }
             }
             M3ScheduleSheetRow(label = tr("취소"), onClick = close)
         }
@@ -236,7 +236,7 @@ fun SchedulePicker(close: () -> Unit, title: String? = null, choose: (Instant) -
                 ) { fields() }
             },
             confirmButton = {
-                TextButton({ submit() }, enabled = problem == null) { Text(tr("예약 전송")) }
+                TextButton({ submit() }, enabled = problem == null) { Text(title ?: tr("예약 전송")) }
             },
             dismissButton = { TextButton({ custom = false }) { Text(tr("뒤로")) } }
         )
@@ -407,7 +407,7 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
                                 action = {
                                     scope.launch {
                                         val undo = undoScheduledSendNow(api, id, token, subject, Instant.now(), zone)
-                                        sentNowUntil.remove(id)
+                                        applyScheduledSendNowUndo(sentNowUntil, id, undo.ok)
                                         showSnack(ScheduledSnack(id = nextSnackId(),
                                             text = listOf(undo.title, undo.body).filter { it.isNotBlank() }.joinToString(" · "), alert = !undo.ok,
                                             until = System.currentTimeMillis() + (if (undo.ok) 5000 else 8000)))
@@ -421,13 +421,12 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
                     ScheduledAction.SEND_ANYWAY -> info(listOf(tr("지금 보내는 중입니다."), subject).filter { it.isNotBlank() }.joinToString(" · "))
                     ScheduledAction.MARK_SENT -> info(listOf(tr("보냄으로 표시함"), subject).filter { it.isNotBlank() }.joinToString(" · "))
                     ScheduledAction.CANCEL -> {
-                        val undoUntil = result?.str("undoUntil").orEmpty()
                         val until = System.currentTimeMillis() + SCHEDULE_CREATE_UNDO_MS
                         snack = ScheduledSnack(
                             id = nextSnackId(), text = listOf(tr("예약 메시지를 삭제했습니다"), subject).filter { it.isNotBlank() }.joinToString(" · "),
                             actionLabel = tr("실행 취소"), undoFor = id, until = until,
                             action = {
-                                if (undoUntil.isNotBlank() || true) scope.launch { restoreFromUndo(row, subject) }
+                                scope.launch { restoreFromUndo(row, subject) }
                             }
                         )
                     }
@@ -545,7 +544,7 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
                     id = nextSnackId(),
                     text = listOf(toast.title, toast.body).filter { it.isNotBlank() }.joinToString(" · "),
                     alert = toast.alert, actionLabel = toast.actionLabel,
-                    until = System.currentTimeMillis() + (if (toast.alert) 8000 else 5000),
+                    until = if (toast.alert) null else System.currentTimeMillis() + 5000,
                     action = {
                         if (toast.openSentCopy) mail.scope.launch {
                             val target = rows.firstOrNull { it.str("id") == change.row.str("id") }
@@ -582,6 +581,7 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
 
     LaunchedEffect(snack?.id) {
         val current = snack ?: return@LaunchedEffect
+        if (current.alert && current.until == null) return@LaunchedEffect
         val until = current.until
         val wait = if (until != null) until - System.currentTimeMillis() else 5000L
         if (wait > 0) delay(wait)
@@ -599,8 +599,17 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
         else if (ordered.none { it.str("id") == selectedId }) selectedId = ordered.first().str("id")
     }
 
-    LaunchedEffect(ask?.row?.str("id"), timingRow?.str("id"), preview?.str("id")) {
-        if (ask == null && timingRow == null && preview == null) {
+    // A menu or reschedule picker left open for a row that leaves the list would act on a stale
+    // row; close it with the row, as the web Scheduled view does.
+    LaunchedEffect(ordered.map { it.str("id") }, menuId, timingRow?.str("id")) {
+        val present = ordered.map { it.str("id") }.toSet()
+        if (menuId != null && menuId !in present) menuId = null
+        val timing = timingRow
+        if (timing != null && timing.str("id") !in present) timingRow = null
+    }
+
+    LaunchedEffect(ask?.row?.str("id"), timingRow?.str("id"), preview?.str("id"), menuId) {
+        if (ask == null && timingRow == null && preview == null && menuId == null) {
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -633,6 +642,23 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
     fun handleKey(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
         if (event.type != KeyEventType.KeyDown) return false
         if (ask != null || timingRow != null || preview != null) return false
+        val native = event.nativeKeyEvent
+        if (event.key == Key.Z && scheduledUndoShortcut("z", native.isCtrlPressed, native.isMetaPressed,
+                native.isAltPressed, native.isShiftPressed, native.repeatCount > 0)) {
+            val local = snack
+            val localAction = local?.action
+            if (localAction != null && local?.actionLabel == tr("실행 취소")) {
+                snack = null
+                localAction()
+                return true
+            }
+            val global = mail.snackbar.currentSnackbarData
+            if (global != null && global.visuals.actionLabel == tr("실행 취소")) {
+                global.performAction()
+                return true
+            }
+            return false
+        }
         val keyName = when (event.key) {
             Key.DirectionDown -> "ArrowDown"
             Key.DirectionUp -> "ArrowUp"
@@ -643,10 +669,13 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
             Key.K -> "k"
             Key.R -> "r"
             Key.S -> "s"
+            Key.Enter, Key.NumPadEnter -> "Enter"
+            Key.Spacebar -> "Spacebar"
+            Key.Menu -> "ContextMenu"
+            Key.F10 -> "F10"
             else -> null
         } ?: return false
         val current = activeRow ?: return false
-        val native = event.nativeKeyEvent
         val command = scheduledRowCommand(keyName, native.isCtrlPressed, native.isMetaPressed, native.isAltPressed,
             native.isShiftPressed, native.repeatCount > 0, current) ?: return false
         when (command) {
@@ -663,6 +692,8 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
             ScheduledRowCommand.RESCHEDULE -> timingRow = current
             ScheduledRowCommand.SEND_NOW -> runAction(current, ScheduledAction.SEND_NOW)
             ScheduledRowCommand.CANCEL -> handleAction(current, ScheduledAction.CANCEL)
+            ScheduledRowCommand.ACTIVATE -> scheduledPrimaryAction(current)?.let { handleAction(current, it) }
+            ScheduledRowCommand.MENU -> if (scheduledRowActions(current).isNotEmpty()) menuId = current.str("id")
         }
         return true
     }
@@ -724,6 +755,7 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
                                     ScheduledRowCard(
                                         row = row,
                                         accountLabel = scheduledAccountLabel(row, mail.accounts),
+                                        account = mail.accounts.firstOrNull { it.id == row.str("accountId") },
                                         timeZone = zone,
                                         clock = clock,
                                         now = now,
@@ -765,7 +797,10 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
                     modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
                     containerColor = if (current.alert) MaterialTheme.colorScheme.errorContainer else SnackbarDefaults.color,
                     contentColor = if (current.alert) MaterialTheme.colorScheme.onErrorContainer else SnackbarDefaults.contentColor,
-                    action = actionButton
+                    action = actionButton,
+                    dismissAction = if (!current.alert) null else {
+                        { IconButton({ snack = null }) { Icon(Icons.Outlined.Close, tr("닫기")) } }
+                    }
                 ) { Text(current.text) }
             }
         }
@@ -867,7 +902,7 @@ private val ScheduledAction.destructive: Boolean
 
 @Composable
 private fun ScheduledRowCard(
-    row: JSONObject, accountLabel: String, timeZone: ZoneId, clock: String, now: Instant,
+    row: JSONObject, accountLabel: String, account: JSONObject?, timeZone: ZoneId, clock: String, now: Instant,
     highlighted: Boolean, selected: Boolean, busy: Boolean, actions: List<ScheduledAction>,
     menuOpen: Boolean, onMenuChange: (Boolean) -> Unit,
     onPrimary: (() -> Unit)?, onAction: (ScheduledAction) -> Unit, onPreview: (() -> Unit)?
@@ -942,8 +977,12 @@ private fun ScheduledRowCard(
                 if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 for (note in notes) Text(note.text, style = MaterialTheme.typography.bodySmall,
                     color = if (note.tone == ScheduledTone.ALERT) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (meta.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (account != null) ShellMatchAccountMark(account)
+                    Text(meta, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
             Row(verticalAlignment = Alignment.Top) {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -960,7 +999,7 @@ private fun ScheduledRowCard(
                         Icon(Icons.Outlined.Visibility, tr("내용 보기"))
                     }
                 }
-                Box {
+                if (actions.isNotEmpty()) Box {
                     IconButton({ onMenuChange(true) }, enabled = !busy) {
                         Icon(Icons.Outlined.MoreVert, tr("추가 작업"))
                     }

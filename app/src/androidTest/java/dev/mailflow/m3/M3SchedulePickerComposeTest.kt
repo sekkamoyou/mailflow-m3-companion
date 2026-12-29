@@ -82,13 +82,15 @@ class M3SchedulePickerComposeTest {
         ui.waitUntil(5000) {
             ui.onAllNodesWithText("다시 예약").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("다시 예약").assertIsDisplayed()
+        ui.onNode(hasText("다시 예약") and !hasClickAction()).assertIsDisplayed()
+        ui.onNode(hasText("다시 예약") and hasClickAction()).assertDoesNotExist()
         ui.onNodeWithText("날짜 및 시간 선택").performClick()
         ui.waitUntil(5000) {
             ui.onAllNodesWithText("뒤로").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("다시 예약").assertDoesNotExist()
-        ui.onNodeWithText("예약 전송").assertIsDisplayed()
+        ui.onNode(hasText("다시 예약") and !hasClickAction()).assertDoesNotExist()
+        ui.onNode(hasText("다시 예약") and hasClickAction()).assertIsDisplayed()
+        ui.onNodeWithText("예약 전송").assertDoesNotExist()
         ui.onNodeWithText("취소").assertDoesNotExist()
         ui.onNodeWithText("뒤로").performClick()
         ui.waitUntil(5000) {
@@ -107,6 +109,7 @@ class M3SchedulePickerComposeTest {
         ui.waitUntil(5000) {
             ui.onAllNodesWithText("뒤로").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithText("다시 예약").assertIsDisplayed()
+        ui.onNode(hasText("다시 예약") and !hasClickAction()).assertIsDisplayed()
+        ui.onNode(hasText("다시 예약") and hasClickAction()).performScrollTo().assertIsDisplayed()
     }
 }

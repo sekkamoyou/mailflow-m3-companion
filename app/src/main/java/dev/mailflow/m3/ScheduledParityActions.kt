@@ -1,6 +1,8 @@
 package dev.mailflow.m3
 
 import android.content.Intent
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -75,6 +77,18 @@ internal object ScheduledNavigation {
     }
 }
 
+// Mirrors the web keepPaused() notice after a due-while-held message is handed back paused:
+// title "Paused. To send, resume from Scheduled." with the subject, and View opens that row.
+internal suspend fun showScheduledPausedNotice(mail: Mailbox, id: String, subject: String) {
+    val text = listOf(
+        tr("일시 중지했습니다. 보낼 때 예약됨에서 다시 시작하세요."),
+        subject.ifBlank { tr("(제목 없음)") }
+    ).joinToString(" · ")
+    mail.snackbar.currentSnackbarData?.dismiss()
+    val action = mail.snackbar.showSnackbar(text, actionLabel = tr("보기"), duration = SnackbarDuration.Long)
+    if (action == SnackbarResult.ActionPerformed) openScheduledMessage(mail, id)
+}
+
 internal fun openScheduledMessage(mail: Mailbox, id: String? = null) {
     ScheduledNavigation.request(id)
     mail.page = Page.SCHEDULED
@@ -106,7 +120,8 @@ internal suspend fun openScheduledSentCopy(
     mail.navigate(MailQuery(account = account, folder = folder))
     val deadline = System.currentTimeMillis() + timeoutMs
     while (System.currentTimeMillis() < deadline) {
-        if (mail.query.account != account || mail.query.folder != folder || mail.query.search.isNotBlank()) return false
+        if (mail.query.account != account || mail.query.folder != folder || mail.query.search.isNotBlank() ||
+            mail.current != null) return false
         val copy = mail.messages.firstOrNull { it.str("message_id") == messageId }
         if (copy != null) {
             mail.open(copy)
@@ -159,9 +174,10 @@ internal fun scheduledReschedulePayload(
     return body
 }
 
-// Keys handled by a focused row in Scheduled (J/K/arrows move, R reschedule, S send now, Delete
-// cancel). Modifier keys and held-key repeats are ignored for destructive keys.
-internal enum class ScheduledRowCommand { PREVIOUS, NEXT, FIRST, LAST, RESCHEDULE, SEND_NOW, CANCEL }
+// Keys handled by a focused row in Scheduled (J/K/arrows move, Enter/Space activate, R
+// reschedule, S send now, Delete cancel, ContextMenu/Shift+F10 open the actions menu). Modifier
+// keys and held-key repeats are ignored for destructive keys.
+internal enum class ScheduledRowCommand { PREVIOUS, NEXT, FIRST, LAST, RESCHEDULE, SEND_NOW, CANCEL, ACTIVATE, MENU }
 
 internal fun scheduledRowCommand(
     key: String, ctrl: Boolean = false, meta: Boolean = false, alt: Boolean = false,
@@ -174,6 +190,10 @@ internal fun scheduledRowCommand(
         key == "ArrowUp" || key == "k" -> ScheduledRowCommand.PREVIOUS
         key == "Home" -> ScheduledRowCommand.FIRST
         key == "End" -> ScheduledRowCommand.LAST
+        (key == "Enter" || key == "Spacebar" || key == "Space") && !repeat &&
+            scheduledPrimaryAction(row) != null -> ScheduledRowCommand.ACTIVATE
+        (key == "ContextMenu" || (key == "F10" && shift)) && !repeat && allowed.isNotEmpty() ->
+            ScheduledRowCommand.MENU
         key == "Delete" && repeat && ScheduledAction.CANCEL in allowed -> null
         key == "Delete" && ScheduledAction.CANCEL in allowed -> ScheduledRowCommand.CANCEL
         key == "r" && !shift && ScheduledAction.RESCHEDULE in allowed -> ScheduledRowCommand.RESCHEDULE
@@ -181,4 +201,16 @@ internal fun scheduledRowCommand(
             ScheduledRowCommand.SEND_NOW
         else -> null
     }
+}
+
+// Ctrl/Cmd+Z in the Scheduled view runs the newest undo offered there, as the web shortcut bus.
+internal fun scheduledUndoShortcut(
+    key: String, ctrl: Boolean = false, meta: Boolean = false, alt: Boolean = false,
+    shift: Boolean = false, repeat: Boolean = false
+): Boolean = !alt && !shift && !repeat && (ctrl || meta) && key.equals("z", ignoreCase = true)
+
+// The local Send now window stays closed until its Undo succeeds; a failed Undo leaves the
+// message's own sending window protected, as the web list keeps its sentNowRef entry.
+internal fun applyScheduledSendNowUndo(guards: MutableMap<String, Long>, id: String, undone: Boolean) {
+    if (undone) guards.remove(id)
 }
