@@ -44,6 +44,7 @@ data class ComposeSeed(
     internal var session by mutableStateOf<ComposerSession?>(null)
     internal var recovered by mutableStateOf<ComposeSeed?>(null)
     internal var checkedReplyDraft = false
+    internal var openAiReply = false
 }
 
 // Everything an undo of a new schedule needs to reopen the composer as an ordinary unsaved

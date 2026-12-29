@@ -202,7 +202,8 @@ fun MessageContent(
     modifier: Modifier = Modifier, thread: @Composable () -> Unit = {},
     onStar: (() -> Unit)? = null, search: String = "", mail: Mailbox? = null,
     findCommand: Int = 0, onRetryBody: (() -> Unit)? = null, onSubjectResolved: (String) -> Unit = {},
-    showHeaderTags: Boolean = true
+    showHeaderTags: Boolean = true,
+    onAssistantAccess: ((JSONObject?) -> Unit)? = null
 ) = key(message.id) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -267,6 +268,7 @@ fun MessageContent(
     val lightPaper = darkTheme && !wantDark
     val paper = if (lightPaper) remember { lightColorScheme() } else MaterialTheme.colorScheme
     val translation = rememberAiTranslation(api, message, shown, plain)
+    LaunchedEffect(translation.access) { onAssistantAccess?.invoke(translation.access) }
     val displayed = translation.body
     val proxyAllowed = remember(mail, mail?.prefs, message.id, message.str("from_email"), imageGrantRevision) {
         mail?.let { box ->
@@ -388,6 +390,9 @@ fun MessageContent(
                     onStar = onStar, star = message.starred
                 )
                 thread()
+                if (mail != null && showHeaderTags && canClassifyMessage(translation.access, message, mail.prefs, folderAccount)) {
+                    AiClassifyNotice(mail, message)
+                }
                 TranslationControls(translation)
                 if (!plain) MessageImageControls(api, mail, message, shown) { shown = it }
                 if (files.isNotEmpty()) AttachmentList(api, message.id, files, !saving, save)

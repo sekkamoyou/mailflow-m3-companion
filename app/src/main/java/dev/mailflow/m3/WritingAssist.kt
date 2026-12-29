@@ -26,7 +26,8 @@ data class WritingAssistContext(
     val plaintextEmail: Boolean? = null,
     val replyMessage: JSONObject? = null,
     val replyBody: JSONObject? = null,
-    val replyBodyText: String? = null
+    val replyBodyText: String? = null,
+    val startInReply: Boolean = false
 )
 
 internal val translationLanguages get() = (languageNames.keys + "ja").associateWith {
@@ -63,7 +64,7 @@ fun WritingAssist(
     rememberAttachedAiHistory(mail)
     LaunchedEffect(mail, mail.prefs.optJSONArray("aiActions") != null) { ensureAssistantActions(mail) }
     val task = rememberToolTask()
-    var mode by remember { mutableStateOf("custom") }
+    var mode by remember { mutableStateOf(if (context.startInReply) "reply" else "custom") }
     var instruction by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     var done by remember { mutableStateOf(false) }
@@ -101,6 +102,10 @@ fun WritingAssist(
         AiHistoryButton(mail.aiHistory, "", tr("본문에 적용")) { applyText(it); close() }
         ToolInfo(tr("실행 시 작성 중인 내용과 요청이 AI 제공업체에 전달됩니다. 결과를 확인한 후 본문에 적용하세요."))
         val replyAvailable = isReplyContext && aiReplyAvailable(status, plaintext)
+        if (mode == "reply" && !replyAvailable) {
+            ToolInfo(tr("관리자가 메일 요약 및 작업을 사용 중지했습니다."))
+            return@ToolSheet
+        }
         fun chooseMode(next: String) {
             if (mode == next) return
             mode = next
@@ -323,6 +328,35 @@ private suspend fun runWritingReply(
     onSuccess(answer)
 }
 
+internal fun canClassifyMessage(status: JSONObject?, row: JSONObject, prefs: JSONObject, account: JSONObject?): Boolean =
+    status?.permitsAi("summarize") == true && row.id.isNotBlank() && row.str("category").isBlank() &&
+        (prefs.optBoolean("categorizationEnabled") ||
+            account?.let { it.id == row.str("account_id") && it.optBoolean("categorization_enabled") } == true)
+
+private suspend fun classifyMessage(mail: Mailbox, row: JSONObject) {
+    val result = mail.api.request("POST", "/categories/ai-classify/${encode(row.id)}") as JSONObject
+    mail.applyAiCategory(row, result.str("category"))
+}
+
+@Composable
+internal fun AiClassifyNotice(mail: Mailbox, message: JSONObject) {
+    val task = rememberToolTask()
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.small) {
+        Column(Modifier.fillMaxWidth().padding(12.dp)) {
+            Text(tr("제목, 발신 주소, 미리보기를 AI 제공업체에 전송합니다. 응답에 따라 이 메일의 분류가 변경됩니다."),
+                style = MaterialTheme.typography.bodySmall)
+            ToolProgress(task)
+            OutlinedButton({
+                task.run {
+                    try { classifyMessage(mail, message) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { throw IllegalArgumentException(aiErrorMessage(e)) }
+                }
+            }, enabled = !task.busy) { Text(tr("AI 분류 적용")) }
+        }
+    }
+}
+
 @Composable
 internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, close: () -> Unit) {
     rememberAttachedAiHistory(mail)
@@ -459,9 +493,7 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
             Button({
                 classifyTask.run {
                     try {
-                        val result = mail.api.request("POST", "/categories/ai-classify/${encode(row.id)}") as JSONObject
-                        mail.refresh()
-                        mail.show(tr("분류 변경 · {1}", categories[result.str("category")] ?: tr("기본")))
+                        classifyMessage(mail, row)
                         close()
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { throw IllegalArgumentException(aiErrorMessage(e)) }

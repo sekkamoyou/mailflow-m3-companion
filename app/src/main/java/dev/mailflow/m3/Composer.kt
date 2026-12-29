@@ -152,7 +152,9 @@ fun ComposerScreen(
     val cursor = remember(state) { ComposeCursor() }
     var formatting by remember { mutableStateOf(false) }
     var templateSelection by remember(state) { mutableStateOf<TextRange?>(null) }
-    var writing by remember { mutableStateOf(false) }
+    var replyAssistant by remember(source) { mutableStateOf(source.openAiReply) }
+    var writing by remember(source) { mutableStateOf(replyAssistant) }
+    LaunchedEffect(source) { source.openAiReply = false }
     var signatureEditor by remember { mutableStateOf(false) }
     var quoteEditor by remember { mutableStateOf(false) }
     var aiReplacement by remember { mutableStateOf<String?>(null) }
@@ -917,8 +919,9 @@ fun ComposerScreen(
         WritingAssist(
             mail = mail,
             original = form.text,
-            close = { writing = false },
+            close = { writing = false; replyAssistant = false },
             context = WritingAssistContext(
+                startInReply = replyAssistant,
                 subject = form.subject,
                 to = form.to,
                 senderName = senderName.ifBlank { null },

@@ -833,6 +833,20 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
     }
 
+    internal fun applyAiCategory(row: JSONObject, category: String) {
+        require(category in categories) { tr("요청을 완료하지 못했습니다.") }
+        fun update(item: JSONObject) =
+            if (item.id == row.id && item.str("account_id") == row.str("account_id"))
+                item.with("category", category.takeUnless { it == "primary" }) else item
+        messages = messages.map(::update)
+        conversation = conversation.map(::update)
+        inlineMessages = inlineMessages.map(::update)
+        current = current?.let(::update)
+        windows.forEach { it.message = update(it.message) }
+        refresh()
+        show(tr("분류 변경 · {1}", categories.getValue(category)))
+    }
+
     fun applyResolvedSubject(id: String, resolved: String) {
         val clean = resolved.replace(Regex("[\\r\\n\\t]+"), " ").trim().take(998)
         if (id.isBlank() || clean.isBlank()) return
@@ -1662,18 +1676,20 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun compose(mode: String = "new", to: String = "", source: JSONObject? = current.takeUnless { mode == "new" },
-                content: JSONObject? = body.takeIf { source != null }) {
+                content: JSONObject? = body.takeIf { source != null }, openAiReply: Boolean = false) {
         if (accounts.none { it.optBoolean("enabled", true) }) {
             page = Page.ACCOUNTS
             return
         }
         if (source != null) editors.firstOrNull { it.message?.id == source.id && it.mode == mode }?.let {
+            it.openAiReply = openAiReply
             restoreEditor(it)
             return
         }
         val account = source?.str("account_id") ?: query.account
         val seed = ComposeSeed(mode, source, content, to, account, prefs.str("defaultSender"))
         seed.checkedReplyDraft = true
+        seed.openAiReply = openAiReply
         composing = seed
     }
 

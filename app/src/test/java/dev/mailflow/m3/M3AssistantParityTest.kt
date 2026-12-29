@@ -7,6 +7,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class M3AssistantParityTest {
+    @Test fun readerChecksCategoryScopeAndReplyPermissionsIndependently() {
+        val row = json("id" to "m", "account_id" to "one")
+        val account = json("id" to "one", "categorization_enabled" to true)
+        val enabled = json("enabled" to true, "features" to json("summarize" to true, "compose" to true))
+        val noCompose = enabled.with("features", json("summarize" to true, "compose" to false))
+        val noSummary = enabled.with("features", json("summarize" to false, "compose" to true))
+        assertTrue(canClassifyMessage(noCompose, row, json(), account))
+        assertFalse(canClassifyMessage(noSummary, row, json(), account))
+        assertFalse(canClassifyMessage(null, row, json(), account))
+        assertFalse(canClassifyMessage(enabled, row.with("category", "social"), json(), account))
+        assertFalse(canClassifyMessage(enabled, row, json(), account.with("id", "other")))
+        assertTrue(canClassifyMessage(enabled, row, json("categorizationEnabled" to true), null))
+        assertTrue(aiReplyAvailable(enabled, false))
+        assertFalse(aiReplyAvailable(enabled, true))
+        assertFalse(aiReplyAvailable(noCompose, false))
+        assertFalse(aiReplyAvailable(noSummary, false))
+    }
+
     @Test fun actionEditorNormalizesLikeWebAndKeepsEmptyListEmpty() {
         val longLabel = "L".repeat(80)
         val longPrompt = "P".repeat(2100)

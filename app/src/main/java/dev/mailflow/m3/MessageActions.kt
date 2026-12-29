@@ -46,6 +46,7 @@ fun Reader(mail: Mailbox, message: JSONObject) {
     var findCommand by remember { mutableIntStateOf(0) }
     var unsubscribe by remember(message.id) { mutableStateOf(false) }
     var tools by remember(message.id) { mutableStateOf(false) }
+    var assistantAccess by remember(message.id, mail) { mutableStateOf<JSONObject?>(null) }
     var resolvedSubject by remember(message.id) { mutableStateOf(message.str("subject")) }
     DisposableEffect(find) {
         mail.findingText = find
@@ -97,7 +98,9 @@ fun Reader(mail: Mailbox, message: JSONObject) {
                 placeholder = { Text(tr("본문에서 찾기")) },
                 leadingIcon = { BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("검색 종료")) { find = false; term = "" } },
                 trailingIcon = { BarIcon(Icons.Outlined.Clear, tr("지우기")) { term = "" } })
-        } else MessageActions(mail, listOf(message), reader = true, onSearch = { find = true }, onTools = { tools = true })
+        } else MessageActions(mail, listOf(message), reader = true,
+            aiReply = body != null && aiReplyAvailable(assistantAccess, mail.prefs.optBoolean("plaintextEmail")),
+            onSearch = { find = true }, onTools = { tools = true })
         if (body != null && !find && canShowUnsubscribeNotice(message, mail.unsubscribedLocally)) {
             Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
@@ -130,6 +133,7 @@ fun Reader(mail: Mailbox, message: JSONObject) {
                 when {
                     body != null -> MessageContent(mail.api, message, body, { mail.openMailtoTarget(it) }, Modifier.weight(1f),
                         thread = { Conversation(mail, message) },
+                        onAssistantAccess = { assistantAccess = it },
                         search = term, mail = mail, findCommand = findCommand,
                         onRetryBody = { mail.open(message) },
                         onSubjectResolved = {
@@ -352,7 +356,7 @@ private data class Action(
 
 @Composable
 private fun MessageActions(
-    mail: Mailbox, rows: List<JSONObject>, reader: Boolean, onSearch: () -> Unit = {}, onTools: (() -> Unit)? = null
+    mail: Mailbox, rows: List<JSONObject>, reader: Boolean, aiReply: Boolean = false, onSearch: () -> Unit = {}, onTools: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -399,6 +403,10 @@ private fun MessageActions(
             if (reader) add(Action(if (star) Icons.Outlined.StarOutline else Icons.Filled.Star,
                 if (star) tr("별표 추가") else tr("별표 삭제"), key = "star") {
                 mail.flag(rows, "star", star)
+            })
+            if (reader && !draft && aiReply) add(Action(Icons.Outlined.AutoAwesome, tr("AI로 답장"), key = "aiReply") {
+                val mode = if (mail.prefs.str("replyDefault") == "replyAll") "replyAll" else "reply"
+                mail.compose(mode, source = first, content = mail.body, openAiReply = true)
             })
             if (reader && !draft) add(Action(Icons.AutoMirrored.Outlined.Forward, tr("전달"), key = "forward") {
                 mail.compose("forward", source = first, content = mail.body)
@@ -484,7 +492,8 @@ private fun MessageActions(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (reader) {
             val primary = m3ReaderReplyChoices(mail.prefs.str("replyDefault") == "replyAll")
-            val shortcutKeys = if (draft) listOf("move", "star", "delete") else M3_READER_SHORTCUT_KEYS
+            val shortcutKeys = if (draft) listOf("move", "star", "delete") else if (aiReply && maxWidth >= 840.dp) listOf("aiReply") + M3_READER_SHORTCUT_KEYS
+                else M3_READER_SHORTCUT_KEYS
             val shortcutActions = shortcutKeys.mapNotNull { key -> actions.firstOrNull { it.key == key } }
             // Fixed controls: reply split (2 x 48dp) or draft edit button, archive, More.
             val fixedWidthDp = 192f
