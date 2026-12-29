@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Backup
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Group
@@ -83,6 +84,11 @@ internal enum class AdminRoute(
         "smtp", AdminHomeGroup.ADMIN, "시스템 메일", "초대와 계정 복구에 쓰는 SMTP 서버",
         listOf("smtp", "system email", "email", "mail", "relay", "invite", "시스템 메일", "메일", "서버", "초대"),
         Icons.Outlined.Email
+    ),
+    WEBHOOKS(
+        "webhooks", AdminHomeGroup.ADMIN, "서버 웹훅 정책", "알림 웹훅",
+        listOf("webhook", "ntfy", "gotify", "allowed origins", "웹훅", "허용 주소"),
+        Icons.Outlined.Settings
     ),
     BACKUP(
         "backup", AdminHomeGroup.ADMIN, "백업 및 복원", "서버 데이터 내보내기와 복원",

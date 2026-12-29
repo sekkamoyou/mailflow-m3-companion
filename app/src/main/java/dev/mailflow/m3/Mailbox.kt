@@ -48,6 +48,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     var unsubscribedLocally by mutableStateOf(emptySet<String>())
         private set
     private var settingsChild: Page? = null
+    private var settingsEntryId = ""
+    internal var lastSettingsTab = SettingsTabId.ACCOUNTS
     var ruleSender by mutableStateOf("")
     internal var keyHandler: ((android.view.KeyEvent) -> Boolean)? = null
     internal var commandMode by mutableStateOf("")
@@ -56,13 +58,25 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     internal var findingText = false
     internal var showImageConfirm by mutableStateOf("")
     fun settingsPage(next: Page) {
+        settingsEntryId = ""
         settingsChild = next
         page = next
     }
 
+    internal fun openSettingsResult(entry: SettingsEntry) {
+        val target = (entry.destination as? SettingsDestination.Page)?.page ?: return
+        if (!entry.availableTo(user, api.demo)) return
+        settingsPage(target)
+        settingsEntryId = entry.id
+    }
+
+    internal fun initialSettingsEntry(target: Page): String =
+        if (settingsChild == target && page == target) settingsEntryId else ""
+
     fun previousPage() {
         page = if (settingsChild == page) Page.SETTINGS else Page.MAIL
         settingsChild = null
+        settingsEntryId = ""
         ruleSender = ""
     }
     var hasPin by mutableStateOf(user.optBoolean("hasLockPin"))

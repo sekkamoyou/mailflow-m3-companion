@@ -1,6 +1,23 @@
 package dev.mailflow.m3
 
+import androidx.compose.runtime.staticCompositionLocalOf
 import org.json.JSONObject
+
+// A screen opened normally has no initial search destination. A matching child
+// reads its own entry only on first composition and still enforces its permissions.
+internal val LocalSettingsEntry = staticCompositionLocalOf { "" }
+
+internal fun SettingsEntry.availableTo(user: JSONObject, demo: Boolean): Boolean {
+    val target = (destination as? SettingsDestination.Page)?.page
+    if ((adminOnly || target == Page.ADMIN) && (demo || !user.optBoolean("isAdmin"))) return false
+    if (demoHidden && demo) return false
+    return id != "profile-password" || user.optBoolean("hasPassword", true)
+}
+
+internal fun settingsAdminRoute(id: String): AdminRoute? =
+    if (id == "webhooks-policy") AdminRoute.WEBHOOKS
+    else if (id.startsWith("admin-")) AdminRoute.entries.firstOrNull { it.id == id.removePrefix("admin-") }
+    else null
 
 internal sealed interface SettingsDestination {
     data class Anchor(val key: String) : SettingsDestination
@@ -347,7 +364,7 @@ internal fun settingsIndex(
         accountsCrumb, Page.ACCOUNTS)
     pageEntry("accounts-oauth", tr("외부 로그인"),
         listOf("oauth", "google", "microsoft", "reauthenticate", "external login", "외부 로그인", "다시 인증"),
-        accountsCrumb, Page.ACCOUNTS, demoHidden = true)
+        accountsCrumb, Page.OAUTH, demoHidden = true)
 
     pageEntry("notifications-realtime", tr("실시간 메일 알림"),
         listOf("realtime", "push", "notification", "live", "실시간", "알림"),
@@ -442,7 +459,7 @@ internal fun settingsIndex(
         webhooksCrumb, Page.WEBHOOKS)
     pageEntry("webhooks-policy", tr("서버 웹훅 정책"),
         listOf("webhook policy", "server webhook", "allowlist", "origins", "웹훅 정책", "허용 주소"),
-        webhooksCrumb, Page.WEBHOOKS, adminOnly = true, demoHidden = true)
+        adminCrumb, Page.ADMIN, adminOnly = true, demoHidden = true)
 
     pageEntry("ai-chat", tr("AI에 물어보기"),
         listOf("ai", "chat", "question", "ask ai", "AI", "대화", "질문"),

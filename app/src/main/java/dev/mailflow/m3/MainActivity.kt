@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val profile = appearance?.appearance ?: Appearance()
-            val dark = profile.theme == "dark" || profile.theme == "system" && isSystemInDarkTheme()
+            val dark = profile.useDarkTheme(isSystemInDarkTheme())
             val view = LocalView.current
             val local = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
             var wallpaper by remember { mutableStateOf(deviceWallpaperOptIn(local)) }
@@ -270,43 +270,45 @@ private fun MailApp(mail: Mailbox, model: MailViewModel) {
                         mail.scope, mail.prefs.optInt("undoSendSeconds", 10).coerceIn(0, 30), mail = mail,
                         windowed = windowed, canWindow = canWindow, onToggleWindow = toggleWindow)
                 }
-            } else when (page) {
-                Page.CONTACTS -> ContactsScreen(mail.api, back) { mail.compose(to = it) }
-                Page.ACCOUNTS -> AccountsScreen(
-                    mail.api, mail.accounts, back, mail::load,
-                    onOpenIntegrations = if (mail.user.optBoolean("isAdmin")) ({
-                        adminStartOAuth = true
-                        adminReturnAccounts = true
-                        mail.page = Page.ADMIN
-                    }) else null
-                ) { mail.page = Page.OAUTH }
-                Page.OAUTH -> OAuthAccounts(mail, back)
-                Page.SETTINGS -> SettingsScreen(mail, back, model::logout)
-                Page.SCHEDULED -> ScheduledScreen(mail, back)
-                Page.PROFILE -> ProfileScreen(mail, back)
-                Page.ADMIN -> AdminScreen(
-                    mail,
-                    openOAuth = adminStartOAuth,
-                    onOAuthConsumed = { adminStartOAuth = false },
-                    back = {
-                        if (adminReturnAccounts) {
-                            adminReturnAccounts = false
-                            mail.page = Page.ACCOUNTS
-                        } else back()
-                    }
-                )
-                Page.DIAGNOSTICS -> DiagnosticsScreen(mail, back)
-                Page.FOLDERS -> FolderScreen(mail, back)
-                Page.RULES -> RulesScreen(mail, back, mail.ruleSender)
-                Page.SPAM -> SpamScreen(mail, back)
-                Page.CATEGORIES -> CategoryScreen(mail, back)
-                Page.WEBHOOKS -> WebhooksScreen(mail, back)
-                Page.NOTIFICATIONS -> NotificationSettings(mail, back)
-                Page.AI -> AiScreen(mail, back)
-                Page.PLUGINS -> PluginsScreen(mail, back)
-                Page.GTD -> GtdScreen(mail, back)
-                Page.TEMPLATES -> TemplatesScreen(mail, back)
-                Page.MAIL -> MailWorkspace(mail, onLock = { model.lock() }, onLogout = model::logout)
+            } else WithSettingsEntry(mail, page) {
+                when (page) {
+                    Page.CONTACTS -> ContactsScreen(mail.api, back) { mail.compose(to = it) }
+                    Page.ACCOUNTS -> AccountsScreen(
+                        mail.api, mail.accounts, back, mail::load,
+                        onOpenIntegrations = if (mail.user.optBoolean("isAdmin")) ({
+                            adminStartOAuth = true
+                            adminReturnAccounts = true
+                            mail.page = Page.ADMIN
+                        }) else null
+                    ) { mail.page = Page.OAUTH }
+                    Page.OAUTH -> OAuthAccounts(mail, back)
+                    Page.SETTINGS -> SettingsScreen(mail, back, model::logout)
+                    Page.SCHEDULED -> ScheduledScreen(mail, back)
+                    Page.PROFILE -> ProfileScreen(mail, back)
+                    Page.ADMIN -> AdminScreen(
+                        mail,
+                        openOAuth = adminStartOAuth,
+                        onOAuthConsumed = { adminStartOAuth = false },
+                        back = {
+                            if (adminReturnAccounts) {
+                                adminReturnAccounts = false
+                                mail.page = Page.ACCOUNTS
+                            } else back()
+                        }
+                    )
+                    Page.DIAGNOSTICS -> DiagnosticsScreen(mail, back)
+                    Page.FOLDERS -> FolderScreen(mail, back)
+                    Page.RULES -> RulesScreen(mail, back, mail.ruleSender)
+                    Page.SPAM -> SpamScreen(mail, back)
+                    Page.CATEGORIES -> CategoryScreen(mail, back)
+                    Page.WEBHOOKS -> WebhooksScreen(mail, back)
+                    Page.NOTIFICATIONS -> NotificationSettings(mail, back)
+                    Page.AI -> AiScreen(mail, back)
+                    Page.PLUGINS -> PluginsScreen(mail, back)
+                    Page.GTD -> GtdScreen(mail, back)
+                    Page.TEMPLATES -> TemplatesScreen(mail, back)
+                    Page.MAIL -> MailWorkspace(mail, onLock = { model.lock() }, onLogout = model::logout)
+                }
             }
         }
         val controls = when {
@@ -320,3 +322,12 @@ private fun MailApp(mail: Mailbox, model: MailViewModel) {
             .navigationBarsPadding().imePadding().padding(bottom = controls))
     }
 }
+
+@Composable
+internal fun WithSettingsEntry(mail: Mailbox, page: Page, content: @Composable () -> Unit) {
+    // Do not retarget a screen while its exit animation is running.
+    val initial = remember(mail, page) { mail.initialSettingsEntry(page) }
+    CompositionLocalProvider(LocalSettingsEntry provides initial, content = content)
+}
+
+internal fun Appearance.useDarkTheme(systemDark: Boolean) = theme == "dark" || (theme == "system" && systemDark)

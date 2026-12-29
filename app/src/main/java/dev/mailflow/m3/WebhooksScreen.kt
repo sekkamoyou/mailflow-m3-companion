@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -114,21 +115,19 @@ internal data class WebhookForm(
 @Composable
 fun WebhooksScreen(mail: Mailbox, back: () -> Unit) {
     val work = rememberRuleWork(mail)
-    var admin by remember { mutableStateOf(false) }
-    var config by remember { mutableStateOf<JSONObject?>(null) }
-    var form by remember { mutableStateOf<WebhookForm?>(null) }
     val demo = mail.api.demo
     val canAdmin = mail.user.optBoolean("isAdmin") && !demo
+    val initialEntry = LocalSettingsEntry.current
+    var admin by rememberSaveable { mutableStateOf(initialEntry == "webhooks-policy" && canAdmin) }
+    var config by remember { mutableStateOf<JSONObject?>(null) }
+    var form by remember { mutableStateOf<WebhookForm?>(null) }
     suspend fun load() {
         config = mail.api.request("GET", "/webhooks") as JSONObject
         form = WebhookForm(checkNotNull(config))
     }
-    LaunchedEffect(mail) { work.attempt { load() } }
+    LaunchedEffect(mail, admin) { if (!admin) work.attempt { load() } }
     if (admin) {
-        WebhookPolicy(mail) {
-            admin = false
-            work.run { load() }
-        }
+        WebhookPolicy(mail) { admin = false }
         return
     }
     val row = config
@@ -234,6 +233,7 @@ fun WebhooksScreen(mail: Mailbox, back: () -> Unit) {
                 work.ask(tr("웹훅을 삭제할까요?"), tr("대상 주소와 토큰도 서버에서 함께 삭제됩니다."), tr("삭제")) {
                     mail.api.request("DELETE", "/webhooks")
                     load()
+                    mail.show(tr("웹훅을 삭제했습니다."))
                 }
             }, enabled = !work.busy) { Text(tr("웹훅 삭제"), color = MaterialTheme.colorScheme.error) }
         }
@@ -258,7 +258,7 @@ private fun WebhookSecretField(label: String, value: String, enabled: Boolean, o
 }
 
 @Composable
-private fun WebhookPolicy(mail: Mailbox, back: () -> Unit) {
+internal fun WebhookPolicy(mail: Mailbox, back: () -> Unit) {
     val work = rememberRuleWork(mail)
     var original by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var enabled by remember { mutableStateOf(false) }

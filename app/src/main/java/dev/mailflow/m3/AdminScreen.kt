@@ -52,14 +52,19 @@ fun AdminScreen(
         AdminFrame(tr("서버 관리"), back) { AdminNote(tr("관리자 계정으로 로그인하세요.")) }
         return
     }
-    var route by rememberSaveable { mutableStateOf<AdminRoute?>(if (openOAuth) AdminRoute.OAUTH else null) }
+    val entry = LocalSettingsEntry.current
+    var route by rememberSaveable {
+        mutableStateOf(if (openOAuth) AdminRoute.OAUTH else settingsAdminRoute(entry))
+    }
     LaunchedEffect(openOAuth) {
         if (openOAuth) {
             route = AdminRoute.OAUTH
             onOAuthConsumed()
         }
     }
-    val home = { route = null }
+    val home = {
+        if (settingsAdminRoute(entry) == route && route != null) back() else route = null
+    }
     val api = mail.api
     AnimatedContent(route, label = tr("관리 메뉴")) { page ->
         when (page) {
@@ -71,6 +76,7 @@ fun AdminScreen(
             AdminRoute.OAUTH -> AdminOAuth(api, home)
             AdminRoute.SMTP -> AdminSmtp(api, home)
             AdminRoute.AI -> AdminAi(api, home)
+            AdminRoute.WEBHOOKS -> WebhookPolicy(mail, home)
             AdminRoute.BACKUP -> BackupScreen(mail, home)
             AdminRoute.DIAGNOSTICS -> DiagnosticsScreen(mail, home)
             AdminRoute.ABOUT -> AdminAbout(mail, home) { route = AdminRoute.DIAGNOSTICS }
