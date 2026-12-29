@@ -184,6 +184,7 @@ fun ComposerScreen(
     var discard by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Boolean?>(null) }
     var confirmCloseAfter by remember { mutableStateOf(true) }
+    var pendingSkipScheduledReview by remember { mutableStateOf(false) }
     var copies by remember {
         mutableStateOf(M3ComposeCopies(showCc = form.cc.isNotBlank(), showBcc = form.bcc.isNotBlank()))
     }
@@ -544,10 +545,16 @@ fun ComposerScreen(
                     onClose()
                     return@launch
                 }
-                editHold.handBack(keepPaused = keepPaused ?: scheduledHoldDue(scheduled))
+                val paused = keepPaused ?: scheduledHoldDue(scheduled)
+                editHold.handBack(keepPaused = paused)
                 editHold.settle()
                 state.busy = false
+                val scheduledId = scheduled.str("id")
+                val subject = form.subject
                 onClose()
+                if (paused) mail?.let { target ->
+                    target.scope.launch { showScheduledPausedNotice(target, scheduledId, subject) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -847,7 +854,10 @@ fun ComposerScreen(
     }
     val simplified = form.document.needsReview
     val emptyReply = source.mode.startsWith("reply") && form.text.isBlank() && form.files.isEmpty()
-    fun requestSubmit(save: Boolean, closeAfter: Boolean = true, skipAttachWarning: Boolean = false) {
+    fun requestSubmit(
+        save: Boolean, closeAfter: Boolean = true, skipAttachWarning: Boolean = false,
+        skipScheduledReview: Boolean = false
+    ) {
         discard = false
         if (scheduled != null && (!holdReady || holdLost || editHold?.isHeld() != true)) {
             if (!holdLost) state.error = tr("예약 편집 권한을 확인하는 중입니다.")
@@ -855,6 +865,7 @@ fun ComposerScreen(
         }
         if (state.autosaving) {
             if (save) return
+            pendingSkipScheduledReview = skipScheduledReview
             state.pendingSubmit = PendingComposerSend(
                 save = false, closeAfter = closeAfter, skipAttachWarning = skipAttachWarning, confirmed = false)
             return
@@ -877,7 +888,7 @@ fun ComposerScreen(
             draftAttachConfirm = true
             return
         }
-        if (scheduled != null || simplified || state.uncertainSave || !save &&
+        if ((scheduled != null && !skipScheduledReview) || simplified || state.uncertainSave || !save &&
             (source.externallyShared || source.mailtoLink || state.mailtoBccConfirm || emptyReply ||
                 form.subject.isBlank() || attachmentReminderNeeded(form))) {
             confirmCloseAfter = if (save && scheduled != null) true else closeAfter
@@ -888,12 +899,15 @@ fun ComposerScreen(
         val pending = state.pendingSubmit ?: return@LaunchedEffect
         if (state.completed.isNotEmpty()) {
             state.pendingSubmit = null
+            pendingSkipScheduledReview = false
             return@LaunchedEffect
         }
         if (state.autosaving || state.busy) return@LaunchedEffect
         state.pendingSubmit = null
+        val skipScheduledReview = pendingSkipScheduledReview
+        pendingSkipScheduledReview = false
         if (pending.confirmed) submit(pending.save, pending.closeAfter, pending.includeAttachments)
-        else requestSubmit(pending.save, pending.closeAfter, pending.skipAttachWarning)
+        else requestSubmit(pending.save, pending.closeAfter, pending.skipAttachWarning, skipScheduledReview)
     }
     BackHandler {
         if (overflow) overflow = false
@@ -1583,7 +1597,9 @@ fun ComposerScreen(
             val savedPointer = state.savedCopy != null || source.mode == "draft"
             if (savedPointer) Text(tr("변경을 버리면 저장한 임시 메일도 삭제됩니다."))
         },
-        confirmButton = { TextButton({ requestSubmit(scheduled == null, closeAfter = true) }, enabled = canSave) {
+        confirmButton = { TextButton({
+            requestSubmit(scheduled == null, closeAfter = true, skipScheduledReview = scheduled != null)
+        }, enabled = canSave) {
             Text(if (scheduled == null) tr("임시 저장") else tr("예약 저장"))
         } },
         dismissButton = {

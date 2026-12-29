@@ -232,9 +232,12 @@ internal class ComposerSession(val initial: MailForm) {
         error = ""
     }
 
-    fun scheduledPayload(data: JSONObject, mode: String = "new", source: JSONObject? = null): JSONObject {
+    fun scheduledPayload(
+        data: JSONObject, mode: String = "new", source: JSONObject? = null, now: Instant = Instant.now()
+    ): JSONObject {
         val time = checkNotNull(sendAt)
-        require(time.isAfter(Instant.now().plusSeconds(60))) { tr("예약 시간을 현재 시각보다 1분 이상 뒤로 지정하세요.") }
+        val problem = scheduleTimeProblem(time, now)
+        require(problem == null) { sendTimeProblemText(problem ?: SendTimeProblem.INVALID) }
         data.put("clientKey", key).put("sendAt", time.toString()).put("timeZone", ZoneId.systemDefault().id)
         scheduledComposeContextFor(mode, source)?.let { data.put("compose", it) }
         return data

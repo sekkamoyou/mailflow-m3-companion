@@ -1777,8 +1777,9 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
 
     fun complete(message: String) {
         if (composing?.mode == "draft") closeMessage()
+        val editedSchedule = composing?.mode == "scheduled" && page == Page.SCHEDULED
         composing = null
-        page = Page.MAIL
+        if (editedSchedule) scheduleRevision++ else page = Page.MAIL
         show(message)
         refresh()
     }
