@@ -7,6 +7,15 @@ import org.junit.Test
 import java.time.Instant
 
 class AdminStage1ParityTest {
+    @Test fun companionSourceLinksKeepTheAppAndServerRepositoriesDistinct() {
+        val companion = "https://github.com/sekkamoyou/mailflow-m3-companion"
+        assertEquals(companion, COMPANION_SOURCE_URL)
+        assertEquals("$companion/blob/main/LICENSE", mailflowLicenseUrl(""))
+        val server = "https://github.com/sekkamoyou/mailflow-m3/"
+        assertTrue(MAILFLOW_FRONTEND_SOURCE_URL.startsWith(server))
+        assertTrue(MAILFLOW_BACKEND_SOURCE_URL.startsWith(server))
+    }
+
     @Test fun ssoOnlyMfaGuardRequiresDisabledPasswordLoginAndEnabledProvider() {
         val disabled = json("internal_auth_disabled" to "true")
         val providerOn = JSONArray().put(json("id" to "p1", "enabled" to true))

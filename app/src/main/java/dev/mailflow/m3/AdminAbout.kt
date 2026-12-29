@@ -15,12 +15,13 @@ internal const val MAILFLOW_WEBSITE_URL = "https://mailflow.sh"
 internal const val MAILFLOW_PRICING_URL = "https://mailflow.sh/#pricing"
 internal const val MAILFLOW_KOFI_URL = "https://ko-fi.com/mailflow"
 internal const val MAILFLOW_SPONSORS_URL = "https://github.com/sponsors/maathimself"
+internal const val COMPANION_SOURCE_URL = "https://github.com/sekkamoyou/mailflow-m3-companion"
 internal const val MAILFLOW_FRONTEND_SOURCE_URL =
     "https://github.com/sekkamoyou/mailflow-m3/tree/mailflow-m3/frontend-material"
 internal const val MAILFLOW_BACKEND_SOURCE_URL =
     "https://github.com/sekkamoyou/mailflow-m3/tree/mailflow-m3/backend"
 internal const val MAILFLOW_LICENSE_FALLBACK_URL =
-    "https://github.com/sekkamoyou/mailflow-m3/blob/mailflow-m3/LICENSE"
+    "$COMPANION_SOURCE_URL/blob/main/LICENSE"
 
 internal fun mailflowLicenseUrl(origin: String): String =
     if (origin.isBlank()) MAILFLOW_LICENSE_FALLBACK_URL else "${origin.trimEnd('/')}/licenses/AGPL-3.0.txt"
@@ -54,6 +55,7 @@ internal fun AppInfoLinks(origin: String = "") {
     Column(Modifier.fillMaxWidth()) {
         InfoLinkRow(tr("웹사이트"), "mailflow.sh", MAILFLOW_WEBSITE_URL, fail)
         InfoLinkRow(tr("라이선스"), "AGPL-3.0", mailflowLicenseUrl(origin), fail)
+        InfoLinkRow(tr("Android 앱 소스"), "MailFlow M3 Companion", COMPANION_SOURCE_URL, fail)
         InfoLinkRow(tr("프런트엔드 소스"), "MailFlow M3", MAILFLOW_FRONTEND_SOURCE_URL, fail)
         InfoLinkRow(tr("백엔드 소스"), "MailFlow backend", MAILFLOW_BACKEND_SOURCE_URL, fail)
         HorizontalDivider(Modifier.padding(vertical = 6.dp))

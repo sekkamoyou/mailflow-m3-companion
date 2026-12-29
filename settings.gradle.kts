@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "MailFlowM3"
+rootProject.name = "MailFlowM3Companion"
 include(":app")

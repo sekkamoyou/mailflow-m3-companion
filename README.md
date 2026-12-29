@@ -1,17 +1,33 @@
-# MailFlow M3 for Android
+# MailFlow M3 Companion
 
-MailFlow M3 is a native Kotlin and Jetpack Compose client for the [MailFlow M3 backend](https://github.com/sekkamoyou/mailflow-m3). This alpha supports Android 8.0 (API 26) and later, compiles and targets API 37, and uses AndroidX Material 3, `MaterialExpressiveTheme`, an expressive motion scheme and edge-to-edge windows. It renders messages and the editor in Compose without a WebView.
+MailFlow M3 Companion is the native Android client for [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3). Read, search, organize and compose mail on phones and tablets. The reader and editor use Kotlin, Jetpack Compose and Material 3 Expressive.
 
-## Alpha 0.4.0-alpha.2
+**Android 8.0+** · **0.4.0-alpha.2** · **AGPL-3.0**
 
-Try the sample inbox first. Use a test mailbox for live server checks. Complex HTML can render differently from webmail, PDF selection and password entry require Android 15 or newer, and live notifications depend on a running connection.
+[Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide](RELEASE.md)
 
-- **Install** the signed `MailFlow-M3-0.4.0-alpha.2.apk` on Android 8.0 or later. For Obtainium, add the Android repository URL and enable pre-releases once the alpha is published.
-- **Check the signing certificate** with `apksigner verify --print-certs MailFlow-M3-0.4.0-alpha.2.apk`. The release certificate SHA-256 is `26cf88a3301d8453096e01865ad86d5801b2bbbd1d6bab0f5befd64f2a2ccbd1`.
-- **Switching from a debug build** with the same package name requires uninstalling that build first. Save unsynced drafts and local files before uninstalling. Android removes local app data on uninstall.
-- **Server operators** can build the matching [dev/companion branch or equivalent patch](server/README.md) in the main project. It supplies the browser approval flow, OAuth results and notification recovery.
+## Install the alpha
 
-### Changes in alpha 2
+Once the pre-release is published, choose an installation method.
+
+- **GitHub Releases** — Download `MailFlow-M3-0.4.0-alpha.2.apk` from [Companion releases](https://github.com/sekkamoyou/mailflow-m3-companion/releases) and open it on the device.
+- **Obtainium** — Add `https://github.com/sekkamoyou/mailflow-m3-companion` as the source and enable pre-releases.
+
+Look for **MailFlow M3** in the launcher. The package ID is `dev.mailflow.m3`. The signed APK updates alpha 1 in place. If you previously installed a debug build under this ID, save unsynced drafts and local files before uninstalling it. Uninstalling removes local app data.
+
+To check the signing certificate, run `apksigner verify --print-certs MailFlow-M3-0.4.0-alpha.2.apk` and compare the signer’s SHA-256 digest with the release certificate below.
+
+```text
+26cf88a3301d8453096e01865ad86d5801b2bbbd1d6bab0f5befd64f2a2ccbd1
+```
+
+## Connect to MailFlow M3
+
+You can explore the sample inbox offline. For live mail, enter the HTTPS address of your existing MailFlow M3 server. Browser sign-in, browser-based account linking and missed-alert recovery require the main project’s `dev/companion` branch or the [equivalent server patch](server/README.md). Both clients share one backend and database.
+
+This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and live notifications depend on a running connection.
+
+## Changes in alpha 2
 
 - Target MailFlow 4.8.1 and the 0.10.0 Material client. Check browser sign-in support in app information.
 - Snooze a grouped conversation in one request. The next-week preset uses the first day of the next week in the device region at 09:00 local time.
@@ -118,7 +134,7 @@ The composer accepts inline images up to 5 MiB each. GIFs up to 3 MiB keep their
 
 ## Build and test
 
-Open this directory in Android Studio, or use JDK 21, Android SDK Platform 37.1, SDK Build Tools and Platform Tools. Set `ANDROID_HOME` or create a local `sdk.dir` entry in `local.properties`. Run commands from the root of this repository.
+Open the `mailflow-m3-companion` directory in Android Studio, or use JDK 21, Android SDK Platform 37.1, SDK Build Tools and Platform Tools. Set `ANDROID_HOME` or create a local `sdk.dir` entry in `local.properties`. Run commands from the root of this repository.
 
 ```sh
 ./gradlew testDebugUnitTest lintDebug assembleDebug
@@ -129,4 +145,6 @@ Use a dedicated, signed-out phone emulator for `./gradlew connectedDebugAndroidT
 
 `./gradlew lintRelease assembleRelease` creates an optimized unsigned release APK under `app/build/outputs/apk/release/`. Use a private release key for distribution. Signing is opt-in through the environment variables in [RELEASE.md](RELEASE.md), and release builds never fall back to the debug key. Signing keys, local SDK files, temporary test artifacts and account data are excluded from source archives.
 
-The app follows the repository's [AGPL-3.0 license](LICENSE). This client integrates with [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3), derived from [MailFlow](https://github.com/maathimself/mailflow). The app information screen and Settings link to the project website, license text, source repositories, sponsorship pages and commercial license information.
+## License and credits
+
+MailFlow M3 Companion is licensed under [AGPL-3.0](LICENSE). This client integrates with [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3), derived from [MailFlow](https://github.com/maathimself/mailflow). The app information screen and Settings link to the project website, license text, source repositories, sponsorship pages and commercial license information.
