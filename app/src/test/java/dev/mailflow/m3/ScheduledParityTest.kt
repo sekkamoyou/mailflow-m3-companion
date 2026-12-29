@@ -583,6 +583,8 @@ class ScheduledParityTest {
         assertEquals(listOf(
             "POST /mail/scheduled/m1/cancel",
             "GET /mail/scheduled/m1",
+            "DOWNLOAD /mail/scheduled/m1/attachments/0",
+            "GET /mail/scheduled/m1",
             "DOWNLOAD /mail/scheduled/m1/attachments/0"
         ), api.log)
         assertTrue(api.log.none { it.contains("/restore") || it.contains("/hold") ||
@@ -616,7 +618,11 @@ class ScheduledParityTest {
         assertFalse(result.restored)
         assertTrue(result.cancelled)
         assertTrue(result.message!!.contains("첨부파일"))
-        assertEquals(listOf("POST /mail/scheduled/m1/cancel", "GET /mail/scheduled/m1"), api.log)
+        assertEquals(listOf(
+            "POST /mail/scheduled/m1/cancel",
+            "GET /mail/scheduled/m1",
+            "GET /mail/scheduled/m1"
+        ), api.log)
         assertTrue(api.log.none { it.contains("/restore") || it.contains("/hold") || it.contains("/send") })
             }
     }
@@ -710,7 +716,11 @@ class ScheduledParityTest {
         assertFalse(result.restored)
         assertTrue(result.cancelled)
         assertTrue(result.message!!.contains("첨부파일"))
-        assertEquals(listOf("POST /mail/scheduled/m1/cancel", "GET /mail/scheduled/m1"), api.log)
+        assertEquals(listOf(
+            "POST /mail/scheduled/m1/cancel",
+            "GET /mail/scheduled/m1",
+            "GET /mail/scheduled/m1"
+        ), api.log)
         assertTrue(api.log.none { it.contains("/restore") || it.contains("/hold") || it.contains("/send") })
             }
     }

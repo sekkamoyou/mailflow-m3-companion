@@ -36,7 +36,11 @@ internal fun scheduledForm(row: JSONObject, options: List<Sender>): MailForm {
         bcc = scheduledEmails(spec, "bcc"),
         subject = spec.str("subject"),
         document = if (spec.optBoolean("bodyIsHtml")) MailDocument.fromHtml(spec.str("body")) else MailDocument(spec.str("body")),
-        files = files.map { MailFile(it.getString("filename"), it.str("contentType"), scheduledIndex = it.getInt("index")) },
+        files = files.map { file ->
+            val size = if (file.has("size") && !file.isNull("size")) file.optLong("size") else null
+            MailFile(file.getString("filename"), file.str("contentType"),
+                scheduledIndex = file.getInt("index"), size = size)
+        },
         priority = spec.str("priority").ifBlank { "normal" },
         signature = rawSignature.isNotBlank(),
         editedSignature = shownSignature.takeIf { rawSignature.isNotBlank() },

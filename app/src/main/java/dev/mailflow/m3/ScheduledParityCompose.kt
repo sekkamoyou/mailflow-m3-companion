@@ -172,6 +172,7 @@ internal class ScheduledEditHold(
     private var state = "starting"
     private var before: String? = null
     private var closing = false
+    private var releasingPaused = false
     private var finalSent = false
 
     // Hold requests and the scheduled save they protect share one lock: a check triggered by a
@@ -290,6 +291,7 @@ internal class ScheduledEditHold(
         if (state != "held") throw ApiError(409, json("error" to "hold_lost", "code" to "hold_lost"))
         val current = token ?: throw ApiError(409, json("error" to "hold_lost", "code" to "hold_lost"))
         state = "releasing"
+        releasingPaused = keepPaused
         try {
             api.request("POST", "$path/release",
                 if (keepPaused) json("editToken" to current, "keepPaused" to true) else json("editToken" to current))
@@ -328,7 +330,7 @@ internal class ScheduledEditHold(
             closing = true
             val held = token
             if (unloading && held != null) {
-                val paused = before == "scheduled" && isDue()
+                val paused = releasingPaused || (before == "scheduled" && isDue())
                 finalRelease(held, paused)
             }
             return
@@ -337,8 +339,18 @@ internal class ScheduledEditHold(
         state = "done"
         val current = token
         if (!held || current == null) return
+        val due = before == "scheduled" && isDue()
+        // A scheduled message that fell due while open must never be released as scheduled on
+        // unload: it would go out unconfirmed. Without an explicit paused hand-back, leave the
+        // hold to lapse (the server pauses it as edit_abandoned), as the web composer does.
+        if (unloading && due && !releasingPaused) return
+        val keepPaused = unloading && (releasingPaused || due)
         withContext(NonCancellable) {
-            runCatching { api.request("POST", "$path/release", json("editToken" to current)) }
+            runCatching {
+                api.request("POST", "$path/release",
+                    if (keepPaused) json("editToken" to current, "keepPaused" to true)
+                    else json("editToken" to current))
+            }
         }
     }
 }
@@ -353,7 +365,8 @@ internal data class ScheduledUndoResult(
 // Undo of a new schedule (design 2.2), mirroring utils/scheduledCompose.js undoSchedule: cancel
 // the message, then reopen the original form and files as an ordinary unsaved draft. Never
 // restore or hold the server row: it stays cancelled, so nothing can still send after close or
-// expiry. Cancel is idempotent, so a transport failure is tried once more; a refusal is not.
+// expiry. The whole sequence is tried once more on a non-refusal failure (the cancel is skipped
+// once it succeeded, as the web does), while a 409/404 refusal is not retried.
 // Attachment bytes are copied out of the cancelled scheduled message before reopening; if any
 // cannot be recovered the row stays cancelled and the caller shows the error instead of opening
 // a composer that could send an incomplete message.
@@ -370,11 +383,21 @@ internal suspend fun undoScheduledCreation(
     val path = "/mail/scheduled/${encode(id)}"
     var cancelled = false
     var lastError: Throwable? = null
+    var stage = "cancel"
     for (attempt in 0 until 2) {
         try {
-            api.request("POST", "$path/cancel")
-            cancelled = true
-            break
+            if (!cancelled) {
+                stage = "cancel"
+                api.request("POST", "$path/cancel")
+                cancelled = true
+            }
+            stage = "attachments"
+            val files = if (restore.form.files.isEmpty()) emptyList()
+            else recoverScheduledAttachments(api, path, restore.form.files.size)
+            stage = "reopen"
+            val seed = restore.restoredSeed(files)
+            reopen(seed)
+            return ScheduledUndoResult(true, true, seed)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -390,24 +413,12 @@ internal suspend fun undoScheduledCreation(
         } else tr("실행 취소하지 못했습니다. 예약됨에서 여세요.")
         return ScheduledUndoResult(false, false, message = message)
     }
-    val files = try {
-        if (restore.form.files.isEmpty()) emptyList()
-        else recoverScheduledAttachments(api, path, restore.form.files.size)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        return ScheduledUndoResult(false, true,
-            message = tr("예약은 취소했지만 첨부파일을 모두 복구하지 못했습니다. 예약됨에서 확인하세요."))
+    val message = when (stage) {
+        "attachments" -> tr("예약은 취소했지만 첨부파일을 모두 복구하지 못했습니다. 예약됨에서 확인하세요.")
+        "reopen" -> tr("임시로 다시 열지 못했습니다. 예약됨에서 확인하세요.")
+        else -> tr("예약은 취소했지만 다시 열지 못했습니다. 예약됨에서 확인하세요.")
     }
-    val seed = restore.restoredSeed(files)
-    return try {
-        reopen(seed)
-        ScheduledUndoResult(true, true, seed)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
-        ScheduledUndoResult(false, true, message = tr("임시로 다시 열지 못했습니다. 예약됨에서 확인하세요."))
-    }
+    return ScheduledUndoResult(false, true, message = message)
 }
 
 // Existing composer attachment limit for a send (25 MB, at most 220 files). Undo downloads the
