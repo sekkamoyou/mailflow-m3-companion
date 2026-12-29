@@ -13,7 +13,8 @@ internal data class AiRecord(
     val clipped: Boolean = false,
     val shown: Int = 0,
     val total: Int = 0,
-    val createdAt: Long = 0
+    val createdAt: Long = 0,
+    val instruction: String = ""
 ) {
     val truncated: AiTruncated? get() = if (total > 0) AiTruncated(shown, total) else null
 }
@@ -115,6 +116,7 @@ internal class AiHistory {
         actionId: String,
         label: String,
         truncated: AiTruncated? = null,
+        instruction: String = "",
         work: suspend ((String) -> Unit) -> String
     ): Boolean {
         if (messageId.isBlank() || actionId.isBlank()) return false
@@ -132,7 +134,8 @@ internal class AiHistory {
                     result = result,
                     clipped = truncated != null,
                     shown = truncated?.shown ?: 0,
-                    total = truncated?.total ?: 0
+                    total = truncated?.total ?: 0,
+                    instruction = instruction
                 )
             )
         }

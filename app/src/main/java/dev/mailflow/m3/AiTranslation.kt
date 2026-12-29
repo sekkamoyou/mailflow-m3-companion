@@ -51,6 +51,7 @@ internal class AiTranslationState(
     var syncFailed by mutableStateOf(false)
         private set
     val translated get() = rendered != null
+    val requestable get() = prepared?.segments?.isNotEmpty() == true
     val subject get() = preview?.subject ?: rendered?.subject
     val body get() = preview?.body ?: rendered?.body ?: source
 
@@ -215,8 +216,9 @@ internal fun rememberAiTranslation(
 internal fun AiTranslationControls(state: AiTranslationState) = key(state) {
     var confirm by remember { mutableStateOf(false) }
     val task = state.task
-    val show = state.available || state.saved || state.permissionsKnown || task.busy ||
-        state.loadFailed || state.generationFailed || state.syncFailed || state.generating
+    val show = state.saved || task.busy || state.loadFailed || state.generationFailed ||
+        state.syncFailed || state.generating ||
+        (state.permissionsKnown && (!state.available || state.requestable))
     if (show) {
         FlowRow(verticalArrangement = Arrangement.Center, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state.saved) TextButton(state::toggle, enabled = !task.busy && !state.retry) {
@@ -227,7 +229,7 @@ internal fun AiTranslationControls(state: AiTranslationState) = key(state) {
                 TextButton({ task.cancel() }) { Text(tr("중지")) }
             } else if (state.retry) {
                 TextButton(state::retrySave, enabled = !task.busy) { Text(tr("번역 저장 다시 시도")) }
-            } else if (state.available) {
+            } else if (state.available && state.requestable) {
                 TextButton({ confirm = true }, enabled = !task.busy) {
                     Icon(Icons.Outlined.Translate, null, Modifier.size(ButtonDefaults.IconSize))
                     Spacer(Modifier.width(ButtonDefaults.IconSpacing))

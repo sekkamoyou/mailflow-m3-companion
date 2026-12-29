@@ -3,6 +3,7 @@ package dev.mailflow.m3
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -115,6 +116,33 @@ internal fun replyAddressOf(message: JSONObject): ReplyAddress = ReplyAddress(
     message.str("from_email").ifBlank { message.str("reply_from_email") }
 )
 
+internal data class ReplySenderInfo(val name: String, val signatureHtml: String, val signatureEnabled: Boolean)
+
+// Reply with AI uses the same From alias the composer picks for the message: the alias that
+// received it first, then the alias in To/Cc/From (web utils/replyAlias.js).
+internal fun replySenderInfo(accounts: List<JSONObject>, message: JSONObject): ReplySenderInfo {
+    val account = accounts.firstOrNull { it.id == message.str("account_id") }
+    val aliases = account?.optJSONArray("aliases")?.objects().orEmpty()
+    fun emails(field: String) = message.addressesField(field).mapNotNull { recipientEmail(it)?.lowercase() }
+    val delivered = emails("delivery_addresses")
+    val to = emails("to_addresses")
+    val cc = emails("cc_addresses")
+    val rawFrom = message.str("reply_from_email").ifBlank { message.str("from_email") }.trim()
+    val from = recipientEmail(rawFrom)?.lowercase() ?: rawFrom.lowercase()
+    val alias = aliases.firstOrNull { it.str("email").trim().lowercase() in delivered }
+        ?: aliases.firstOrNull {
+            val email = it.str("email").trim().lowercase()
+            email.isNotEmpty() && (email in to || email in cc || email == from && from.isNotEmpty())
+        }
+    val name = (if (alias != null) alias.str("name") else "").ifBlank {
+        account?.str("sender_name").orEmpty().ifBlank { account?.str("name").orEmpty() }
+    }
+    val signature = if (alias != null && !alias.isNull("signature")) alias.str("signature")
+        else account?.str("signature").orEmpty()
+    val enabled = account?.optBoolean("signature_enabled", true) ?: true
+    return ReplySenderInfo(name, signature, enabled)
+}
+
 internal fun toContextMessage(
     message: JSONObject, body: JSONObject?, own: Set<String> = emptySet()
 ): ReplyContextMessage {
@@ -211,6 +239,10 @@ private fun closingInstruction(senderName: String, hasSignature: Boolean): Strin
     }
     return if (name.isNotEmpty()) "Sign off with the name $name." else "End with a brief closing line."
 }
+
+internal fun replyHasSignature(signatureHtml: String, signatureEnabled: Boolean): Boolean =
+    signatureEnabled && signatureHtml.isNotBlank() &&
+        runCatching { Jsoup.parse(signatureHtml).text().isNotBlank() }.getOrDefault(false)
 
 internal fun buildReplyPrompt(
     conversation: List<ReplyContextMessage>,

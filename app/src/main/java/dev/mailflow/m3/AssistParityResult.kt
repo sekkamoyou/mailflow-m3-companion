@@ -17,7 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -25,7 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 // Safe, dependency-free subset of GFM for AI output. Raw HTML in model output is always text,
 // never markup, and links only survive when readerLink accepts an http(s)/mailto target.
@@ -52,7 +56,10 @@ private data class InlineToken(
 private val headingRegex = Regex("""^\s{0,3}(#{1,6})\s+(.*?)\s*$""")
 private val hrRegex = Regex("""^\s{0,3}([-*_])(?:\s*\1){2,}\s*$""")
 private val listRegex = Regex("""^(\s*)([-*+]|\d+[.)])\s+(.*)$""")
+private val taskItemRegex = Regex("""^\[([ xX])]\s+(.*)$""")
 private val tableSeparatorRegex = Regex("""^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$""")
+private val bareEmailRegex = Regex("""[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,63}""")
+private const val markdownEscapable = "\\`*_{}[]()#+-.!>~"
 
 private fun parseMarkdownBlocks(input: String): List<MdBlock> {
     val lines = input.replace("\r\n", "\n").replace('\r', '\n').split('\n')
@@ -115,11 +122,20 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
         if (item != null) {
             flushParagraph()
             val marker = item.groupValues[2]
-            blocks += MdBlock.ListItem(
+            val content = item.groupValues[3]
+            val task = taskItemRegex.matchEntire(content)
+            blocks += if (task != null) {
+                MdBlock.ListItem(
+                    indent = item.groupValues[1].length,
+                    marker = if (task.groupValues[1].equals("x", ignoreCase = true)) "☑" else "☐",
+                    ordered = false,
+                    text = task.groupValues[2]
+                )
+            } else MdBlock.ListItem(
                 indent = item.groupValues[1].length,
                 marker = if (marker.first().isDigit()) marker else "•",
                 ordered = marker.first().isDigit(),
-                text = item.groupValues[3]
+                text = content
             )
             i++
             continue
@@ -164,12 +180,35 @@ private fun parseInline(
     var i = 0
     while (i < input.length) {
         val c = input[i]
+        if (c == '\\' && i + 1 < input.length && input[i + 1] in markdownEscapable) {
+            text.append(input[i + 1])
+            i += 2
+            continue
+        }
         if (c == '`') {
             val end = input.indexOf('`', i + 1)
             if (end > i + 1) {
                 flush()
                 out += InlineToken(input.substring(i + 1, end), bold, italic, strike, true, link)
                 i = end + 1
+                continue
+            }
+        }
+        if (c == '*' && input.startsWith("***", i)) {
+            val end = input.indexOf("***", i + 3)
+            if (end > i + 2) {
+                flush()
+                out += parseInline(input.substring(i + 3, end), true, true, strike, link, depth + 1)
+                i = end + 3
+                continue
+            }
+        }
+        if (c == '_' && input.startsWith("___", i) && (i == 0 || !input[i - 1].isLetterOrDigit())) {
+            val end = input.indexOf("___", i + 3)
+            if (end > i + 2 && (end + 3 >= input.length || !input[end + 3].isLetterOrDigit())) {
+                flush()
+                out += parseInline(input.substring(i + 3, end), true, true, strike, link, depth + 1)
+                i = end + 3
                 continue
             }
         }
@@ -241,8 +280,10 @@ private fun parseInline(
             val end = input.indexOf('>', i + 1)
             if (end > i + 1) {
                 val raw = input.substring(i + 1, end)
-                if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("mailto:")) {
-                    val safe = readerLink(raw)
+                val target = if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("mailto:")) raw
+                    else if (bareEmailRegex.matches(raw)) "mailto:$raw" else null
+                if (target != null) {
+                    val safe = readerLink(target)
                     if (safe != null) {
                         flush()
                         out += InlineToken(raw, bold, italic, strike, false, safe)
@@ -250,6 +291,39 @@ private fun parseInline(
                         continue
                     }
                 }
+            }
+        }
+        if (link == null && c.isLetterOrDigit() &&
+            (i == 0 || input[i - 1] !in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
+        ) {
+            val email = bareEmailRegex.matchAt(input, i)?.value
+            if (email != null) {
+                val after = i + email.length
+                if (after >= input.length || !input[after].isLetterOrDigit()) {
+                    val safe = readerLink("mailto:$email")
+                    if (safe != null) {
+                        flush()
+                        out += InlineToken(email, bold, italic, strike, false, safe)
+                        i = after
+                        continue
+                    }
+                }
+            }
+        }
+        if (link == null && (c == 'h' || c == 'H') && (i == 0 || !input[i - 1].isLetterOrDigit()) &&
+            (input.startsWith("https://", i, true) || input.startsWith("http://", i, true))
+        ) {
+            var end = i
+            while (end < input.length && !input[end].isWhitespace() && input[end] !in "<>\"'") end++
+            var raw = input.substring(i, end)
+            while (raw.isNotEmpty() && raw.last() in ".,;:!?") raw = raw.dropLast(1)
+            while (raw.endsWith(")") && raw.count { it == '(' } < raw.count { it == ')' }) raw = raw.dropLast(1)
+            val safe = raw.takeIf { it.length > 8 }?.let(::readerLink)
+            if (safe != null) {
+                flush()
+                out += InlineToken(raw, bold, italic, strike, false, safe)
+                i += raw.length
+                continue
             }
         }
         text.append(c)
@@ -317,7 +391,8 @@ internal fun markdownHtml(text: String): String {
             out.append("<$tag>")
             while (index < blocks.size && blocks[index] is MdBlock.ListItem && (blocks[index] as MdBlock.ListItem).ordered == ordered) {
                 val item = blocks[index] as MdBlock.ListItem
-                out.append("<li>${inlineHtml(parseInline(item.text))}</li>")
+                val task = if (item.marker == "☑" || item.marker == "☐") item.marker else ""
+                out.append("<li>${if (task.isEmpty()) "" else "$task "}${inlineHtml(parseInline(item.text))}</li>")
                 index++
             }
             out.append("</$tag>")
@@ -352,6 +427,16 @@ internal fun markdownAnnotated(text: String, linkColor: Color = Color.Unspecifie
                 start,
                 length
             )
+            token.link?.let { target ->
+                addLink(
+                    LinkAnnotation.Url(
+                        target,
+                        TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline))
+                    ),
+                    start,
+                    length
+                )
+            }
         }
     }
     blocks.forEachIndexed { blockIndex, block ->
@@ -521,12 +606,137 @@ internal fun AiResultBox(
     }
 }
 
+internal data class StoredAiActionRequest(
+    val actionId: String,
+    val title: String,
+    val purpose: String,
+    val prompt: String,
+    val original: String
+)
+
+internal fun aiPinnedActionAvailable(prefs: JSONObject, actionId: String): Boolean = when {
+    actionId == "summarize" || actionId == "reply" || actionId == "action" -> true
+    actionId.startsWith("translate-") -> actionId.removePrefix("translate-").isNotBlank()
+    actionId.startsWith("custom-") -> assistantActions(prefs).any { "custom-${it.id}" == actionId }
+    else -> false
+}
+
+// Rebuilds the request for a saved pinned result (reader result box Regenerate), following the
+// same full/newest text split and current action definitions as the web useAiActions hook.
+internal fun storedAiActionRequest(
+    prefs: JSONObject,
+    actionId: String,
+    subject: String,
+    body: JSONObject,
+    instruction: String = ""
+): StoredAiActionRequest? {
+    val titleSubject = subject.take(100)
+    return when {
+        actionId == "summarize" -> {
+            val text = aiMessageText(body, full = false, subject = subject)
+            text.takeIf { it.isNotBlank() }?.let {
+                StoredAiActionRequest(actionId, "${tr("요약")} · $titleSubject", "summarize",
+                    summarizePromptForLocale(AppLanguage.code), it)
+            }
+        }
+        actionId.startsWith("translate-") -> {
+            val language = actionId.removePrefix("translate-")
+            val languageName = translationLanguages[language] ?: language
+            val text = aiMessageText(body, full = false, subject = subject)
+            text.takeIf { it.isNotBlank() && language.isNotBlank() }?.let {
+                StoredAiActionRequest(actionId, "${tr("{1} 번역", languageName)} · $titleSubject", "translate",
+                    tr("메일을 {1}로 번역하고 번역문만 출력하세요.", languageName), it)
+            }
+        }
+        actionId == "action" -> {
+            val text = aiMessageText(body, full = true, subject = subject)
+            text.takeIf { it.isNotBlank() && instruction.isNotBlank() }?.let {
+                StoredAiActionRequest(actionId, "${tr("직접 입력")} · $titleSubject", "action",
+                    instruction.trim(), it)
+            }
+        }
+        actionId.startsWith("custom-") -> {
+            val action = assistantActions(prefs).find { "custom-${it.id}" == actionId }
+            val text = action?.let {
+                aiMessageText(body, full = aiActionReadsWholeMessage(it), subject = subject)
+            }.orEmpty()
+            if (action == null || text.isBlank()) null else StoredAiActionRequest(
+                actionId, "${action.label} · $titleSubject", "action", action.prompt, text
+            )
+        }
+        else -> null
+    }
+}
+
+private fun patchStoredActionRegeneration(mail: Mailbox, record: AiRecord) {
+    val row = mail.current?.takeIf { it.id == record.messageId }
+        ?: mail.conversation.firstOrNull { it.id == record.messageId }
+        ?: mail.inlineMessages.firstOrNull { it.id == record.messageId }
+        ?: mail.messages.firstOrNull { it.id == record.messageId }
+        ?: mail.windows.firstOrNull { it.message.id == record.messageId }?.message
+    val body = when {
+        mail.current?.id == record.messageId -> mail.body ?: mail.cachedReaderBody(record.messageId)
+        else -> mail.cachedReaderBody(record.messageId)
+            ?: mail.windows.firstOrNull { it.message.id == record.messageId }?.body
+    }
+    val subject = row?.str("subject").orEmpty()
+    if (row == null || body == null) {
+        mail.show(tr("메일에서 처리할 텍스트를 찾을 수 없습니다."))
+        return
+    }
+    if (record.actionId == "reply") {
+        val sender = replySenderInfo(mail.accounts, row)
+        val hasSignature = replyHasSignature(sender.signatureHtml, sender.signatureEnabled)
+        val quoted = body.str("text").ifBlank { aiMessageText(body, full = false, subject = subject) }
+        val title = record.title.ifBlank { "${tr("답장 초안")} · ${subject.take(100)}" }
+        mail.aiHistory.startRun(
+            mail.scope, record.messageId, record.actionId, title, instruction = record.instruction
+        ) { update ->
+            try {
+                val conversation = loadReplyConversation(
+                    ReplySource(
+                        threadId = row.str("thread_id"), inReplyTo = row.str("message_id"),
+                        accountId = row.str("account_id"), quotedBody = quoted,
+                        originalFrom = listOf(replyAddressOf(row)), subject = subject, accounts = mail.accounts
+                    ),
+                    ReplyApiDeps(mail.api)
+                )
+                val prompt = buildReplyPrompt(
+                    conversation.messages, conversation.leftOut, record.instruction, subject,
+                    sender.name, hasSignature
+                )
+                mail.api.chat(prompt.payload, update)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { throw IllegalArgumentException(aiErrorMessage(e)) }
+        }
+        return
+    }
+    val request = storedAiActionRequest(mail.prefs, record.actionId, subject, body, record.instruction)
+    if (request == null) {
+        mail.show(tr("메일에서 처리할 텍스트를 찾을 수 없습니다."))
+        return
+    }
+    val prepared = try {
+        val (payload, truncated) = aiPayloadWithTruncation(request.purpose, request.prompt, request.original)
+        payload to truncated
+    } catch (e: Exception) {
+        mail.show(aiErrorMessage(e))
+        return
+    }
+    mail.aiHistory.startRun(
+        mail.scope, record.messageId, record.actionId, request.title, prepared.second,
+        instruction = record.instruction
+    ) { update ->
+        mail.api.chat(prepared.first, update)
+    }
+}
+
 @Composable
 internal fun AssistParityPinnedResults(
     mail: Mailbox,
     messageId: String,
     modifier: Modifier = Modifier,
-    actionAvailable: (String) -> Boolean = { true },
+    actionAvailable: ((String) -> Boolean)? = null,
     onRegenerate: ((String) -> Unit)? = null,
     onApplyReply: ((String) -> Unit)? = null,
     applyReplyLabel: String? = null
@@ -539,13 +749,19 @@ internal fun AssistParityPinnedResults(
     if (runs.isEmpty() && records.isEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         records.forEach { record ->
+            val available = actionAvailable?.invoke(record.actionId)
+                ?: aiPinnedActionAvailable(mail.prefs, record.actionId)
+            val canRegenerate = available && (record.actionId != "action" || record.instruction.isNotBlank())
+            val regenerateAction: (() -> Unit)? = if (!canRegenerate) null
+                else if (onRegenerate != null) ({ onRegenerate(record.actionId) })
+                else ({ patchStoredActionRegeneration(mail, record) })
             AiResultBox(
                 title = record.title.ifBlank { record.actionId },
                 status = "done",
                 text = record.result,
                 truncated = record.truncated,
-                canRegenerate = onRegenerate != null && actionAvailable(record.actionId),
-                onRegenerate = onRegenerate?.let { callback -> { callback(record.actionId) } },
+                canRegenerate = canRegenerate,
+                onRegenerate = regenerateAction,
                 applyLabel = if (record.actionId == "reply") applyReplyLabel else null,
                 onApply = if (record.actionId == "reply" && onApplyReply != null) {
                     { onApplyReply(record.result) }

@@ -35,6 +35,7 @@ internal fun encodeAiRecords(records: List<AiRecord>): String {
         item.put("shown", record.shown)
         item.put("total", record.total)
         item.put("createdAt", record.createdAt)
+        if (record.instruction.isNotEmpty()) item.put("instruction", record.instruction)
         array.put(item)
     }
     return array.toString()
@@ -56,7 +57,8 @@ internal fun decodeAiRecords(raw: String?): List<AiRecord> {
             clipped = item.optBoolean("clipped"),
             shown = item.optInt("shown"),
             total = item.optInt("total"),
-            createdAt = item.optLong("createdAt")
+            createdAt = item.optLong("createdAt"),
+            instruction = item.optString("instruction")
         )
     }
     return normalizeAiRecords(records)

@@ -84,6 +84,7 @@ fun WritingAssist(
     val signatureHtml = context.signatureHtml ?: account?.str("signature").orEmpty()
     val signatureEnabled = context.signatureEnabled ?: account?.optBoolean("signature_enabled", true) ?: true
     val signature = if (signatureEnabled && signatureHtml.isNotBlank()) signatureText(signatureHtml) else ""
+    val hasSignatureForReply = replyHasSignature(signatureHtml, signatureEnabled)
     val quotedBody = context.replyBodyText
         ?: replyBody?.str("text").orEmpty().ifBlank {
             replyBody?.let { aiMessageText(it, full = false, subject = subject) }.orEmpty()
@@ -108,11 +109,15 @@ fun WritingAssist(
         }
         fun chooseMode(next: String) {
             if (mode == next) return
+            // The sheet owns one local request (unlike pinned message runs), so switching action
+            // cancels the old stream instead of letting it paint under the new mode.
+            if (task.busy) task.cancel()
             mode = next
             result = ""
             done = false
             task.error = ""
             replyPartial = null
+            replyReading = false
         }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (replyAvailable) {
@@ -140,7 +145,7 @@ fun WritingAssist(
                         val historyEpoch = mail.aiHistory.currentEpoch()
                         task.run {
                             runWritingReply(mail, replyMessage ?: return@run, quotedBody, subject,
-                                senderName, signature.isNotBlank() && signatureEnabled, instruction,
+                                senderName, hasSignatureForReply, instruction,
                                 mail.accounts, replyConversation, { replyConversation = it },
                                 { replyReading = it }, { replyPartial = it },
                                 { result = it }, { answer ->
@@ -209,7 +214,7 @@ fun WritingAssist(
                         try {
                             if (mode == "reply") {
                                 runWritingReply(mail, replyMessage ?: return@run, quotedBody, subject,
-                                    senderName, signature.isNotBlank() && signatureEnabled, instruction,
+                                    senderName, hasSignatureForReply, instruction,
                                     mail.accounts, replyConversation, { replyConversation = it },
                                     { replyReading = it }, { replyPartial = it },
                                     { result = it }, { answer ->
@@ -266,7 +271,7 @@ fun WritingAssist(
                 onApply = { applyText(result); close() },
                 onDismiss = {
                     if (task.busy) {
-                        task.cancel(); result = ""; done = false
+                        task.cancel(); result = ""; done = false; replyReading = false; replyPartial = null
                     } else {
                         result = ""; done = false; task.error = ""
                     }
@@ -357,6 +362,19 @@ internal fun AiClassifyNotice(mail: Mailbox, message: JSONObject) {
     }
 }
 
+internal fun aiMessageSheetChoiceIds(
+    canClassify: Boolean,
+    replyAllowed: Boolean,
+    custom: List<AssistantAction>
+): List<String> = buildList {
+    add("summarize")
+    add("translate")
+    if (replyAllowed) add("reply")
+    if (canClassify) add("classify")
+    add("action")
+    custom.forEach { add("custom-${it.id}") }
+}
+
 @Composable
 internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, close: () -> Unit) {
     rememberAttachedAiHistory(mail)
@@ -390,9 +408,7 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
             return@ToolSheet
         }
         fun reply(answer: String) {
-            val mode = if (mail.prefs.str("replyDefault") == "replyAll") "replyAll" else "reply"
-            mail.composing = ComposeSeed(mode = mode, message = row, body = body, text = answer,
-                accountId = row.str("account_id"))
+            mail.composing = aiReplyComposeSeed(mail.prefs, row, body, answer)
             close()
         }
         val replyAllowed = aiReplyAvailable(status, plaintext)
@@ -400,24 +416,24 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
         TextButton({ close(); requestAiActions(mail) }) { Text(tr("작업 관리…")) }
 
         // Action chooser, with a dot for actions that already have a saved result (AI-021).
-        val choices = linkedMapOf("summarize" to tr("요약"), "translate" to tr("번역"))
-        if (replyAllowed) choices["reply"] = tr("답장 초안")
-        choices["classify"] = tr("자동 분류")
-        choices["action"] = tr("직접 입력")
-        custom.forEach { action ->
-            val label = action.label + if ("custom-${action.id}" in doneIds) " ●" else ""
-            choices["custom-${action.id}"] = label
-        }
-        val decorated = choices.mapValues { (key, label) ->
-            when {
-                key == "summarize" && "summarize" in doneIds -> "$label ●"
-                key == "reply" && "reply" in doneIds -> "$label ●"
-                key == "translate" && "translate-$language" in doneIds -> "$label ●"
-                key == "action" && "action" in doneIds -> "$label ●"
-                else -> label
+        // Classification follows the reader banner conditions (uncategorized + categorization on).
+        val folderAccount = mail.accounts.firstOrNull { it.id == row.str("account_id") }
+        val choices = linkedMapOf<String, String>()
+        aiMessageSheetChoiceIds(
+            canClassifyMessage(status, row, mail.prefs, folderAccount), replyAllowed, custom
+        ).forEach { key ->
+            val label = when (key) {
+                "summarize" -> tr("요약")
+                "translate" -> tr("번역")
+                "reply" -> tr("답장 초안")
+                "classify" -> tr("자동 분류")
+                "action" -> tr("직접 입력")
+                else -> custom.find { "custom-${it.id}" == key }?.label ?: key
             }
+            val doneKey = if (key == "translate") "translate-$language" else key
+            choices[key] = label + if (doneKey in doneIds) " ●" else ""
         }
-        ToolChoice(tr("메일 작업"), kind, decorated) {
+        ToolChoice(tr("메일 작업"), kind, choices) {
             kind = it; instruction = ""; localError = ""; replyPartial = null
         }
 
@@ -437,7 +453,10 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
             try {
                 val (payload, truncated) = aiPayloadWithTruncation(purpose, prompt, original)
                 localError = ""
-                history.startRun(mail.scope, row.id, actionId, title, truncated) { update ->
+                history.startRun(
+                    mail.scope, row.id, actionId, title, truncated,
+                    instruction = if (actionId == "action") prompt else ""
+                ) { update ->
                     mail.api.chat(payload, update)
                 }
             } catch (e: Exception) {
@@ -589,6 +608,15 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
     }
 }
 
+internal fun aiReplyComposeSeed(
+    prefs: JSONObject, row: JSONObject, body: JSONObject, answer: String
+): ComposeSeed {
+    val mode = if (prefs.str("replyDefault") == "replyAll") "replyAll" else "reply"
+    return ComposeSeed(
+        mode = mode, message = row, body = body, text = answer, accountId = row.str("account_id")
+    )
+}
+
 private fun quotedBodyForSheet(body: JSONObject): String =
     body.str("text").ifBlank { aiMessageText(body, full = false) }
 
@@ -605,12 +633,13 @@ private fun launchReplyAction(
     updatePartial: (ReplyPartial?) -> Unit
 ) {
     updatePartial(null)
-    val account = mail.accounts.firstOrNull { it.id == row.str("account_id") }
-    val senderName = account?.str("sender_name").orEmpty().ifBlank { account?.str("name").orEmpty() }
-    val hasSignature = account?.optBoolean("signature_enabled", true) != false &&
-        account?.str("signature").orEmpty().isNotBlank()
+    val sender = replySenderInfo(mail.accounts, row)
+    val senderName = sender.name
+    val hasSignature = replyHasSignature(sender.signatureHtml, sender.signatureEnabled)
     val title = "${tr("답장 초안")} · ${subject.take(100)}"
-    history.startRun(mail.scope, row.id, "reply", title) { update ->
+    history.startRun(
+        mail.scope, row.id, "reply", title, instruction = instruction
+    ) { update ->
         try {
             val conversation = cached ?: run {
                 updateReading(true)

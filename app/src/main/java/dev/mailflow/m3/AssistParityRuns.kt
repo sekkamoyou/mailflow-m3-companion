@@ -55,8 +55,16 @@ internal class AssistRunRegistry {
                     if (tokens[key] == token) states = states + (key to state.copy(text = partial))
                 }
                 if (tokens[key] == token) {
-                    if (result.isNotBlank()) onSuccess(result)
-                    cleanup(key, token)
+                    if (result.isNotBlank()) {
+                        onSuccess(result)
+                        cleanup(key, token)
+                    } else {
+                        tokens.remove(key)
+                        jobs.remove(key)
+                        states = states + (key to state.copy(
+                            status = "error", text = "", error = tr("빈 응답을 받았습니다.")
+                        ))
+                    }
                 }
             } catch (e: CancellationException) {
                 cleanup(key, token)

@@ -50,17 +50,23 @@ fun AiScreen(mail: Mailbox, back: () -> Unit) {
     rememberAttachedAiHistory(mail)
     LaunchedEffect(mail, mail.prefs.optJSONArray("aiActions") != null) { ensureAssistantActions(mail) }
     val task = rememberToolTask()
-    var actions by remember(mail) { mutableStateOf(aiStartActions.remove(mail) == true) }
+    val entry = LocalSettingsEntry.current
+    val startActions = remember(mail, entry) { aiStartActions.remove(mail) == true || entry == "ai-actions" }
+    val startHistory = remember(mail, entry) { entry == "ai-history" }
+    var actions by remember(mail, entry) { mutableStateOf(startActions) }
     var input by remember { mutableStateOf("") }
     var partial by remember { mutableStateOf("") }
     var history by remember { mutableStateOf(emptyList<ChatTurn>()) }
     val scroll = rememberLazyListState()
     LaunchedEffect(history.size, partial.isNotEmpty()) {
-        if (history.isNotEmpty() || partial.isNotEmpty()) scroll.scrollToItem(history.size)
+        if (history.isNotEmpty() || partial.isNotEmpty()) {
+            val last = history.size + if (partial.isNotEmpty()) 1 else 0
+            scroll.scrollToItem(last)
+        }
     }
     Scaffold(topBar = {
         DirectoryBar(tr("AI 도우미"), back) {
-            AiHistoryButton(mail.aiHistory)
+            AiHistoryButton(mail.aiHistory, initiallyOpen = startHistory)
             if (!actions) BarIcon(Icons.Outlined.RestartAlt, tr("새 대화"), !task.busy && history.isNotEmpty()) {
                 history = emptyList(); input = ""; partial = ""; task.error = ""
             }
@@ -78,12 +84,14 @@ fun AiScreen(mail: Mailbox, back: () -> Unit) {
                 if (actions) {
                     // Action definitions stay editable even while AI is off or summaries are disabled;
                     // only running them is gated by permissions (AI-002).
-                    if (status == null || !status.optBoolean("enabled", false)) {
-                        ToolInfo(tr("관리자가 AI를 활성화하지 않았으므로 활성화될 때까지 이러한 작업은 실행되지 않습니다."))
-                    } else if (!status.permitsAi("action")) {
-                        ToolInfo(tr("관리자가 메일 요약 및 작업을 사용 중지했습니다."))
-                    } else if (mail.api.demo) {
-                        ToolInfo(tr("체험 모드에서는 맞춤 작업을 서버에 저장하지 않습니다."))
+                    when {
+                        mail.api.demo ->
+                            ToolInfo(tr("체험 모드에서는 맞춤 작업을 서버에 저장하지 않습니다."))
+                        status == null -> Unit // aiAccess already shows progress, a retry or the access error.
+                        !status.optBoolean("enabled", false) ->
+                            ToolInfo(tr("관리자가 AI를 활성화하지 않았으므로 활성화될 때까지 이러한 작업은 실행되지 않습니다."))
+                        !status.permitsAi("action") ->
+                            ToolInfo(tr("관리자가 메일 요약 및 작업을 사용 중지했습니다."))
                     }
                     M3AssistantActionsTab(mail)
                 } else if (status == null) {
@@ -120,14 +128,19 @@ fun AiScreen(mail: Mailbox, back: () -> Unit) {
                                 val question = input
                                 partial = ""
                                 task.run {
-                                    val answer = try {
-                                        mail.api.chat(chatPayload(history, question)) { partial = it }
-                                    } catch (e: CancellationException) { throw e }
-                                    catch (e: Exception) { throw IllegalArgumentException(aiErrorMessage(e)) }
-                                    check(answer.isNotBlank()) { tr("빈 응답을 받았습니다.") }
-                                    history = (history + ChatTurn(question, answer)).takeLast(40)
-                                    input = ""
-                                    partial = ""
+                                    try {
+                                        val answer = mail.api.chat(chatPayload(history, question)) { partial = it }
+                                        if (answer.isBlank()) throw IllegalArgumentException(tr("빈 응답을 받았습니다."))
+                                        history = (history + ChatTurn(question, answer)).takeLast(40)
+                                        input = ""
+                                        partial = ""
+                                    } catch (e: CancellationException) {
+                                        partial = ""
+                                        throw e
+                                    } catch (e: Exception) {
+                                        partial = ""
+                                        throw IllegalArgumentException(aiErrorMessage(e))
+                                    }
                                 }
                             }
                         })

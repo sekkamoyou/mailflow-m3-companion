@@ -17,19 +17,21 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun AiHistoryButton(
     history: AiHistory, messageId: String? = null,
-    applyLabel: String? = null, apply: (String) -> Unit = {}
+    applyLabel: String? = null, initiallyOpen: Boolean = false, apply: (String) -> Unit = {}
 ) {
     val records = history.records.filter { messageId == null || it.messageId == messageId }
-    if (records.isEmpty()) return
-    var open by remember { mutableStateOf(false) }
+    var open by remember(history, messageId) { mutableStateOf(initiallyOpen) }
+    if (records.isEmpty() && !open) return
     var selected by remember { mutableStateOf<AiRecord?>(null) }
     var confirm by remember { mutableStateOf(false) }
     fun close() { selected = null; confirm = false; open = false }
-    if (messageId == null) BarIcon(Icons.Outlined.History, tr("AI 작업 기록")) { open = true }
-    else TextButton({ open = true }) {
-        Icon(Icons.Outlined.History, null)
-        Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-        Text(if (messageId.isEmpty()) tr("최근 작성 결과") else tr("이 메일의 AI 작업 기록"))
+    if (records.isNotEmpty()) {
+        if (messageId == null) BarIcon(Icons.Outlined.History, tr("AI 작업 기록")) { open = true }
+        else TextButton({ open = true }) {
+            Icon(Icons.Outlined.History, null)
+            Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+            Text(if (messageId.isEmpty()) tr("최근 작성 결과") else tr("이 메일의 AI 작업 기록"))
+        }
     }
     if (!open) return
     val record = selected
@@ -77,7 +79,7 @@ internal fun AiHistoryButton(
             when {
                 confirm -> TextButton({ confirm = false }) { Text(tr("취소")) }
                 record != null -> TextButton({ selected = null }) { Text(tr("목록")) }
-                messageId == null -> TextButton({ confirm = true }) { Text(tr("전체 삭제")) }
+                messageId == null && records.isNotEmpty() -> TextButton({ confirm = true }) { Text(tr("전체 삭제")) }
                 else -> Unit
             }
         }
