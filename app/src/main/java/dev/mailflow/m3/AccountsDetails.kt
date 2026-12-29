@@ -27,6 +27,8 @@ import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -44,7 +46,12 @@ internal fun AccountSignature(value: String, enabled: Boolean, update: (String) 
     var source by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(tr("서명"), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-        TextButton({ source = !source }, enabled = enabled) { Text(if (source) tr("서식 편집") else tr("HTML 원본")) }
+        TextButton(
+            { source = !source }, enabled = enabled,
+            modifier = Modifier.semantics {
+                contentDescription = if (source) tr("서식 편집") else tr("HTML 원본")
+            }
+        ) { Text(if (source) tr("서식 편집") else tr("HTML 원본")) }
     }
     if (!source) {
         // Leave existing HTML untouched until the user actually edits the signature.
@@ -219,6 +226,7 @@ private fun SignatureToolbar(
         val existing = document.marks.find { it.kind == Format.LINK && it.start <= start && end <= it.end }
         val first = if (existing != null && start == end) existing.start else start
         val last = if (existing != null && start == end) existing.end else end
+        val normalizedLink = normalizeMailLink(link)
         AlertDialog(
             onDismissRequest = { linkDialog = null; savedRange = null },
             title = { Text(tr("링크")) },
@@ -234,12 +242,13 @@ private fun SignatureToolbar(
             },
             confirmButton = {
                 TextButton({
+                    val target = normalizeMailLink(link) ?: return@TextButton
                     release()
                     if (first == last) {
-                        change(cursor.insert(document, MailDocument(link, listOf(Mark(0, link.length, Format.LINK, link)))))
-                    } else change(document.toggle(Format.LINK, first, last, link))
+                        change(cursor.insert(document, MailDocument(target, listOf(Mark(0, target.length, Format.LINK, target)))))
+                    } else change(document.toggle(Format.LINK, first, last, target))
                     linkDialog = null
-                }, enabled = safeMailLink(link)) { Text(tr("적용")) }
+                }, enabled = normalizedLink != null) { Text(tr("적용")) }
             },
             dismissButton = { TextButton({ linkDialog = null; savedRange = null }) { Text(tr("취소")) } }
         )

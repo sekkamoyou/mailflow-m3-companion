@@ -24,6 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -141,11 +143,12 @@ internal fun DirectoryField(
             state = state, enabled = enabled, modifier = modifier.fillMaxWidth(), label = { Text(label) },
             textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
             trailingIcon = {
-                IconButton({ visible = !visible }, enabled = enabled) {
-                    Icon(
-                        if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                        if (visible) tr("비밀번호 숨기기") else tr("비밀번호 보기")
-                    )
+                val toggleLabel = if (visible) tr("비밀번호 숨기기") else tr("비밀번호 보기")
+                IconButton(
+                    { visible = !visible }, enabled = enabled,
+                    modifier = Modifier.semantics { contentDescription = toggleLabel }
+                ) {
+                    Icon(if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, null)
                 }
             },
             inputTransformation = if (keyboard == KeyboardType.NumberPassword) InputTransformation {
@@ -163,9 +166,9 @@ internal fun DirectoryField(
 }
 
 @Composable
-internal fun DirectorySection(label: String) {
+internal fun DirectorySection(label: String, modifier: Modifier = Modifier) {
     Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 8.dp))
+        modifier = modifier.padding(top = 8.dp))
 }
 
 @Composable

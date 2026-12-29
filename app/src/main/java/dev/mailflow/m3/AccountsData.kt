@@ -7,6 +7,24 @@ internal val directoryAddress = Regex("""[^@,;<>\s\p{Cc}\p{Cf}]+@[^@,;<>\s\p{Cc}
 
 internal enum class MailProvider { MICROSOFT_PERSONAL, GMAIL, YAHOO, ICLOUD, OTHER }
 
+// Settings search entries that open an existing account's editor at a specific section,
+// or open its alias list. Consumed once by AccountsScreen through LocalSettingsEntry.
+internal const val ACCOUNTS_ENTRY_ADD = "accounts-add"
+internal const val ACCOUNTS_ENTRY_ALIAS = "accounts-alias"
+
+internal enum class AccountEditorTarget(val entryId: String) {
+    SIGNATURE("accounts-signature"),
+    AUTO_CC("accounts-auto-cc"),
+    AUTO_BCC("accounts-auto-bcc"),
+    IMAP("accounts-imap"),
+    SMTP("accounts-smtp"),
+    COLOR("accounts-color");
+
+    companion object {
+        fun fromEntry(entry: String): AccountEditorTarget? = entries.firstOrNull { it.entryId == entry }
+    }
+}
+
 private val emailAddressPattern = Regex("""^[^\s@]+@([^\s@]+\.[^\s@]+)$""")
 private val microsoftPersonalDomain = Regex("""^(?:outlook|hotmail|live|msn|passport|windowslive)\.(?:com|[a-z]{2}|co\.[a-z]{2}|com\.[a-z]{2})$""")
 private val gmailDomain = Regex("""^(?:gmail|googlemail)\.com$""")
@@ -36,6 +54,7 @@ internal fun isMicrosoftImapHost(host: String): Boolean {
 internal fun prefilledAccount(email: String, provider: MailProvider): JSONObject {
     val data = JSONObject()
     val value = email.trim()
+    data.put("color", "#6366f1")
     if (value.isNotEmpty()) {
         data.put("email_address", value)
         data.put("auth_user", value)

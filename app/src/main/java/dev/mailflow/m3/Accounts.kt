@@ -1,7 +1,10 @@
 package dev.mailflow.m3
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -14,6 +17,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -54,6 +58,35 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
     val scope = rememberCoroutineScope()
     val messages = remember { SnackbarHostState() }
     val currentChanged by rememberUpdatedState(onChanged)
+    val initialEntry = LocalSettingsEntry.current
+    var pendingEntry by rememberSaveable { mutableStateOf(initialEntry) }
+    var editorTarget by remember { mutableStateOf<AccountEditorTarget?>(null) }
+    var entryPicker by remember { mutableStateOf<String?>(null) }
+
+    fun openEntryFor(account: JSONObject, entry: String) {
+        if (entry == ACCOUNTS_ENTRY_ALIAS) {
+            editorTarget = null
+            aliases = account
+            return
+        }
+        val target = AccountEditorTarget.fromEntry(entry) ?: return
+        editorTarget = target
+        editing = account
+    }
+
+    LaunchedEffect(pendingEntry) {
+        val entry = pendingEntry
+        if (entry.isEmpty()) return@LaunchedEffect
+        pendingEntry = ""
+        when {
+            entry == ACCOUNTS_ENTRY_ADD -> if (!api.demo) chooser = true
+            entry == ACCOUNTS_ENTRY_ALIAS || AccountEditorTarget.fromEntry(entry) != null -> when {
+                accounts.size == 1 -> openEntryFor(accounts.single(), entry)
+                accounts.size > 1 -> entryPicker = entry
+                else -> messages.showSnackbar(tr("메일 계정을 추가하세요"))
+            }
+        }
+    }
 
     LaunchedEffect(api) {
         if (!api.demo) {
@@ -139,8 +172,8 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
     addForm?.let { draft ->
         AccountEditor(
             api, draft, null, caps ?: IntegrationCaps(),
-            onMicrosoftSignIn = { kind -> addForm = null; signIn = AddSignIn("microsoft", kind) },
-            onGoogleSignIn = { addForm = null; signIn = AddSignIn("google", null) },
+            onMicrosoftSignIn = { kind -> addForm = null; chooser = true; signIn = AddSignIn("microsoft", kind) },
+            onGoogleSignIn = { addForm = null; chooser = true; signIn = AddSignIn("google", null) },
             onSignInAgain = null,
             close = { addForm = null; chooser = true },
             onChanged = { addForm = null; chooser = false; onChanged() },
@@ -154,9 +187,10 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
             api, account, onOAuth, caps ?: IntegrationCaps(),
             onMicrosoftSignIn = null, onGoogleSignIn = null,
             onSignInAgain = if (oauth in setOf("google", "microsoft")) ({ repair = account }) else null,
-            close = { editing = null },
-            onChanged = { editing = null; onChanged() },
-            globalCategorization = globalCategorization
+            close = { editing = null; editorTarget = null },
+            onChanged = { editing = null; editorTarget = null; onChanged() },
+            globalCategorization = globalCategorization,
+            initialTarget = editorTarget
         )
         return
     }
@@ -291,7 +325,7 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
                                     @Composable fun menuItem(label: String, available: Boolean = true, action: () -> Unit) {
                                         DropdownMenuItem(text = { Text(label) }, onClick = { expanded = false; action() }, enabled = available)
                                     }
-                                    menuItem(tr("계정 수정")) { editing = account }
+                                    menuItem(tr("계정 수정")) { editorTarget = null; editing = account }
                                     if (onOAuth != null && account.str("oauth_provider").isNotBlank()) {
                                         menuItem(tr("로그인 다시 연결")) { onOAuth?.invoke() }
                                     }
@@ -327,13 +361,13 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
                                 }
                             }
                         },
-                        enabled = !busy, onClick = { editing = account }
+                        enabled = !busy, onClick = { editorTarget = null; editing = account }
                     )
                     if (errorInfo != null) AccountErrorCallout(
                         account, isAdmin,
                         onRetry = { reconnect() },
                         onSignIn = { repair = account },
-                        onEdit = { editing = account },
+                        onEdit = { editorTarget = null; editing = account },
                         onOpenIntegrations = if (isAdmin) onOpenIntegrations else null
                     )
                 }
@@ -347,6 +381,27 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
             }
         }
         }
+    }
+    entryPicker?.let { entry ->
+        AlertDialog(
+            onDismissRequest = { entryPicker = null },
+            title = { Text(tr("계정 선택")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    accounts.forEach { account ->
+                        ListItem(
+                            content = { Text(account.str("name")) },
+                            supportingContent = { Text(account.str("email_address")) },
+                            modifier = Modifier.clickable {
+                                entryPicker = null
+                                openEntryFor(account, entry)
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = { TextButton({ entryPicker = null }) { Text(tr("취소")) } }
+        )
     }
 }
 
@@ -513,8 +568,8 @@ internal fun AccountMark(account: JSONObject, size: Dp = 40.dp) {
 }
 
 @Composable
-private fun AccountColor(value: String, enabled: Boolean, change: (String) -> Unit) {
-    OutlinedTextField(value, { if (it.length <= 7) change(it) }, Modifier.fillMaxWidth(),
+private fun AccountColor(value: String, enabled: Boolean, modifier: Modifier = Modifier, change: (String) -> Unit) {
+    OutlinedTextField(value, { if (it.length <= 7) change(it) }, modifier.fillMaxWidth(),
         label = { Text(tr("계정 색상 (#RRGGBB)")) }, singleLine = true, readOnly = !enabled,
         trailingIcon = { value.accountTint()?.let { Surface(Modifier.size(24.dp), CircleShape, color = it) {} } })
     FlowRow(Modifier.fillMaxWidth().selectableGroup()) {
@@ -541,7 +596,8 @@ private fun AccountEditor(
     api: MailApi, account: JSONObject, onOAuth: (() -> Unit)?, caps: IntegrationCaps,
     onMicrosoftSignIn: ((String) -> Unit)?, onGoogleSignIn: (() -> Unit)?, onSignInAgain: (() -> Unit)?,
     close: () -> Unit, onChanged: () -> Unit,
-    globalCategorization: Boolean = false
+    globalCategorization: Boolean = false,
+    initialTarget: AccountEditorTarget? = null
 ) {
     val adding = account.id.isEmpty()
     val original = remember(account) { AccountFields(account) }
@@ -561,6 +617,15 @@ private fun AccountEditor(
     val blockedMicrosoftHost = adding && microsoftHost
     val msKind = caps.microsoftKind(form.email)
     val msOffered = caps.microsoftOffered(msKind)
+    val targetRequester = remember(initialTarget) { BringIntoViewRequester() }
+    LaunchedEffect(initialTarget) {
+        if (initialTarget == null) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        try { targetRequester.bringIntoView() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) {}
+    }
 
     LaunchedEffect(api, account.str("id")) {
         detectedAuthserv = null
@@ -624,7 +689,10 @@ private fun AccountEditor(
             if (activeIcon != null && activeIcon !in accountIconChoices) form.icon else "",
             enabled
         ) { if (it.length <= 32) form = form.copy(icon = it.trim()) }
-        AccountColor(form.color, enabled) { form = form.copy(color = it) }
+        AccountColor(
+            form.color, enabled,
+            if (initialTarget == AccountEditorTarget.COLOR) Modifier.bringIntoViewRequester(targetRequester) else Modifier
+        ) { form = form.copy(color = it) }
         if (!adding && !api.demo) {
             DirectorySwitch(tr("계정 사용"), form.enabled, enabled) { form = form.copy(enabled = it) }
             DirectorySwitch(tr("통합 받은편지함에 포함"), form.unified, enabled) { form = form.copy(unified = it) }
@@ -667,7 +735,10 @@ private fun AccountEditor(
                     }
                 }
             }
-            DirectorySection(tr("받는 메일 · IMAP"))
+            DirectorySection(
+                tr("받는 메일 · IMAP"),
+                if (initialTarget == AccountEditorTarget.IMAP) Modifier.bringIntoViewRequester(targetRequester) else Modifier
+            )
             ServerFields(form.imapHost, form.imapPort, enabled,
                 { form = form.copy(imapHost = it) }, { form = form.copy(imapPort = it) })
             DirectoryField(tr("사용자 이름"), form.user, enabled, keyboard = KeyboardType.Email) {
@@ -723,7 +794,10 @@ private fun AccountEditor(
                     }
                 }
             }
-            DirectorySection(tr("보내는 메일 · SMTP"))
+            DirectorySection(
+                tr("보내는 메일 · SMTP"),
+                if (initialTarget == AccountEditorTarget.SMTP) Modifier.bringIntoViewRequester(targetRequester) else Modifier
+            )
             ServerFields(form.smtpHost, form.smtpPort, enabled, { form = form.copy(smtpHost = it) }, {
                 form = form.copy(smtpPort = it, smtpTls = if (it == "465") "SSL" else "STARTTLS")
             })
@@ -737,13 +811,25 @@ private fun AccountEditor(
         HorizontalDivider()
         DirectorySection(tr("발신 설정"))
         if (!adding) {
-            DirectoryField(tr("자동 참조"), form.cc, enabled, keyboard = KeyboardType.Email) { form = form.copy(cc = it) }
-            DirectoryField(tr("자동 숨은참조"), form.bcc, enabled, keyboard = KeyboardType.Email) { form = form.copy(bcc = it) }
+            DirectoryField(
+                tr("자동 참조"), form.cc, enabled,
+                if (initialTarget == AccountEditorTarget.AUTO_CC) Modifier.bringIntoViewRequester(targetRequester) else Modifier,
+                keyboard = KeyboardType.Email
+            ) { form = form.copy(cc = it) }
+            DirectoryField(
+                tr("자동 숨은참조"), form.bcc, enabled,
+                if (initialTarget == AccountEditorTarget.AUTO_BCC) Modifier.bringIntoViewRequester(targetRequester) else Modifier,
+                keyboard = KeyboardType.Email
+            ) { form = form.copy(bcc = it) }
             Text(tr("이 주소에서 작성하는 메일에 자동으로 추가합니다. 쉼표, 세미콜론 또는 공백으로 구분해 각각 최대 10개까지 입력하세요."),
                 style = MaterialTheme.typography.bodySmall)
         }
-        DirectorySwitch(tr("서명 자동 추가"), form.signatureEnabled, enabled) { form = form.copy(signatureEnabled = it) }
-        AccountSignature(form.signature, enabled) { form = form.copy(signature = it) }
+        Column(
+            if (initialTarget == AccountEditorTarget.SIGNATURE) Modifier.bringIntoViewRequester(targetRequester) else Modifier
+        ) {
+            DirectorySwitch(tr("서명 자동 추가"), form.signatureEnabled, enabled) { form = form.copy(signatureEnabled = it) }
+            AccountSignature(form.signature, enabled) { form = form.copy(signature = it) }
+        }
         if (!adding) {
             HorizontalDivider()
             DirectorySection(tr("스팸방지"))
