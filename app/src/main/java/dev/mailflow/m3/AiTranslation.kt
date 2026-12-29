@@ -207,7 +207,7 @@ internal fun rememberAiTranslation(
 ): AiTranslationState = key(api, message.id, message.str("subject"), source, plain, AppLanguage.code) {
     val task = rememberToolTask()
     val state = remember { AiTranslationState(api, message, source, plain, task) }
-    LaunchedEffect(state) { if (api is HttpMailApi) state.lookup() }
+    LaunchedEffect(state) { if (api.supportsReaderAi) state.lookup() }
     state
 }
 

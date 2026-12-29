@@ -833,6 +833,11 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
     }
 
+    internal fun composeAiReply(row: JSONObject, body: JSONObject) {
+        val mode = if (prefs.str("replyDefault") == "replyAll") "replyAll" else "reply"
+        compose(mode, source = row, content = body, openAiReply = true)
+    }
+
     internal fun applyAiCategory(row: JSONObject, category: String) {
         require(category in categories) { tr("요청을 완료하지 못했습니다.") }
         fun update(item: JSONObject) =

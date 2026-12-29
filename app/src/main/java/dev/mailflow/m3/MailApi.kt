@@ -38,6 +38,7 @@ fun json(vararg fields: Pair<String, Any?>) = JSONObject().apply {
 
 interface MailApi {
     val demo: Boolean
+    val supportsReaderAi: Boolean get() = false
     suspend fun request(method: String, path: String, body: JSONObject? = null, idempotencyKey: String? = null): Any
     suspend fun download(path: String, output: OutputStream)
 }
@@ -94,6 +95,7 @@ class HttpMailApi(
     private val onSessionError: (ApiError) -> Unit = {}
 ) : MailApi {
     override val demo = false
+    override val supportsReaderAi = true
     @Volatile var cookie: String? = initialCookie
         private set
     @Volatile var trusted: Cookie? = initialTrust

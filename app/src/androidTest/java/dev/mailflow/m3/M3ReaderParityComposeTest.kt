@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.*
+import org.json.JSONArray
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -17,6 +19,46 @@ import org.junit.Test
 
 class M3ReaderParityComposeTest {
     @get:Rule val ui = createComposeRule()
+
+    @Test fun readerOpensAiReplyWithoutGeneratingOrSendingMail() {
+        val sample = SampleMailbox()
+        val writes = mutableListOf<String>()
+        val api = object : MailApi by sample {
+            override val demo = false
+            override val supportsReaderAi = true
+            override suspend fun request(method: String, path: String, body: JSONObject?, idempotencyKey: String?): Any {
+                if (method == "POST") writes += path
+                if (path == "/ai/status") return json("enabled" to true,
+                    "features" to json("summarize" to true, "compose" to true))
+                if (path.contains("/translation?")) return json()
+                val response = sample.request(method, path, body, idempotencyKey)
+                if (path == "/auth/preferences" && method == "GET")
+                    return (response as JSONObject).with("replyDefault", "replyAll").with("aiActions", JSONArray())
+                return response
+            }
+        }
+        lateinit var mail: Mailbox
+        ui.setContent {
+            val scope = rememberCoroutineScope()
+            mail = remember { Mailbox(api, sample.user, scope) }
+            DisposableEffect(mail) { onDispose { mail.close() } }
+            LaunchedEffect(mail) { mail.load() }
+            MaterialTheme { mail.current?.let { Reader(mail, it) } }
+        }
+        ui.waitUntil(10000) { mail.messages.isNotEmpty() }
+        ui.runOnIdle { mail.open(mail.messages.first()) }
+        ui.waitUntil(10000) { ui.onNodeWithContentDescription("더보기").isDisplayed() && mail.body != null }
+        ui.onNodeWithContentDescription("더보기").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("AI로 답장").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText("AI로 답장").performScrollTo().performClick()
+        ui.runOnIdle {
+            val seed = checkNotNull(mail.composing)
+            assertTrue(seed.openAiReply)
+            assertEquals("replyAll", seed.mode)
+            assertEquals(mail.current?.id, seed.message?.id)
+            assertTrue(writes.none { it.startsWith("/ai/") || it.startsWith("/mail/send") })
+        }
+    }
 
     private class NoRequestApi : MailApi {
         override val demo = false

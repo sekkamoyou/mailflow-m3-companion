@@ -132,7 +132,7 @@ fun Reader(mail: Mailbox, message: JSONObject) {
                 }
                 when {
                     body != null -> MessageContent(mail.api, message, body, { mail.openMailtoTarget(it) }, Modifier.weight(1f),
-                        thread = { Conversation(mail, message) },
+                        thread = { Conversation(mail, message, assistantAccess) },
                         onAssistantAccess = { assistantAccess = it },
                         search = term, mail = mail, findCommand = findCommand,
                         onRetryBody = { mail.open(message) },
@@ -157,7 +157,7 @@ fun Reader(mail: Mailbox, message: JSONObject) {
 }
 
 @Composable
-private fun Conversation(mail: Mailbox, message: JSONObject) {
+private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JSONObject?) {
     val sourceRows = mail.conversation
     val rows = remember(sourceRows) { readerConversationRows(sourceRows) }
     if (rows.size < 2) return
@@ -300,6 +300,15 @@ private fun Conversation(mail: Mailbox, message: JSONObject) {
                             if (!mail.isDraft(row)) {
                                 TextButton({ composeRow(row, "reply") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(tr("답장")) }
                                 TextButton({ composeRow(row, "replyAll") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(tr("전체 답장")) }
+                                if (aiReplyAvailable(assistantAccess, mail.prefs.optBoolean("plaintextEmail"))) {
+                                    TextButton({
+                                        loadBody(row) { loaded ->
+                                            if (mail.current?.id == message.id && mail.composing == null) {
+                                                mail.composeAiReply(row, loaded)
+                                            }
+                                        }
+                                    }, enabled = !loading) { Text(tr("AI로 답장")) }
+                                }
                                 TextButton({ composeRow(row, "forward") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(tr("전달")) }
                             }
                             TextButton({ mail.flag(listOf(row), "read", !row.read) },
@@ -323,7 +332,7 @@ private fun Conversation(mail: Mailbox, message: JSONObject) {
                         bodyErrors[row.id]?.let {
                             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
-                        if (open && body != null) {
+                        if (open) {
                             Surface(Modifier.fillMaxWidth().height(320.dp), shape = MaterialTheme.shapes.small) {
                                 MessageContent(mail.api, row, body, { mail.openMailtoTarget(it) }, Modifier.fillMaxSize(),
                                     mail = mail, showHeaderTags = false,
@@ -405,8 +414,7 @@ private fun MessageActions(
                 mail.flag(rows, "star", star)
             })
             if (reader && !draft && aiReply) add(Action(Icons.Outlined.AutoAwesome, tr("AI로 답장"), key = "aiReply") {
-                val mode = if (mail.prefs.str("replyDefault") == "replyAll") "replyAll" else "reply"
-                mail.compose(mode, source = first, content = mail.body, openAiReply = true)
+                mail.body?.let { mail.composeAiReply(first, it) }
             })
             if (reader && !draft) add(Action(Icons.AutoMirrored.Outlined.Forward, tr("전달"), key = "forward") {
                 mail.compose("forward", source = first, content = mail.body)
