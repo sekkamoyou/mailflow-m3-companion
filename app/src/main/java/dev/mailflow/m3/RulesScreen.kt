@@ -16,6 +16,25 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Switching a condition's field mirrors the web editor: the header name is dropped unless it is
+// still a header, regex remains header-only, and special fields reset their value appropriately.
+internal fun ruleConditionForField(condition: RuleCondition, field: String): RuleCondition {
+    val operator = when {
+        field != "header" && condition.operator == "regex" -> "contains"
+        condition.operator.isBlank() -> "contains"
+        else -> condition.operator
+    }
+    val value = when {
+        field == "read_status" ->
+            if (condition.field == "read_status" && condition.value in setOf("read", "unread")) condition.value else "unread"
+        field == "has_attachment" -> ""
+        condition.field == "read_status" || condition.field == "has_attachment" -> ""
+        else -> condition.value
+    }
+    val header = if (field == "header") condition.header else ""
+    return RuleCondition(field = field, operator = operator, value = value, header = header)
+}
+
 @Composable
 fun RulesScreen(mail: Mailbox, back: () -> Unit, sender: String = "") {
     val work = rememberRuleWork(mail)
@@ -196,7 +215,7 @@ private fun RuleEditor(mail: Mailbox, original: RuleForm, close: () -> Unit, sav
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     DirectoryChoice(tr("조건 {1}", index + 1), condition.field, ruleFields, edit) { field ->
-                        update(RuleCondition(field, value = if (field == "read_status") "unread" else ""))
+                        update(ruleConditionForField(condition, field))
                     }
                 }
                 if (form.conditions.size > 1) IconButton({
@@ -213,7 +232,7 @@ private fun RuleEditor(mail: Mailbox, original: RuleForm, close: () -> Unit, sav
                 }
                 else -> {
                     if (condition.field == "header") DirectoryField(tr("헤더 이름"), condition.header, edit) { update(condition.copy(header = it)) }
-                    val operators = if (condition.field == "header" || condition.operator == "regex") ruleOperators else ruleOperators - "regex"
+                    val operators = if (condition.field == "header") ruleOperators else ruleOperators - "regex"
                     DirectoryChoice(tr("비교 방식"), condition.operator, operators, edit) { update(condition.copy(operator = it)) }
                     DirectoryField(tr("조건 값"), condition.value, edit) { update(condition.copy(value = it)) }
                     if (condition.field == "body") {

@@ -36,7 +36,7 @@ internal fun backendVersionLabel(version: String?): String =
 private fun InfoLinkRow(label: String, value: String, url: String, onError: (String) -> Unit) {
     val uri = LocalUriHandler.current
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = url.isNotBlank()) {
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = url.isNotBlank()) {
             runCatching { uri.openUri(url) }.onFailure { onError(tr("링크를 열 수 없습니다.")) }
         }.padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
