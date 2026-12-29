@@ -51,6 +51,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
@@ -160,6 +161,35 @@ fun ComposerScreen(
     var confirm by remember { mutableStateOf<Boolean?>(null) }
     var confirmCloseAfter by remember { mutableStateOf(true) }
     var copies by remember { mutableStateOf(form.cc.isNotBlank() || form.bcc.isNotBlank()) }
+    fun updateRecipientField(target: RecipientKind, raw: String, incoming: RecipientCopies) {
+        val current = state.form
+        if (incoming.bcc.isNotEmpty() || pendingCopies(raw).bcc.isNotEmpty()) state.mailtoBccConfirm = true
+        var next = when (target) {
+            RecipientKind.TO -> current.copy(to = raw)
+            RecipientKind.CC -> current.copy(cc = raw)
+            RecipientKind.BCC -> current.copy(bcc = raw)
+        }
+        if (incoming.cc.isNotEmpty()) next = next.copy(cc = appendNewChips(next.cc, incoming.cc))
+        if (incoming.bcc.isNotEmpty()) next = next.copy(bcc = appendNewChips(next.bcc, incoming.bcc))
+        if (next != current) state.edit(next)
+        if (incoming.cc.isNotEmpty() || incoming.bcc.isNotEmpty()) copies = true
+    }
+    fun preflightRecipients(save: Boolean): Boolean {
+        val current = state.form
+        if (pendingCopies(current.to, current.cc, current.bcc).bcc.isNotEmpty()) state.mailtoBccConfirm = true
+        val routed = current.routePendingMailto()
+        if (routed != current) {
+            state.edit(routed)
+            if (routed.cc.isNotBlank() || routed.bcc.isNotBlank()) copies = true
+        }
+        return try {
+            state.form.resolvedRecipients(save)
+            true
+        } catch (e: IllegalArgumentException) {
+            state.error = e.message ?: tr("이메일 주소를 확인하세요.")
+            false
+        }
+    }
     var fromMenu by remember { mutableStateOf(false) }
     var replyMenu by remember { mutableStateOf(false) }
     var scheduling by remember { mutableStateOf(false) }
@@ -605,13 +635,15 @@ fun ComposerScreen(
                 save = false, closeAfter = closeAfter, includeAttachments = includeAttachments, confirmed = true)
             return
         }
-        val preserveDraftFiles = draftOverwriteBlocked(source, form) ||
-            (scheduled == null && state.saved.files.isNotEmpty() && form.files.isNotEmpty())
+        if (!preflightRecipients(save)) return
+        val sendForm = state.form
+        val preserveDraftFiles = draftOverwriteBlocked(source, sendForm) ||
+            (scheduled == null && state.saved.files.isNotEmpty() && sendForm.files.isNotEmpty())
         if (save && !includeAttachments && preserveDraftFiles) {
             state.error = tr("첨부파일이 있는 기존 임시 메일은 본문만 저장할 수 없습니다. 첨부를 포함해 저장하거나 첨부를 해제하세요.")
             return
         }
-        val senderId = form.sender?.id.orEmpty()
+        val senderId = sendForm.sender?.id.orEmpty()
         state.pendingSubmit = null
         state.busy = true
         state.error = ""
@@ -625,14 +657,14 @@ fun ComposerScreen(
                         hold.exclusive {
                             val saved = if (state.savedCopy != null && !state.dirty && !state.uncertainSave && includeAttachments)
                                 state.savedCopy!!
-                            else state.saveDraft(source, api, resolver, form, includeAttachments, token)
+                            else state.saveDraft(source, api, resolver, sendForm, includeAttachments, token)
                             hold.settle()
                             saved
                         }
                     } else {
                         val saved = if (state.savedCopy != null && !state.dirty && !state.uncertainSave && includeAttachments)
                             state.savedCopy!!
-                        else state.saveDraft(source, api, resolver, form, includeAttachments, token)
+                        else state.saveDraft(source, api, resolver, sendForm, includeAttachments, token)
                         if (scheduled != null) hold?.settle()
                         saved
                     }
@@ -645,8 +677,8 @@ fun ComposerScreen(
                     }
                     return@launch
                 }
-                val payload = withContext(Dispatchers.Default) { form.payload(source, false, state.savedCopy) }
-                form.attach(payload, false, api, resolver, source, state.draftParts)
+                val payload = withContext(Dispatchers.Default) { sendForm.payload(source, false, state.savedCopy) }
+                sendForm.attach(payload, false, api, resolver, source, state.draftParts)
                 if (scheduled != null) {
                     val row = JSONObject(scheduled.toString())
                     val token = editHold?.token() ?: row.str("editToken")
@@ -661,15 +693,15 @@ fun ComposerScreen(
                 }
                 if (state.sendAt != null) {
                     val sendAt = state.sendAt!!
-                    val activeReply = form.reply
+                    val activeReply = sendForm.reply
                     val scheduledMode = when {
                         activeReply != null -> if (activeReply.all) "replyAll" else "reply"
-                        source.mode == "forward" || form.files.any { it.originalId.isNotBlank() } -> "forward"
+                        source.mode == "forward" || sendForm.files.any { it.originalId.isNotBlank() } -> "forward"
                         else -> source.mode
                     }
                     val request = state.scheduledPayload(payload, source.mode, source.message)
                     val contextAccount = accounts.firstOrNull { it.str("id") == source.message?.str("account_id") }
-                        ?: form.sender?.account
+                        ?: sendForm.sender?.account
                     val context = scheduledComposeContextFor(
                         scheduledMode, source.message, contextAccount, mail?.folders.orEmpty()
                     )
@@ -681,8 +713,8 @@ fun ComposerScreen(
                     state.recordResult(result, false, api.demo)
                     if (!api.demo && result.str("id").isNotBlank()) {
                         scheduledNotice = scheduledCreationNotice(
-                            result.str("id"), sendAt, form.subject,
-                            restore = captureComposeRestore(source, form))
+                            result.str("id"), sendAt, sendForm.subject,
+                            restore = captureComposeRestore(source, sendForm))
                     }
                 } else {
                     payload.put("undoSeconds", if (api.demo) 0 else undoSeconds)
@@ -764,6 +796,7 @@ fun ComposerScreen(
             if (closeAfter) leave() else savedNotice = tr("임시 저장됨")
             return
         }
+        if (!preflightRecipients(save)) return
         if (save && scheduled != null && !skipAttachWarning) {
             if (scheduledDraftSaveWarning(form) != null) {
                 scheduledDraftCloseAfter = true
@@ -777,8 +810,8 @@ fun ComposerScreen(
             return
         }
         if (scheduled != null || simplified || state.uncertainSave || !save &&
-            (source.externallyShared || source.mailtoLink || emptyReply || form.subject.isBlank() ||
-                attachmentReminderNeeded(form))) {
+            (source.externallyShared || source.mailtoLink || state.mailtoBccConfirm || emptyReply ||
+                form.subject.isBlank() || attachmentReminderNeeded(form))) {
             confirmCloseAfter = if (save && scheduled != null) true else closeAfter
             confirm = save
         } else submit(save, closeAfter)
@@ -1052,7 +1085,8 @@ fun ComposerScreen(
                     }
                 }
                 HorizontalDivider()
-                Recipient(api, tr("받는 사람"), form.to, enabled, { state.edit(form.copy(to = it)) },
+                Recipient(api, tr("받는 사람"), form.to, enabled,
+                    { raw, incoming -> updateRecipientField(RecipientKind.TO, raw, incoming) },
                     focus = toFocus, next = if (copies) ccFocus else subjectFocus) {
                     IconButton({ copies = !copies }) {
                         if (copies) Icon(Icons.Outlined.ExpandLess, tr("참조 접기"))
@@ -1061,8 +1095,10 @@ fun ComposerScreen(
                 }
                 AnimatedVisibility(copies) {
                     Column {
-                        Recipient(api, tr("참조"), form.cc, enabled, { state.edit(form.copy(cc = it)) }, ccFocus, bccFocus)
-                        Recipient(api, tr("숨은참조"), form.bcc, enabled, { state.edit(form.copy(bcc = it)) }, bccFocus, subjectFocus)
+                        Recipient(api, tr("참조"), form.cc, enabled,
+                            { raw, incoming -> updateRecipientField(RecipientKind.CC, raw, incoming) }, ccFocus, bccFocus)
+                        Recipient(api, tr("숨은참조"), form.bcc, enabled,
+                            { raw, incoming -> updateRecipientField(RecipientKind.BCC, raw, incoming) }, bccFocus, subjectFocus)
                     }
                 }
                 if (!copies && (form.cc.isNotBlank() || form.bcc.isNotBlank())) {
@@ -1391,16 +1427,17 @@ fun ComposerScreen(
         dismissButton = { TextButton({ scheduledDraftConfirm = false }) { Text(tr("계속 작성")) } }
     )
     confirm?.let { save ->
+        val reviewRecipients = !save && (source.externallyShared || source.mailtoLink || state.mailtoBccConfirm)
         AlertDialog(
             onDismissRequest = { confirm = null },
             title = { Text(if (save) tr("임시 메일을 저장할까요?") else if (state.sendAt != null) tr("메일 전송을 예약할까요?") else tr("메일을 보낼까요?")) },
             text = { Text(listOfNotNull(
                 if (!save && source.externallyShared) tr("다른 앱에서 공유한 메일입니다. 수신자와 첨부파일을 확인하세요.") else null,
-                if (!save && source.mailtoLink) tr("메일 본문의 링크로 채운 주소와 숨은참조를 확인하세요.") else null,
-                if (!save && (source.externallyShared || source.mailtoLink)) tr("받는 사람  {1}", form.to) else null,
-                if (!save && (source.externallyShared || source.mailtoLink) && form.cc.isNotBlank()) tr("참조  {1}", form.cc) else null,
-                if (!save && (source.externallyShared || source.mailtoLink) && form.bcc.isNotBlank()) tr("숨은참조  {1}", form.bcc) else null,
-                if (!save && (source.externallyShared || source.mailtoLink) && form.files.isNotEmpty()) tr("첨부파일  ") + form.files.joinToString { it.name } else null,
+                if (!save && (source.mailtoLink || state.mailtoBccConfirm)) tr("메일 링크로 채운 주소와 숨은참조를 확인하세요.") else null,
+                if (reviewRecipients) tr("받는 사람  {1}", form.to) else null,
+                if (reviewRecipients && form.cc.isNotBlank()) tr("참조  {1}", form.cc) else null,
+                if (reviewRecipients && form.bcc.isNotBlank()) tr("숨은참조  {1}", form.bcc) else null,
+                if (reviewRecipients && form.files.isNotEmpty()) tr("첨부파일  ") + form.files.joinToString { it.name } else null,
                 if (scheduled != null && save) tr("이 메일은 예약을 취소하고 임시보관함으로 이동합니다.") else null,
                 if (scheduled != null && !save && state.sendAt == null) tr("저장된 예약을 변경하고 지금 보냅니다.") else null,
                 if (!save && state.sendAt != null) messageDate(state.sendAt.toString(), true) else null,
@@ -1432,46 +1469,69 @@ internal fun editorColors() = TextFieldDefaults.colors(
     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
 )
 
+private enum class RecipientKind { TO, CC, BCC }
+
 @Composable
 private fun Recipient(api: MailApi, label: String, value: String, enabled: Boolean,
-                      change: (String) -> Unit, focus: FocusRequester? = null, next: FocusRequester,
+                      change: (String, RecipientCopies) -> Unit, focus: FocusRequester? = null, next: FocusRequester,
                       trailing: (@Composable () -> Unit)? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val inputFocus = focus ?: remember { FocusRequester() }
-    var chips by remember { mutableStateOf(recipientParts(value).map { it.trim() }.filter { it.isNotEmpty() }) }
-    var pending by remember { mutableStateOf("") }
+    var chips by remember { mutableStateOf(parseRecipientList(value).parts) }
+    var field by remember { mutableStateOf(TextFieldValue("")) }
     var emitted by remember { mutableStateOf(value) }
     var focused by remember { mutableStateOf(false) }
     var suggestions by remember { mutableStateOf(emptyList<JSONObject>()) }
     var selectedSuggestion by remember { mutableIntStateOf(-1) }
     var menuFor by remember { mutableStateOf<Int?>(null) }
+    val pending = field.text
     val query = pending.trim()
 
     LaunchedEffect(value) {
         if (value != emitted) {
-            chips = recipientParts(value).map { it.trim() }.filter { it.isNotEmpty() }
-            pending = ""
+            chips = parseRecipientList(value).parts
+            field = TextFieldValue("")
             emitted = value
             suggestions = emptyList()
             selectedSuggestion = -1
         }
     }
-    fun emit(nextChips: List<String>, nextPending: String) {
+    fun emit(nextChips: List<String>, nextPending: String, copies: RecipientCopies = RecipientCopies()) {
         val combined = (nextChips + listOfNotNull(nextPending.takeIf { it.isNotBlank() })).joinToString(", ")
         chips = nextChips
-        pending = nextPending
+        if (field.text != nextPending) {
+            field = TextFieldValue(nextPending, selection = TextRange(nextPending.length))
+        }
         emitted = combined
-        change(combined)
+        change(combined, copies)
     }
     fun clearSuggestions() {
         suggestions = emptyList()
         selectedSuggestion = -1
     }
     fun commitPending() {
-        val tokens = recipientParts(pending).map { it.trim() }.filter { it.isNotEmpty() }
-        if (tokens.isNotEmpty()) emit(chips + tokens, "") else emit(chips, "")
+        val raw = pending
+        if (raw.isBlank()) {
+            emit(chips, "")
+            clearSuggestions()
+            return
+        }
+        // A mailto: prefix still waiting for its address stays editable when leaving the field.
+        if (unfinishedMailtoToken(raw.trim()) != null) {
+            clearSuggestions()
+            return
+        }
+        val parsed = parseRecipientList(raw)
+        emit(chips + parsed.parts, "", RecipientCopies(parsed.cc, parsed.bcc))
         clearSuggestions()
+    }
+    fun committable(typed: String): Boolean {
+        if (typed.isBlank() || unfinishedMailtoToken(typed) != null) return false
+        val parsed = parseRecipientList(typed)
+        return parsed.parts.size > 1 ||
+            (parsed.parts.size == 1 && recipientEmail(parsed.parts[0]) != null) ||
+            parsed.cc.isNotEmpty() || parsed.bcc.isNotEmpty()
     }
     fun chooseSuggestion(contact: JSONObject) {
         val formatted = contactRecipient(contact)
@@ -1486,11 +1546,13 @@ private fun Recipient(api: MailApi, label: String, value: String, enabled: Boole
     }
     fun startEdit(index: Int) {
         val chip = chips.getOrNull(index) ?: return
-        val rest = if (pending.trim().isNotEmpty()) chips.filterIndexed { i, _ -> i != index } + pending.trim()
-        else chips.filterIndexed { i, _ -> i != index }
+        val rest = chips.filterIndexed { i, _ -> i != index }
+        val parsed = parseRecipientList(pending)
+        val unfinished = unfinishedMailtoToken(pending)
+        val merged = rest + parsed.parts + listOfNotNull(unfinished)
         menuFor = null
         clearSuggestions()
-        emit(rest, chip)
+        emit(merged, chip, RecipientCopies(parsed.cc, parsed.bcc))
         scope.launch {
             yield()
             runCatching { inputFocus.requestFocus() }
@@ -1511,7 +1573,7 @@ private fun Recipient(api: MailApi, label: String, value: String, enabled: Boole
                 return
             }
             val typed = pending.trim()
-            if (recipientParts(typed).size > 1 || recipientEmail(typed) != null) {
+            if (committable(typed) || unfinishedMailtoToken(typed) != null) {
                 commitPending()
             } else {
                 suggestions.firstOrNull()?.let { chooseSuggestion(it); return }
@@ -1519,10 +1581,74 @@ private fun Recipient(api: MailApi, label: String, value: String, enabled: Boole
         } else commitPending()
         next.requestFocus()
     }
+    fun handleValueChange(newField: TextFieldValue) {
+        if (!enabled) return
+        val oldText = field.text
+        val newText = newField.text
+        if (newText == oldText) {
+            field = newField
+            return
+        }
+        var prefix = 0
+        val maxPrefix = minOf(oldText.length, newText.length)
+        while (prefix < maxPrefix && oldText[prefix] == newText[prefix]) prefix++
+        var suffix = 0
+        while (suffix < oldText.length - prefix && suffix < newText.length - prefix &&
+            oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]) suffix++
+        val inserted = newText.substring(prefix, newText.length - suffix)
+        val pasted = if (inserted.length > 1) {
+            applyRecipientPaste(oldText, prefix, oldText.length - suffix, inserted)
+        } else null
+        if (pasted != null) {
+            when (pasted) {
+                is RecipientPasteResult.Chips -> {
+                    clearSuggestions()
+                    emit(chips + pasted.recipients, "", RecipientCopies(pasted.cc, pasted.bcc))
+                }
+                is RecipientPasteResult.Value -> {
+                    clearSuggestions()
+                    if (pasted.value.isEmpty() && pasted.cc.isEmpty() && pasted.bcc.isEmpty() &&
+                        isUnfinishedMailto(inserted.trim())) {
+                        field = newField
+                        emit(chips, newText, RecipientCopies())
+                    } else {
+                        emit(chips, pasted.value, RecipientCopies(pasted.cc, pasted.bcc))
+                        field = TextFieldValue(pasted.value,
+                            selection = TextRange(pasted.caret.coerceIn(0, pasted.value.length)))
+                    }
+                }
+            }
+            return
+        }
+        val draft = splitRecipientDraft(newText)
+        if (draft.parts.isNotEmpty()) {
+            val committed = ArrayList<String>()
+            val cc = ArrayList<String>()
+            val bcc = ArrayList<String>()
+            val kept = ArrayList<String>()
+            for (part in draft.parts) {
+                if (unfinishedMailtoToken(part) != null) {
+                    kept.add(part)
+                    continue
+                }
+                val parsed = parseRecipientList(part)
+                committed.addAll(parsed.parts)
+                cc.addAll(parsed.cc)
+                bcc.addAll(parsed.bcc)
+            }
+            val nextPending = (kept + listOfNotNull(draft.pending.takeIf { it.isNotBlank() })).joinToString(", ")
+            clearSuggestions()
+            field = TextFieldValue(nextPending, selection = TextRange(nextPending.length))
+            emit(chips + committed, nextPending, RecipientCopies(cc, bcc))
+        } else {
+            field = newField
+            emit(chips, newText, RecipientCopies())
+        }
+    }
     LaunchedEffect(query, focused, enabled) {
         suggestions = emptyList()
         selectedSuggestion = -1
-        if (focused && enabled && query.length in 2..160) {
+        if (focused && enabled && query.length in 2..160 && !query.contains("mailto:", ignoreCase = true)) {
             delay(300)
             try {
                 val response = api.request("GET", "/search/contacts?q=${encode(query)}") as JSONObject
@@ -1588,15 +1714,7 @@ private fun Recipient(api: MailApi, label: String, value: String, enabled: Boole
             }
         }
     }
-    TextField(pending, { newValue ->
-        if (enabled) {
-            val parts = recipientParts(newValue)
-            if (parts.size > 1) {
-                val committed = parts.dropLast(1).map { it.trim() }.filter { it.isNotEmpty() }
-                emit(chips + committed, parts.last().trimStart())
-            } else emit(chips, newValue)
-        }
-    }, Modifier.fillMaxWidth().focusRequester(inputFocus)
+    TextField(field, { newField -> handleValueChange(newField) }, Modifier.fillMaxWidth().focusRequester(inputFocus)
         .onFocusChanged {
             val was = focused
             focused = it.isFocused
@@ -1623,7 +1741,7 @@ private fun Recipient(api: MailApi, label: String, value: String, enabled: Boole
                         if (chosen != null) chooseSuggestion(chosen)
                         else {
                             val typed = pending.trim()
-                            if (recipientParts(typed).size > 1 || recipientEmail(typed) != null) {
+                            if (committable(typed) || unfinishedMailtoToken(typed) != null) {
                                 commitPending()
                                 if (event.key == Key.Tab) next.requestFocus()
                             } else suggestions.firstOrNull()?.let(::chooseSuggestion)

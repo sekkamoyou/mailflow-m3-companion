@@ -114,12 +114,14 @@ internal fun captureComposeRestore(source: ComposeSeed, form: MailForm): Compose
         sourceMessage = source.message.takeIf { keepSource },
         sourceBody = source.body.takeIf { keepSource },
         externallyShared = source.externallyShared,
-        mailtoLink = source.mailtoLink,
+        mailtoLink = source.mailtoLink || source.session?.mailtoBccConfirm == true,
         lastUsedAccountId = source.lastUsedAccountId
     )
 }
 
 internal class ComposerSession(val initial: MailForm) {
+    // A link can add hidden recipients before the user minimizes, rotates or locks the editor.
+    var mailtoBccConfirm by mutableStateOf(false)
     var form by mutableStateOf(initial)
     var saved by mutableStateOf(initial)
     var savedCopy by mutableStateOf<JSONObject?>(null)
@@ -296,7 +298,7 @@ internal fun senders(accounts: List<JSONObject>) = accounts.filter { it.optBoole
             }
     }
 
-private val namedMailbox = Regex("""(?:"[^"<>@\p{Cc}\p{Cf}]*"|[^",;<>@:\p{Cc}\p{Cf}]*)\s*<([^<>]+)>""")
+private val namedMailbox = Regex("""(?:"[^"<>@\p{Cc}\p{Cf}]*"\s*|[^",;<>@:\p{Cc}\p{Cf}]*)<([^<>]+)>""")
 
 // Delimiters inside display names belong to the same address. Never split values
 // received as single addresses from IMAP, contacts or a saved schedule.
@@ -427,9 +429,10 @@ internal fun autoListsOf(account: JSONObject?): AutoLists {
     return AutoLists(list("auto_cc_addresses"), list("auto_bcc_addresses"))
 }
 
-private fun autoAddresses(fields: RecipientFieldInput): Set<String> =
-    (fields.to.splitRecipients() + fields.cc.splitRecipients() + fields.bcc.splitRecipients())
-        .map(::bareAddress).filter { it.isNotEmpty() }.toSet()
+private fun autoAddresses(fields: RecipientFieldInput): Set<String> {
+    val final = finalRecipients(fields.to, fields.cc, fields.bcc)
+    return (final.to + final.cc + final.bcc).map(::bareAddress).filter { it.isNotEmpty() }.toSet()
+}
 
 internal data class RecipientFieldInput(val to: String, val cc: String, val bcc: String)
 
@@ -650,19 +653,32 @@ internal data class MailForm(
         )
     }
 
-    fun payload(seed: ComposeSeed, save: Boolean, savedCopy: JSONObject? = null): JSONObject {
-        requireNotNull(sender) { tr("보내는 계정을 선택하세요.") }
-        require(listOf(to, cc, bcc).none { line -> line.any { it.isISOControl() } }) { tr("수신자 주소에 잘못된 문자가 있습니다.") }
-        val recipients = to.splitRecipients()
-        require(save || recipients.isNotEmpty()) { tr("받는 사람을 입력하세요.") }
-        val copies = cc.splitRecipients()
-        val hidden = bcc.splitRecipients()
-        require(subject.none { it == '\r' || it == '\n' || it == '\u0000' }) { tr("제목에 잘못된 문자가 있습니다.") }
-        for (address in recipients + copies + hidden) {
+    fun routePendingMailto(): MailForm {
+        val (nextTo, nextCc, nextBcc) = routeRecipientValues(to, cc, bcc)
+        return if (nextTo == to && nextCc == cc && nextBcc == bcc) this
+        else copy(to = nextTo, cc = nextCc, bcc = nextBcc)
+    }
+
+    fun resolvedRecipients(save: Boolean): FinalRecipients {
+        val unfinished = unfinishedMailtoToken(to) ?: unfinishedMailtoToken(cc) ?: unfinishedMailtoToken(bcc)
+        require(unfinished == null) { tr("이메일 주소를 확인하세요. {1}", unfinished.orEmpty()) }
+        val final = finalRecipients(to, cc, bcc)
+        require(save || final.to.isNotEmpty()) { tr("받는 사람을 입력하세요.") }
+        for (address in final.to + final.cc + final.bcc) {
             require(recipientEmail(address) != null) {
                 tr("이메일 주소를 확인하세요. {1}", address)
             }
         }
+        return final
+    }
+
+    fun payload(seed: ComposeSeed, save: Boolean, savedCopy: JSONObject? = null): JSONObject {
+        requireNotNull(sender) { tr("보내는 계정을 선택하세요.") }
+        val final = resolvedRecipients(save)
+        val recipients = final.to
+        val copies = final.cc
+        val hidden = final.bcc
+        require(subject.none { it == '\r' || it == '\n' || it == '\u0000' }) { tr("제목에 잘못된 문자가 있습니다.") }
         val data = json(
             "accountId" to sender.id, "to" to JSONArray(recipients), "cc" to JSONArray(copies),
             "bcc" to JSONArray(hidden), "subject" to subject,

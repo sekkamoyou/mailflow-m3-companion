@@ -185,6 +185,26 @@ class MailFlowTest {
         ui.onNodeWithContentDescription("임시 메일 편집").assertDoesNotExist()
     }
 
+    @Test fun pastedMailLinkKeepsBccPrivateAndRequiresReviewAfterMinimize() {
+        action("메일 쓰기")
+        val fields = ui.onAllNodes(hasSetTextAction())
+        ui.waitUntil(5000) { fields.fetchSemanticsNodes().size == 3 }
+        fields[1].performTextInput("Recipient review")
+        fields[0].performTextInput("mailto:ann+test@example.org?cc=copy@example.org&bcc=hidden@example.org&subject=Ignored")
+        ui.waitUntil(5000) { fields.fetchSemanticsNodes().size == 5 }
+        action("최소화")
+        text("Recipient review").performClick()
+        val send = hasText("데모 보내기") or hasContentDescription("데모 보내기")
+        ui.waitUntil(5000) { ui.onAllNodes(send).fetchSemanticsNodes().size == 1 }
+        ui.onNode(send).assertIsEnabled().performClick()
+        val review = ui.onNode(hasAnyAncestor(isDialog()) and hasText("숨은참조  hidden@example.org", substring = true))
+        review.assertExists()
+            .assertTextContains("받는 사람  ann+test@example.org", substring = true)
+            .assertTextContains("참조  copy@example.org", substring = true)
+        ui.onNode(hasAnyAncestor(isDialog()) and hasText("취소")).performClick()
+        text("Recipient review").assertExists()
+    }
+
     @Test fun minimizedEditorPreservesTheActualSessionAcrossOtherMessages() {
         action("메일 쓰기")
         val fields = ui.onAllNodes(hasSetTextAction())
