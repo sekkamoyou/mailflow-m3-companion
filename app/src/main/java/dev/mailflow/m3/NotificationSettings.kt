@@ -7,6 +7,8 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +17,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,8 +27,23 @@ import androidx.core.content.edit
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+// Settings search opens this page with one of SettingsParity.kt's notification entry ids.
+// Only the requested section is brought into view; no permission prompt or switch is triggered.
+internal fun notificationSettingsAnchor(entry: String): String? = when (entry) {
+    "notifications-realtime" -> "realtime"
+    "notifications-preview" -> "preview"
+    "notifications-avatars" -> "avatars"
+    "notifications-recovery" -> "recovery"
+    "notifications-android" -> "android"
+    "notifications-accounts" -> "accounts"
+    "notifications-priorities" -> "priorities"
+    "notifications-sound" -> "sound"
+    else -> null
+}
 
 @Composable
 fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
@@ -33,6 +51,22 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
     val owner = MailNotifications.owner(mail)
     val prefs = context.alerts
     val scope = rememberCoroutineScope()
+    val entry = LocalSettingsEntry.current
+    var pendingEntry by rememberSaveable { mutableStateOf(entry) }
+    val requesters = remember { mutableMapOf<String, BringIntoViewRequester>() }
+    fun requesterFor(key: String) = requesters.getOrPut(key) { BringIntoViewRequester() }
+    LaunchedEffect(pendingEntry) {
+        val key = notificationSettingsAnchor(pendingEntry) ?: return@LaunchedEffect
+        var tries = 0
+        while (requesters[key] == null && tries < 40) {
+            delay(16)
+            tries++
+        }
+        // Let the first layout settle before scrolling to the requested section.
+        delay(32)
+        requesters[key]?.bringIntoView()
+        pendingEntry = ""
+    }
     var permitted by remember { mutableStateOf(context.notifications.areNotificationsEnabled()) }
     var preview by remember { mutableStateOf(prefs.getBoolean("preview", false)) }
     var images by remember { mutableStateOf(prefs.getBoolean("images", true)) }
@@ -129,7 +163,9 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                 if (mail.updatingPrefs || savingAccount) {
                     LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                 }
-                Surface(Modifier.padding(horizontal = 16.dp), shape = MaterialTheme.shapes.extraLarge,
+                Surface(Modifier.padding(horizontal = 16.dp)
+                    .bringIntoViewRequester(requesterFor("realtime")),
+                    shape = MaterialTheme.shapes.extraLarge,
                     color = if (enabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(Modifier.fillMaxWidth().toggleable(value = enabled, enabled = !mail.api.demo,
                         role = Role.Switch, onValueChange = { checked ->
@@ -203,7 +239,8 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                         }
                     }
                 }
-                NotificationToggle(tr("보낸 사람 및 제목 표시"), tr("끄면 메일 도착 여부만 표시됩니다. 잠금 화면 내용은 Android 알림 설정에 따라 가려질 수 있습니다."), preview, enabled) {
+                NotificationToggle(tr("보낸 사람 및 제목 표시"), tr("끄면 메일 도착 여부만 표시됩니다. 잠금 화면 내용은 Android 알림 설정에 따라 가려질 수 있습니다."), preview, enabled,
+                    Modifier.bringIntoViewRequester(requesterFor("preview"))) {
                     preview = it
                     prefs.edit { putBoolean("preview", it) }
                     if (!it) context.clearMailAlerts()
@@ -212,14 +249,16 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                 NotificationToggle(tr("보낸 사람 사진 표시"),
                     if (allowed) tr("연락처 사진과 서버에 저장된 아이콘만 사용합니다.")
                     else tr("설정에서 보낸 사람 아바타를 켜세요."),
-                    preview && images && allowed, enabled && preview && allowed) {
+                    preview && images && allowed, enabled && preview && allowed,
+                    Modifier.bringIntoViewRequester(requesterFor("avatars"))) {
                     images = it
                     prefs.edit { putBoolean("images", it) }
                     if (!it) context.clearMailAlerts()
                 }
                 NotificationToggle(tr("놓친 메일 알림 복구"),
                     tr("서버에 알림 대상 메일 정보가 최대 24시간 동안 100건까지 남습니다. 다시 연결할 때 아직 읽지 않은 최근 5건을 알려 줍니다."),
-                    recover, !mail.api.demo) { checked ->
+                    recover, !mail.api.demo,
+                    Modifier.bringIntoViewRequester(requesterFor("recovery"))) { checked ->
                     recover = checked
                     prefs.edit { putBoolean("recover", checked) }
                     if (enabled) MailNotifications.start(context, mail)
@@ -233,13 +272,16 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                     PushSettingsSection(mail)
                 }
                 if (!mail.api.demo) ListItem(
+                    modifier = Modifier.bringIntoViewRequester(requesterFor("android")),
                     content = { Text(tr("Android 알림 설정")) },
                     supportingContent = { Text(tr("알림 권한, 소리, 진동 및 잠금 화면 표시")) },
                     trailingContent = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null) },
                     onClick = { openSystemSettings() }
                 )
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                NotificationHeading(tr("계정별 알림"))
+                Box(Modifier.fillMaxWidth().bringIntoViewRequester(requesterFor("accounts"))) {
+                    NotificationHeading(tr("계정별 알림"))
+                }
                 Text(tr("이 설정은 모든 기기에 적용됩니다. ‘알림’ 규칙으로 지정한 메일은 예외로 수신됩니다."),
                     Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -260,7 +302,9 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                     }
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-                NotificationHeading(tr("알림음"))
+                Box(Modifier.fillMaxWidth().bringIntoViewRequester(requesterFor("sound"))) {
+                    NotificationHeading(tr("알림음"))
+                }
                 Text(tr("새 메일이 화면에 표시될 때 재생할 소리입니다. 백그라운드 알림음은 Android 알림 채널 설정을 따릅니다."),
                     Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -359,7 +403,8 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                 M3NoticePrioritySection(
                     controller = priorityController,
                     actionsEnabled = !mail.updatingPrefs,
-                    onEnableCategorization = { mail.savePrefs(json("categorizationEnabled" to true)) }
+                    onEnableCategorization = { mail.savePrefs(json("categorizationEnabled" to true)) },
+                    titleRequester = requesterFor("priorities")
                 )
                 if (enabled) {
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
@@ -390,8 +435,8 @@ private fun NotificationHeading(title: String) {
 }
 
 @Composable
-private fun NotificationToggle(title: String, detail: String, value: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
-    ListItem(modifier = Modifier.toggleable(value, enabled, role = Role.Switch, onValueChange = change),
+private fun NotificationToggle(title: String, detail: String, value: Boolean, enabled: Boolean, modifier: Modifier = Modifier, change: (Boolean) -> Unit) {
+    ListItem(modifier = modifier.toggleable(value, enabled, role = Role.Switch, onValueChange = change),
         content = { Text(title) }, supportingContent = { Text(detail) },
         trailingContent = { Switch(value, onCheckedChange = null, enabled = enabled) })
 }

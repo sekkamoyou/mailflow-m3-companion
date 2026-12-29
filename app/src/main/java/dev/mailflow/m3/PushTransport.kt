@@ -122,8 +122,16 @@ internal object PushTransport {
         registration?.cancel()
         reconnect?.cancel()
         deadline?.cancel()
+        sendTest?.cancel()
+        sendTest = null
+        // Cancelling an in-flight test must not leave the button and status stuck waiting.
+        testing = false
+        testStatus = ""
         attempts = 0
-        context.alerts.edit { remove(LAST) }
+        context.alerts.edit {
+            remove(LAST)
+            remove(NONCE)
+        }
         MailNotifications.start(context, mail)
     }
 

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Check
@@ -33,7 +35,8 @@ import androidx.compose.ui.unit.dp
 internal fun M3NoticePrioritySection(
     controller: M3NoticePriorityController,
     actionsEnabled: Boolean = true,
-    onEnableCategorization: () -> Unit = {}
+    onEnableCategorization: () -> Unit = {},
+    titleRequester: BringIntoViewRequester? = null
 ) {
     LaunchedEffect(controller) {
         if (!controller.isDemo) controller.load()
@@ -47,7 +50,8 @@ internal fun M3NoticePrioritySection(
     Column(Modifier.fillMaxWidth()) {
         Text(
             tr("분류별 중요도"),
-            Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            (titleRequester?.let { Modifier.bringIntoViewRequester(it) } ?: Modifier)
+                .padding(horizontal = 20.dp, vertical = 4.dp),
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary
         )
