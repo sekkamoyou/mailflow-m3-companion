@@ -9,6 +9,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -50,10 +51,12 @@ internal fun readerFilename(raw: String): String = raw
 
 internal sealed interface ReaderBlock
 internal data class ReaderCell(val start: Int, val end: Int, val column: Int, val span: Int,
-                               val header: Boolean, val alignment: TextAlign)
+                               val header: Boolean, val alignment: TextAlign,
+                               val direction: TextDirection? = null)
 internal data class ReaderTableRow(val group: Int, val columns: Int, val cells: List<ReaderCell>)
 internal data class ReaderText(
-    val value: AnnotatedString, val alignment: TextAlign = TextAlign.Start, val table: ReaderTableRow? = null
+    val value: AnnotatedString, val alignment: TextAlign = TextAlign.Start, val table: ReaderTableRow? = null,
+    val direction: TextDirection? = null
 ) : ReaderBlock
 internal class ReaderImage(val source: String, val alt: String, val width: Int?, val link: String?) : ReaderBlock
 
@@ -78,8 +81,47 @@ internal fun readerImageSource(source: String, id: String, allowProxy: Boolean):
 private val webLink = Regex("""(?i)\b(?:https?://|mailto:)[^\s<>"']+""")
 private val whitespace = Regex("[\\n\\r\\t ]+")
 private val ignoredTags = setOf("script", "style", "noscript", "iframe", "template", "object", "embed", "svg", "canvas", "form")
+private val directionAwareTextLimit = 50_000
 private fun Element.invisible(css: Map<String, String> = literalStyle()) = hasAttr("hidden") ||
     css["display"] == "none" || css["visibility"] == "hidden" || css["mso-hide"] == "all"
+
+// Bounded first-strong-character scan for dir=auto, following the browser rule of ignoring
+// nested elements that declare their own dir and non-rendered containers.
+private fun autoDirection(root: Element): TextDirection? {
+    var chars = 0
+    var nodes = 0
+    fun scan(element: Element, depth: Int): TextDirection? {
+        if (depth > 80) return null
+        for (child in element.childNodes()) {
+            if (++nodes > 10_000) return null
+            when (child) {
+                is TextNode -> {
+                    val text = child.wholeText
+                    var index = 0
+                    while (index < text.length && chars < directionAwareTextLimit) {
+                        val codePoint = text.codePointAt(index)
+                        chars++
+                        when (Character.getDirectionality(codePoint)) {
+                            Character.DIRECTIONALITY_LEFT_TO_RIGHT -> return TextDirection.Ltr
+                            Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+                            Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return TextDirection.Rtl
+                        }
+                        index += Character.charCount(codePoint)
+                    }
+                    if (chars >= directionAwareTextLimit) return null
+                }
+                is Element -> {
+                    val tag = child.normalName()
+                    if (tag in ignoredTags || tag == "bdi") continue
+                    if (directionAttribute(child) != null) continue
+                    scan(child, depth + 1)?.let { return it }
+                }
+            }
+        }
+        return null
+    }
+    return scan(root, 0)
+}
 private const val BLOCK_LENGTH = 4096
 internal const val READER_MAX_TEXT = 500_000
 private const val MAX_TEXT = READER_MAX_TEXT
@@ -215,7 +257,8 @@ private data class Inline(
     val style: SpanStyle = SpanStyle(),
     val link: String? = null,
     val alignment: TextAlign = TextAlign.Start,
-    val preformatted: Boolean = false
+    val preformatted: Boolean = false,
+    val direction: TextDirection? = null
 )
 
 /** Reconstruct readable text and raster images only. No DOM or CSS is executed. */
@@ -236,6 +279,7 @@ private class BodyParser(
     private var length = 0
     private var nodes = 0
     private var alignment = TextAlign.Start
+    private var direction: TextDirection? = null
     private var tableId = 0
     private var tableLimited = false
     private var imagesLimited = false
@@ -252,7 +296,7 @@ private class BodyParser(
     private fun hidden(element: Element): Boolean = element.invisible(styleOf(element))
 
     private fun flush() {
-        if (current.length > 0) blocks.add(ReaderText(current.toAnnotatedString(), alignment))
+        if (current.length > 0) blocks.add(ReaderText(current.toAnnotatedString(), alignment, direction = direction))
         current = AnnotatedString.Builder()
         breakCount = 0
         lastWasSpace = true
@@ -260,9 +304,10 @@ private class BodyParser(
 
     private fun append(text: String, inline: Inline) {
         if (text.isEmpty() || length >= MAX_TEXT) return
-        if (inline.alignment != alignment) {
+        if (inline.alignment != alignment || inline.direction != direction) {
             flush()
             alignment = inline.alignment
+            direction = inline.direction
         }
         if (current.length > 0 && breakCount > 0) {
             current.append(if (breakCount == 1) "\n" else "\n\n")
@@ -338,14 +383,15 @@ private class BodyParser(
             else -> 0
         }
         breakCount = maxOf(line, breakCount)
-        if (tag == "li") append(if (itemNumber == null) "• " else "$itemNumber. ", inline)
-        if (tag == "blockquote") append("› ", inline)
         val nested = inline.copy(
             style = htmlStyle(node, inline.style, css, surface, ink),
             alignment = node.alignment(css, inline.alignment),
             link = if (tag == "a") readerLink(node.attr("href")) else inline.link,
-            preformatted = inline.preformatted || tag == "pre" || css["white-space"] in setOf("pre", "pre-wrap")
+            preformatted = inline.preformatted || tag == "pre" || css["white-space"] in setOf("pre", "pre-wrap"),
+            direction = resolveElementDirection(node, css, inline.direction, ::autoDirection)
         )
+        if (tag == "li") append(if (itemNumber == null) "• " else "$itemNumber. ", nested)
+        if (tag == "blockquote") append("› ", nested)
         if (tag == "table" && table(node, nested, depth)) return
         var number = if (tag == "ol") node.attr("start").toIntOrNull() ?: 1 else 0
         for (child in node.childNodes()) {
@@ -399,7 +445,8 @@ private class BodyParser(
             if (length >= MAX_TEXT || nodes > 50000) break
             val css = styleOf(row)
             val rowStyle = inline.copy(style = htmlStyle(row, inline.style, css, surface, ink),
-                alignment = row.alignment(css, inline.alignment))
+                alignment = row.alignment(css, inline.alignment),
+                direction = resolveElementDirection(row, css, inline.direction, ::autoDirection))
             val line = AnnotatedString.Builder()
             val ranges = mutableListOf<ReaderCell>()
             val start = blocks.size
@@ -407,8 +454,9 @@ private class BodyParser(
                 val before = blocks.size
                 val cellCss = styleOf(cell)
                 val layout = cell.alignment(cellCss, rowStyle.alignment)
+                val cellDirection = resolveElementDirection(cell, cellCss, rowStyle.direction, ::autoDirection)
                 val style = rowStyle.copy(style = htmlStyle(cell, rowStyle.style, cellCss, surface, ink),
-                    alignment = layout)
+                    alignment = layout, direction = cellDirection)
                 for (child in cell.childNodes()) visit(child, style, depth + 2)
                 flush()
                 if (line.length > BLOCK_LENGTH) continue
@@ -420,12 +468,14 @@ private class BodyParser(
                     line.append(block.value)
                     if (line.length > BLOCK_LENGTH) break
                 }
-                ranges.add(placement.copy(start = from, end = line.length, alignment = layout))
+                ranges.add(placement.copy(start = from, end = line.length, alignment = layout,
+                    direction = cellDirection))
             }
             // A huge cell stays as several normal paragraphs and keeps the text/bitmap quotas.
             if (line.length <= BLOCK_LENGTH && ranges.isNotEmpty()) {
                 blocks.subList(start, blocks.size).clear()
-                blocks.add(ReaderText(line.toAnnotatedString(), table = ReaderTableRow(group, columns, ranges)))
+                blocks.add(ReaderText(line.toAnnotatedString(), direction = rowStyle.direction,
+                    table = ReaderTableRow(group, columns, ranges)))
             } else if (line.length > BLOCK_LENGTH) {
                 tableLimited = true
             }

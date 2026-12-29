@@ -6,12 +6,14 @@ import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.em
 import org.jsoup.nodes.Element
 import kotlin.math.roundToInt
@@ -120,6 +122,37 @@ internal fun Element.alignment(style: Map<String, String>, fallback: TextAlign):
         "start" -> TextAlign.Start
         else -> if (normalName() == "center") TextAlign.Center else fallback
     }
+
+internal fun directionAttribute(element: Element): String? =
+    element.attr("dir").trim().lowercase().takeIf { it == "ltr" || it == "rtl" || it == "auto" }
+
+internal fun parseCssDirection(css: Map<String, String>): TextDirection? =
+    when (css["direction"]?.trim()?.lowercase()) {
+        "ltr" -> TextDirection.Ltr
+        "rtl" -> TextDirection.Rtl
+        else -> null
+    }
+
+// CSS direction wins over the HTML dir attribute, as it does in a browser. Invalid values are
+// ignored; dir=auto resolves from the element's first strong character and falls back to the
+// inherited direction when it has none.
+internal fun resolveElementDirection(
+    element: Element, css: Map<String, String>, inherited: TextDirection?,
+    autoDirection: (Element) -> TextDirection?
+): TextDirection? {
+    parseCssDirection(css)?.let { return it }
+    return when (directionAttribute(element)) {
+        "ltr" -> TextDirection.Ltr
+        "rtl" -> TextDirection.Rtl
+        "auto" -> autoDirection(element) ?: inherited
+        else -> inherited
+    }
+}
+
+internal fun TextStyle.withReaderDirection(direction: TextDirection?): TextStyle {
+    val resolved = direction ?: return this
+    return copy(textDirection = resolved)
+}
 
 internal fun htmlStyle(
     node: Element, parent: SpanStyle, css: Map<String, String>, surface: Color, ink: Color

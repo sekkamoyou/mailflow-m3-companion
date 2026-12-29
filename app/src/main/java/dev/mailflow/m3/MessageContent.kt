@@ -583,7 +583,8 @@ private fun ReaderParagraph(block: ReaderText, matches: List<Pair<Int, IntRange>
     val table = block.table
     var originalWidth by remember(table?.group) { mutableStateOf(false) }
     if (table == null || scroll == null) {
-        BodyText(marked, block.alignment, currentRange?.first, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyLarge)
+        BodyText(marked, block.alignment, currentRange?.first, Modifier.fillMaxWidth(),
+            MaterialTheme.typography.bodyLarge.withReaderDirection(block.direction))
     } else BoxWithConstraints(Modifier.fillMaxWidth()) {
         val unit = readerTableUnitWidth(maxWidth, table.columns, originalWidth)
         val tableWidth = if (originalWidth) unit * table.columns else maxWidth
@@ -629,7 +630,7 @@ private fun ReaderParagraph(block: ReaderText, matches: List<Pair<Int, IntRange>
                         Modifier.width(unit * cell.span).fillMaxHeight()
                             .background(if (cell.header) colors.surfaceContainer else colors.surface)
                             .border(.5.dp, colors.outlineVariant).padding(horizontal = horizontalPad, vertical = verticalPad),
-                        readerTableCellStyle(baseStyle, fontScale))
+                        readerTableCellStyle(baseStyle, fontScale).withReaderDirection(cell.direction))
                     col = cell.column + cell.span
                 }
             }
@@ -761,6 +762,40 @@ private fun identity(name: String, email: String): String = when {
 }
 
 @Composable
+private fun SenderIdentity(sender: String, email: String) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall
+    Column {
+        Text(sender, style = MaterialTheme.typography.titleMedium)
+        if (email.isNotBlank() && email != sender) {
+            Text(email, style = small, color = muted)
+        }
+    }
+}
+
+@Composable
+private fun SenderDate(
+    date: String, accountName: String, account: String, accountColor: Color?, compact: Boolean
+) {
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    val small = MaterialTheme.typography.bodySmall
+    Column(
+        if (compact) Modifier.fillMaxWidth().padding(top = 2.dp) else Modifier,
+        horizontalAlignment = if (compact) Alignment.Start else Alignment.End
+    ) {
+        Text(date, style = small, color = muted)
+        if (accountName.isNotBlank() || account.isNotBlank()) {
+            Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box(Modifier.size(6.dp).background(accountColor ?: MaterialTheme.colorScheme.primary, CircleShape))
+                Text(accountName.ifBlank { account }, style = small, color = muted, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
 private fun SenderInfo(
     mail: Mailbox?, message: JSONObject, body: JSONObject, onCompose: (String) -> Unit, canSave: Boolean,
     onHeaders: () -> Unit, plain: Boolean, togglePlain: () -> Unit, darkBody: Boolean?, toggleDark: () -> Unit,
@@ -782,57 +817,52 @@ private fun SenderInfo(
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     val small = MaterialTheme.typography.bodySmall
     val clock = mail?.prefs?.str("timeFormat").orEmpty()
-    Row(
-        Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 12.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        if (mail != null) MailAvatar(mail, message, sender)
-        else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(40.dp)) {
-            Box(contentAlignment = Alignment.Center) { Text(initial(sender), style = MaterialTheme.typography.titleMedium) }
-        }
-        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f)) {
-                    Text(sender, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (email.isNotBlank() && email != sender) {
-                        Text(email, style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val dateText = messageDate(message.str("date"), clock = clock)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compactSender = maxWidth <= 380.dp
+        Row(
+            Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 12.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            if (mail != null) MailAvatar(mail, message, sender)
+            else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(40.dp)) {
+                Box(contentAlignment = Alignment.Center) { Text(initial(sender), style = MaterialTheme.typography.titleMedium) }
+            }
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                if (compactSender) {
+                    SenderIdentity(sender, email)
+                    SenderDate(dateText, accountName, account, accountColor, compact = true)
+                } else {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) { SenderIdentity(sender, email) }
+                        SenderDate(dateText, accountName, account, accountColor, compact = false)
                     }
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(messageDate(message.str("date"), clock = clock), style = small, color = muted)
-                    if (accountName.isNotBlank() || account.isNotBlank()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.size(6.dp).background(accountColor ?: MaterialTheme.colorScheme.primary, CircleShape))
-                            Text(accountName.ifBlank { account }, style = small, color = muted, maxLines = 1,
-                                overflow = TextOverflow.Ellipsis)
-                        }
-                    }
+                if (via.isNotBlank()) {
+                    Text("${tr("경유")}  $via", style = small, color = muted)
+                }
+                if (forwarded.isNotBlank()) {
+                    Text("${tr("원래 발신자")}  $forwarded" + forwardedVia.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                        style = small, color = muted)
+                }
+                Text(tr("받는 사람  {1}", addresses(to, compact = true).ifBlank { account }), style = small,
+                    color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val ccText = addresses(cc, compact = true)
+                if (ccText.isNotBlank()) {
+                    Text(tr("참조  {1}", ccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                val bccText = addresses(bcc, compact = true)
+                if (bccText.isNotBlank()) {
+                    Text(tr("숨은참조  {1}", bccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (contrastFallback) {
+                    Text(tr("텍스트를 읽기 어렵게 만들지 않고는 이 이메일을 어둡게 표시할 수 없습니다"),
+                        style = small, color = muted)
                 }
             }
-            if (via.isNotBlank()) {
-                Text("${tr("경유")}  $via", style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (forwarded.isNotBlank()) {
-                Text("${tr("원래 발신자")}  $forwarded" + forwardedVia.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
-                    style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Text(tr("받는 사람  {1}", addresses(to, compact = true).ifBlank { account }), style = small,
-                color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val ccText = addresses(cc, compact = true)
-            if (ccText.isNotBlank()) {
-                Text(tr("참조  {1}", ccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            val bccText = addresses(bcc, compact = true)
-            if (bccText.isNotBlank()) {
-                Text(tr("숨은참조  {1}", bccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (contrastFallback) {
-                Text(tr("텍스트를 읽기 어렵게 만들지 않고는 이 이메일을 어둡게 표시할 수 없습니다"),
-                    style = small, color = muted)
-            }
+            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                if (expanded) tr("상세 정보 접기") else tr("상세 정보 펼치기"), tint = muted)
         }
-        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-            if (expanded) tr("상세 정보 접기") else tr("상세 정보 펼치기"), tint = muted)
     }
     AnimatedVisibility(expanded) {
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
