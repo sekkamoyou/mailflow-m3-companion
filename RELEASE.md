@@ -1,17 +1,17 @@
-# Android 0.4.0-alpha.1 릴리스 확인
+# Android 0.4.0-alpha.2 릴리스 확인
 
 이 문서는 독립 Android 저장소에서 알파 APK를 빌드하고 검증하는 방법을 다룬다. 아래 빌드 및 서명 명령은 원격에 게시하지 않는다. 서명 키와 비밀번호는 저장소·빌드 산출물·로그에 남기지 않는다.
 
 ## 지원 버전과 빌드 식별자
 
-- `applicationId = "dev.mailflow.m3"`, `versionCode = 4`, `versionName = "0.4.0-alpha.1"`.
+- `applicationId = "dev.mailflow.m3"`, `versionCode = 5`, `versionName = "0.4.0-alpha.2"`.
 - 최소 지원 버전은 Android 8.0(API 26)이다. `targetSdk = 37`이고 `compileSdk`는 API 37.1이다. Java 소스와 대상 호환성은 17이며 빌드는 JDK 21, Android SDK Platform 37.1, SDK Build Tools, Platform Tools를 기준으로 한다.
 - 선택 환경 변수 `BUILD_SHA`는 비어 있거나 7~64자리 16진수만 허용한다. 잘못된 값은 Gradle 구성 단계에서 즉시 실패한다. 값은 `BuildConfig.BUILD_SHA`로 노출하며 앱 정보에서 앞 7자리만 표시한다.
 - Gradle Wrapper는 `gradle-9.5.0-bin.zip`이며 `gradle/wrapper/gradle-wrapper.properties`에 `distributionSha256Sum=553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746`을 고정했다. 이 값은 https://gradle.org/release-checksums/ 와 https://services.gradle.org/distributions/gradle-9.5.0-bin.zip.sha256 두 출처에서 동일하게 확인한 bin ZIP SHA-256이다. 로컬 `gradle/wrapper/gradle-wrapper.jar` SHA-256도 공식값 `497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7`과 일치함을 확인했다. 추측한 해시로 바꾸지 않는다.
 
 ## 서버 호환성
 
-실제 서버 검증 전에 [호환 패치 적용 방법](server/README.md)에 따라 백엔드(기준 버전 4.7.0)와 `frontend-material`을 함께 빌드해 배포한다. 0.4.0-alpha.1 앱의 브라우저 PKCE 로그인은 `/api/auth/android`, `/api/auth/android/authorize`, `/api/auth/android/exchange`와 `#android-signin` 처리에 의존한다. 계정 연결과 재인증은 `/oauth/android/google` 및 `/oauth/android/microsoft`의 소유자 확인을 사용한다. 브라우저 세션과 앱 세션이 분리된 환경의 OAuth 결과는 `/oauth/android/result/start`와 `/oauth/android/result/consume`을 사용하며, 이 엔드포인트가 없는 구버전 서버에서는 앱이 기존 URL과 계정 목록 확인으로 폴백한다. 실시간 알림과 놓친 알림 복구는 `/ws`의 `android_alerts` 재개 프레임과 알림 아바타 경로를 사용한다. 앱 정보는 `/api/version`에서 서버 버전과 빌드를 표시한다.
+실제 서버 검증 전에 [컴패니언 서버 안내](server/README.md)에 따라 메인 프로젝트의 `dev/companion` 브랜치에서 백엔드 4.8.1과 `frontend-material` 0.10.0을 함께 빌드한다. 기존 MailFlow 서버와 데이터베이스를 그대로 사용한다. 0.4.0-alpha.2 앱의 브라우저 PKCE 로그인은 `/api/auth/android`, `/api/auth/android/authorize`, `/api/auth/android/exchange`와 `#android-signin` 처리에 의존한다. 계정 연결과 재인증은 `/oauth/android/google` 및 `/oauth/android/microsoft`의 소유자 확인을 사용한다. 브라우저 세션과 앱 세션이 분리된 환경의 OAuth 결과는 `/oauth/android/result/start`와 `/oauth/android/result/consume`을 사용하며, 이 엔드포인트가 없는 구버전 서버에서는 앱이 기존 URL과 계정 목록 확인으로 폴백한다. 실시간 알림과 놓친 알림 복구는 `/ws`의 `android_alerts` 재개 프레임과 알림 아바타 경로를 사용한다. 앱 정보는 `/api/version`에서 서버 버전과 빌드를 표시한다.
 
 이 Android 기능들은 기존 PostgreSQL 세션과 키-값 테이블을 사용한다. 새 데이터베이스 스키마나 서명 비밀 키는 필요하지 않다. OAuth 결과 참조는 서버 메모리에만 10분 동안 최대 1000건 보관되므로 서버가 재시작되면 진행 중인 결과는 사라진다. Docker Compose를 사용하면 백엔드와 `frontend-material` 이미지를 함께 다시 빌드한다.
 
@@ -33,18 +33,18 @@ BUILD_SHA="$(git rev-parse HEAD)" ./gradlew clean testDebugUnitTest lintDebug li
 
 ```sh
 mkdir -p dist
-apk=dist/MailFlow-M3-0.4.0-alpha.1.apk
+apk=dist/MailFlow-M3-0.4.0-alpha.2.apk
 apksigner sign --ks "$MAILFLOW_RELEASE_STORE_FILE" \
   --ks-key-alias "$MAILFLOW_RELEASE_KEY_ALIAS" --v4-signing-enabled false \
   --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
 apksigner verify --verbose --print-certs "$apk"
 zipalign -c -P 16 4 "$apk"
-(cd dist && shasum -a 256 MailFlow-M3-0.4.0-alpha.1.apk > SHA256SUMS)
+(cd dist && shasum -a 256 MailFlow-M3-0.4.0-alpha.2.apk > SHA256SUMS)
 ```
 
 인증서 SHA-256은 [README](README.md)의 배포 인증서 지문과 비교한다. `SHA256SUMS`는 APK 파일 자체의 해시를 담는다. 후속 업데이트는 같은 서명 키와 패키지 이름을 유지하고 `versionCode`를 올린다.
 
-GitHub에서 알파로 공개할 때는 검토를 마친 소스 커밋을 기준으로 `v0.4.0-alpha.1` 사전 릴리스를 만들고 서명한 APK와 `SHA256SUMS`를 첨부한다. 빌드 로그, 매핑 파일, 로컬 설정, 서명 키는 첨부하지 않는다.
+GitHub에서 알파로 공개할 때는 검토를 마친 소스 커밋을 기준으로 `v0.4.0-alpha.2` 사전 릴리스를 만들고 서명한 APK와 `SHA256SUMS`를 첨부한다. 빌드 로그, 매핑 파일, 로컬 설정, 서명 키는 첨부하지 않는다.
 
 ## Gradle에서 직접 서명하는 방법
 
@@ -68,7 +68,7 @@ BUILD_SHA="$(git rev-parse HEAD)" \
 
 ## 산출물 점검
 
-1. **버전과 서명** `apkanalyzer manifest version-code/version-name` 또는 `aapt2 dump badging`으로 `4`와 `0.4.0-alpha.1`을 확인한다. 위 `apksigner`와 `jarsigner`로 서명 상태를 확인한다. unsigned 산출물은 서명 검증이 실패하는 것이 정상이다.
+1. **버전과 서명** `apkanalyzer manifest version-code/version-name` 또는 `aapt2 dump badging`으로 `5`와 `0.4.0-alpha.2`을 확인한다. 위 `apksigner`와 `jarsigner`로 서명 상태를 확인한다. unsigned 산출물은 서명 검증이 실패하는 것이 정상이다.
 2. **16KB 네이티브 라이브러리** Android 15 이상 16KB 페이지 기기 지원을 위해 APK와 AAB 안 `.so`를 확인한다.
    - `unzip -l app-release.apk | grep '\.so$'`로 현재 의존성의 `libandroidx.graphics.path.so` 포함 여부를 확인한다.
    - `zipalign -c -P 16 -v 4 app-release.apk`로 16KB 정렬을 확인한다.

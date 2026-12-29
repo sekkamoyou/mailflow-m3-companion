@@ -2,14 +2,21 @@
 
 MailFlow M3 is a native Kotlin and Jetpack Compose client for the [MailFlow M3 backend](https://github.com/sekkamoyou/mailflow-m3). This alpha supports Android 8.0 (API 26) and later, compiles and targets API 37, and uses AndroidX Material 3, `MaterialExpressiveTheme`, an expressive motion scheme and edge-to-edge windows. It renders messages and the editor in Compose without a WebView.
 
-## Alpha 0.4.0-alpha.1
+## Alpha 0.4.0-alpha.2
 
 Try the sample inbox first. Use a test mailbox for live server checks. Complex HTML can render differently from webmail, PDF selection and password entry require Android 15 or newer, and live notifications depend on a running connection.
 
-- **Install** the signed `MailFlow-M3-0.4.0-alpha.1.apk` on Android 8.0 or later. For Obtainium, add the Android repository URL and enable pre-releases once the alpha is published.
-- **Check the signing certificate** with `apksigner verify --print-certs MailFlow-M3-0.4.0-alpha.1.apk`. The release certificate SHA-256 is `26cf88a3301d8453096e01865ad86d5801b2bbbd1d6bab0f5befd64f2a2ccbd1`.
+- **Install** the signed `MailFlow-M3-0.4.0-alpha.2.apk` on Android 8.0 or later. For Obtainium, add the Android repository URL and enable pre-releases once the alpha is published.
+- **Check the signing certificate** with `apksigner verify --print-certs MailFlow-M3-0.4.0-alpha.2.apk`. The release certificate SHA-256 is `26cf88a3301d8453096e01865ad86d5801b2bbbd1d6bab0f5befd64f2a2ccbd1`.
 - **Switching from a debug build** with the same package name requires uninstalling that build first. Save unsynced drafts and local files before uninstalling. Android removes local app data on uninstall.
-- **Server operators** can apply the [compatibility patch](server/README.md) to the pinned web and backend sources. It supplies the browser approval flow, OAuth results and notification recovery.
+- **Server operators** can build the matching [dev/companion branch or equivalent patch](server/README.md) in the main project. It supplies the browser approval flow, OAuth results and notification recovery.
+
+### Changes in alpha 2
+
+- Target MailFlow 4.8.1 and the 0.10.0 Material client. Check browser sign-in support in app information.
+- Snooze a grouped conversation in one request. The next-week preset uses the first day of the next week in the device region at 09:00 local time.
+- Paste mail links into recipient fields. Copies go to Cc and blind copies to Bcc. Use the composing toolbar to set paragraph direction independently of alignment.
+- Read long sender names and addresses on small screens. Administrators can identify refused SSO matches and username confirmations in the security event list.
 
 ## Try it
 
@@ -50,7 +57,7 @@ Use the message menu to open another reading window. Move or resize windows on l
 
 ## Server compatibility and browser authentication
 
-Deploy the backend and `frontend-material` together from the [patched server checkout](server/README.md). The baseline backend version is `4.7.0`. App information reads `GET /api/version` for the server version and build identifier. The Android client uses these server surfaces.
+Deploy the backend and `frontend-material` together from the same [dev/companion checkout](server/README.md). The baseline backend version is `4.8.1`. App information reads `GET /api/version` for the server version and build identifier. The Android client uses these server surfaces.
 
 - `GET /api/auth/android` reports PKCE `S256`. `POST /api/auth/android/authorize` and `POST /api/auth/android/exchange` implement browser approval and app-session exchange. `frontend-material` must handle the `#android-signin` and `#android-security` request fragments.
 - `GET /oauth/android/google` and `GET /oauth/android/microsoft` verify the owner hint and start the normal provider redirect. Callback state nonces and session user checks are enforced in the browser session.
