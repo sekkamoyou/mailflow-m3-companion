@@ -1,5 +1,6 @@
 package dev.mailflow.m3
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -34,6 +35,37 @@ internal fun mailLayout(key: String): String = when (key) {
 }
 
 internal enum class Split { NONE, SIDE, STACKED }
+
+internal const val MAIL_LIST_MIN_WIDTH = 180f
+internal const val MAIL_LIST_MAX_WIDTH = 700f
+internal const val MAIL_LIST_RESERVE = 321f
+internal const val MAIL_LIST_RESERVE_COLLAPSED_SIDEBAR = 369f
+internal const val MAIL_LIST_RESERVE_PINNED_SIDEBAR = 322f
+
+internal fun mailListIdealWidth(layout: String, extent: Float): Float = when (layout) {
+    "focused" -> 210f
+    "compact" -> 300f
+    "wide" -> 560f
+    "vertical" -> extent * .42f
+    else -> 360f
+}
+
+internal fun mailListWidthRange(
+    extent: Float, stacked: Boolean, panelApplicable: Boolean, panelHidden: Boolean, panelWidth: Float
+): ClosedFloatingPointRange<Float> {
+    if (stacked) {
+        val min = 260f
+        return min..(extent - 332f).coerceAtLeast(min)
+    }
+    val reserve = if (panelApplicable) {
+        if (panelHidden) MAIL_LIST_RESERVE_COLLAPSED_SIDEBAR else MAIL_LIST_RESERVE_PINNED_SIDEBAR + panelWidth
+    } else MAIL_LIST_RESERVE
+    val max = minOf(MAIL_LIST_MAX_WIDTH, (extent - reserve).coerceAtLeast(MAIL_LIST_MIN_WIDTH))
+    return MAIL_LIST_MIN_WIDTH..max
+}
+
+internal fun rightSidebarResizeMax(extent: Float, listWidth: Float): Float =
+    minOf(600f, (extent - listWidth - 322f).coerceAtLeast(200f))
 
 internal fun mailSplit(layout: String, width: Float, height: Float): Split = when {
     layout == "list" -> Split.NONE
@@ -76,8 +108,9 @@ internal class MailRightSidebar(
         } else overlayOpen = false
     }
 
-    fun resizeWidth(value: Float) {
-        width = value.coerceIn(200f, 600f)
+    fun resizeWidth(value: Float, min: Float = 200f, max: Float = 600f) {
+        if (!value.isFinite()) return
+        width = value.coerceIn(min, max.coerceAtLeast(min))
     }
 
     fun commitWidth() {
@@ -108,28 +141,49 @@ internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Un
             }
         }
     }
+    val panelRowApplicable = !stacked && split == Split.SIDE && sidebar?.applicable() == true
+    BackHandler(enabled = panelRowApplicable && sidebar?.overlayOpen == true && sidebar?.fits == false) {
+        if (sidebar != null) sidebar.overlayOpen = false
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val extent = if (stacked) maxHeight.value else maxWidth.value
-        val min = if (stacked) 260f else 296f
-        val max = (extent - if (stacked) 332f else 364f).coerceAtLeast(min)
-        val ideal = when (layout) {
-            "focused" -> 296f
-            "compact" -> 300f
-            "wide" -> 560f
-            "vertical" -> extent * .42f
-            else -> 360f
+        val panelApplicable = panelRowApplicable
+        val range = mailListWidthRange(
+            extent, stacked, panelApplicable, sidebar?.hidden == true, sidebar?.width ?: 0f
+        )
+        val min = range.start
+        val max = range.endInclusive
+        val ideal = mailListIdealWidth(layout, extent)
+        val storedLayout = store.getString("layout", null)
+        var custom by remember(layout) {
+            mutableFloatStateOf(
+                if (storedLayout == null || storedLayout == layout) store.getFloat("width", 0f) else 0f
+            )
         }
-        var custom by remember(layout) { mutableFloatStateOf(store.getFloat(layout, 0f)) }
+        LaunchedEffect(layout) {
+            if (store.getString("layout", null) != layout) {
+                store.edit {
+                    putString("layout", layout)
+                    remove("width")
+                }
+                custom = 0f
+            }
+        }
         val size = fold?.before ?: (custom.takeIf { it > 0 } ?: ideal).coerceIn(min, max)
         fun save(value: Float) {
             custom = value.coerceIn(min, max)
-            store.edit { putFloat(layout, custom) }
+            store.edit {
+                putString("layout", layout)
+                putFloat("width", custom)
+            }
         }
         val gutter = fold?.gap?.dp ?: 2.dp
-        val panelApplicable = !stacked && split == Split.SIDE && sidebar?.applicable() == true
-        val available = extent - size - gutter.value
+        // Web MailApp measures available as content width minus the list pane width; the
+        // divider between the panes stays inside the available area.
+        val available = extent - size
         val panelFits = sidebar != null && rightSidebarFits(available, sidebar.width)
         val panelCollapsed = if (sidebar != null) (if (panelFits) sidebar.hidden else !sidebar.overlayOpen) else true
+        val panelMaxWidth = rightSidebarResizeMax(extent, size)
         SideEffect {
             if (sidebar != null) {
                 sidebar.layoutApplicable = !stacked && split == Split.SIDE
@@ -158,7 +212,7 @@ internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Un
                     if (panelFits && !panelCollapsed) {
                         Row(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f).fillMaxHeight()) { reader() }
-                            RightPanelResizeHandle(sidebar, density)
+                            RightPanelResizeHandle(sidebar, density, panelMaxWidth)
                             Box(Modifier.width(sidebar.width.dp).fillMaxHeight()) {
                                 sidebar.content { sidebar.collapse() }
                             }
@@ -178,7 +232,7 @@ internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Un
                         Row(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f).fillMaxHeight()) { reader() }
                             Box(
-                                Modifier.width(28.dp).fillMaxHeight()
+                                Modifier.width(18.dp).fillMaxHeight()
                                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
                                     .clickable { sidebar.toggle() },
                                 contentAlignment = Alignment.Center
@@ -226,27 +280,27 @@ internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Un
 }
 
 @Composable
-private fun RightPanelResizeHandle(sidebar: MailRightSidebar, density: Float) {
+private fun RightPanelResizeHandle(sidebar: MailRightSidebar, density: Float, dragMax: Float) {
     val label = tr("오른쪽 패널 너비 조절")
     val reset = tr("기본값 복원")
     val minimum = 200f
-    val maximum = 600f
+    val maximum = dragMax.coerceIn(200f, 600f)
     val resize = rememberDraggableState { delta ->
-        sidebar.resizeWidth(sidebar.width - delta / density)
+        sidebar.resizeWidth(sidebar.width - delta / density, minimum, maximum)
     }
     Box(
         Modifier.width(12.dp).fillMaxHeight()
             .draggable(resize, Orientation.Horizontal, onDragStopped = { sidebar.commitWidth() })
             .semantics {
                 contentDescription = label
-                progressBarRangeInfo = ProgressBarRangeInfo(sidebar.width, minimum..maximum)
+                progressBarRangeInfo = ProgressBarRangeInfo(sidebar.width.coerceIn(minimum, maximum), minimum..maximum)
                 setProgress {
-                    sidebar.resizeWidth(it)
+                    sidebar.resizeWidth(it, minimum, maximum)
                     sidebar.commitWidth()
                     true
                 }
                 customActions = listOf(CustomAccessibilityAction(reset) {
-                    sidebar.resizeWidth(296f)
+                    sidebar.resizeWidth(296f, minimum, maximum)
                     sidebar.commitWidth()
                     true
                 })

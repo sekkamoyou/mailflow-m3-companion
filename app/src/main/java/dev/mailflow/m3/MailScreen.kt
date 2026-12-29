@@ -212,6 +212,11 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                 val reader: @Composable () -> Unit = {
                     ReaderPane(mail, spatial, effects)
                 }
+                val singlePane: @Composable () -> Unit = {
+                    InboxSinglePaneSidebarHost(layout, desktop) {
+                        SinglePane(mail, message, list, spatial, effects)
+                    }
+                }
                 val maxPane = (maxWidth.value - 720f).coerceIn(280f, 400f)
                 val colors = MaterialTheme.colorScheme
                 Column(Modifier.fillMaxSize()) {
@@ -258,7 +263,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                                 if (split != Split.NONE) {
                                     MailPanes(layout, split, list, reader)
                                 } else {
-                                    SinglePane(mail, message, list, spatial, effects)
+                                    singlePane()
                                 }
                                 if (!leftCollapsed) {
                                     val bounded = leftWidth.coerceIn(280f, maxPane)
@@ -285,11 +290,11 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                             )
                             Box(Modifier.weight(1f).fillMaxHeight()) {
                                 if (split != Split.NONE) MailPanes(layout, split, list, reader, fold)
-                                else SinglePane(mail, message, list, spatial, effects)
+                                else singlePane()
                             }
                         }
                     } else {
-                        SinglePane(mail, message, list, spatial, effects)
+                        singlePane()
                     }
                 }
             }
