@@ -53,6 +53,20 @@ internal fun microsoftLoginBody(kind: String?, accountId: String?): JSONObject {
     return json("kind" to kind)
 }
 
+internal fun signInAgainUsesBrowser(provider: String, oauthPublicClient: Boolean, microsoftWorkRedirect: Boolean): Boolean =
+    provider == "google" || (provider == "microsoft" && !oauthPublicClient && microsoftWorkRedirect)
+
+internal fun browserReconnectOutcome(
+    report: JSONObject, provider: String, accountId: String, email: String, isAdmin: Boolean = false
+): BrowserSignInOutcome {
+    val next = json(
+        "provider" to provider, "accountId" to accountId, "email" to email,
+        "connection" to report.str("connection"), "code" to report.str("code"), "error" to report.str("error")
+    )
+    val notice = signInResultNotice(next, provider, isAdmin)
+    return BrowserSignInOutcome(notice, if (notice?.failed == true) accountId else "", email)
+}
+
 internal fun microsoftVerificationPage(url: String): String {
     // A device code is confidential. Only the Microsoft verification page should receive it.
     val uri = runCatching { URI(url) }.getOrNull()
@@ -182,7 +196,9 @@ internal class MicrosoftLogin {
     }
 }
 
-internal data class BrowserSignInOutcome(val notice: SignInNotice?, val retryAccountId: String = "")
+internal data class BrowserSignInOutcome(
+    val notice: SignInNotice?, val retryAccountId: String = "", val email: String = ""
+)
 
 // The system browser has its own MailFlow session. A browser flow started by the app carries an
 // opaque one-time reference; its outcome is consumed via POST /oauth/android/result/consume under
@@ -195,6 +211,7 @@ internal suspend fun settleBrowserSignIn(
 ): BrowserSignInOutcome {
     requireBrowserOAuthProvider(provider)
     fun outcomeFor(value: JSONObject): BrowserSignInOutcome? {
+        val email = value.str("email")
         if (value.str("error").isNotEmpty()) {
             val wrong = trustedWrongAccount(value, repairId != null)
             val notice = when {
@@ -203,11 +220,11 @@ internal suspend fun settleBrowserSignIn(
                     SignInNotice(tr("연결을 복구하려는 계정과 다른 주소로 로그인했습니다. 기존 주소로 다시 로그인하세요."), true)
                 else -> SignInNotice(tr("로그인하지 못했습니다"), true)
             }
-            return BrowserSignInOutcome(notice)
+            return BrowserSignInOutcome(notice, email = email)
         }
         val notice = signInResultNotice(value, provider, isAdmin)
         return if (notice != null) BrowserSignInOutcome(
-            notice, if (notice.failed) value.str("accountId").ifBlank { repairId.orEmpty() } else ""
+            notice, if (notice.failed) value.str("accountId").ifBlank { repairId.orEmpty() } else "", email
         ) else null
     }
 
@@ -265,11 +282,11 @@ internal suspend fun settleBrowserSignIn(
             "code" to target.str("sync_error_code"), "error" to target.str("sync_error")
         )
         return BrowserSignInOutcome(
-            signInResultNotice(synthetic, provider, isAdmin) ?: SignInNotice(tr("로그인하지 못했습니다"), true), id
+            signInResultNotice(synthetic, provider, isAdmin) ?: SignInNotice(tr("로그인하지 못했습니다"), true), id, email
         )
     }
     val synthetic = json("provider" to provider, "accountId" to id, "email" to email, "connection" to "connecting")
-    return BrowserSignInOutcome(signInResultNotice(synthetic, provider, isAdmin))
+    return BrowserSignInOutcome(signInResultNotice(synthetic, provider, isAdmin), email = email)
 }
 
 @Composable
@@ -335,21 +352,16 @@ internal fun OAuthBrowserLauncher(
         }
     }
 
-    fun retry(accountId: String) {
+    fun retry(accountId: String, email: String) {
         if (busy) return
         busy = true
         scope.launch {
             try {
                 val report = api.request("POST", "/accounts/${encode(accountId)}/reconnect?wait=1") as JSONObject
-                val next = json(
-                    "provider" to provider, "accountId" to accountId,
-                    "connection" to report.str("connection"), "code" to report.str("code"), "error" to report.str("error")
-                )
-                val notice = signInResultNotice(next, provider, isAdmin)
-                outcome = BrowserSignInOutcome(notice, if (notice?.failed == true) accountId else "")
+                outcome = browserReconnectOutcome(report, provider, accountId, email, isAdmin)
                 onChanged()
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { outcome = BrowserSignInOutcome(SignInNotice(e.userMessage(), true), accountId) }
+            catch (e: Exception) { outcome = BrowserSignInOutcome(SignInNotice(e.userMessage(), true), accountId, email) }
             finally { busy = false }
         }
     }
@@ -386,7 +398,8 @@ internal fun OAuthBrowserLauncher(
                     Text(notice.message)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         if (notice.failed && retryId.isNotBlank()) {
-                            FilledTonalButton({ retry(retryId) }, enabled = !busy) { Text(tr("다시 시도")) }
+                            val retryEmail = current?.email.orEmpty().ifBlank { repairAccount?.str("email_address").orEmpty() }
+                            FilledTonalButton({ retry(retryId, retryEmail) }, enabled = !busy) { Text(tr("다시 시도")) }
                         }
                         if (onDone != null) TextButton({ onDone?.invoke() }, enabled = !busy) { Text(tr("완료")) }
                         if (onCancel != null && notice.failed) TextButton({ onCancel?.invoke() }, enabled = !busy) { Text(tr("취소")) }
@@ -517,12 +530,18 @@ private fun DeviceCodeContent(
             current.str("connection") == "failed" || current.str("status") in setOf("declined", "expired", "wrong_account", "error", "lost")
         )
         val id = current?.str("accountId").orEmpty()
+        val outcomeEmail = current?.str("email").orEmpty()
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
             color = if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(flow.outcome)
                 if (retrying) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    if (failed && current?.str("code") == "ms_imap_disabled_personal") {
+                        OutlinedButton({ runCatching { openMailBrowser(context, OUTLOOK_WEB_URL) } }, enabled = !retrying) {
+                            Text(tr("Outlook.com 열기"))
+                        }
+                    }
                     if (failed && id.isNotBlank()) FilledTonalButton({
                         if (!retrying) {
                             retrying = true
@@ -531,6 +550,7 @@ private fun DeviceCodeContent(
                                     val report = api.request("POST", "/accounts/${encode(id)}/reconnect?wait=1") as JSONObject
                                     val next = JSONObject().apply {
                                         put("status", "success"); put("accountId", id)
+                                        if (outcomeEmail.isNotEmpty()) put("email", outcomeEmail)
                                         put("connection", report.str("connection"))
                                         if (report.has("code")) put("code", report.str("code"))
                                         if (report.has("error")) put("error", report.str("error"))
@@ -541,6 +561,7 @@ private fun DeviceCodeContent(
                                 catch (e: Exception) {
                                     val next = JSONObject().apply {
                                         put("status", "success"); put("accountId", id)
+                                        if (outcomeEmail.isNotEmpty()) put("email", outcomeEmail)
                                         put("connection", "failed"); put("error", e.userMessage())
                                     }
                                     flow.updateOutcome(next, accountId)
@@ -598,12 +619,29 @@ internal fun AccountSignInAgainScreen(
     onChanged: () -> Unit
 ) {
     val provider = account.str("oauth_provider")
+    val publicClient = account.optBoolean("oauth_public_client", true)
+    val lookupMicrosoft = provider == "microsoft" && !publicClient
     val scope = rememberCoroutineScope()
     val flow = remember(account.str("id")) { MicrosoftLogin() }
     var attempt by remember(account.str("id")) { mutableIntStateOf(0) }
+    // A confidential Microsoft account can only use the browser flow when this server
+    // has redirect support. Resolve that before starting either flow, as the web dialog does.
+    var microsoftRedirect by remember(account.str("id")) {
+        mutableStateOf<Boolean?>(if (lookupMicrosoft) null else false)
+    }
+    LaunchedEffect(api, account.str("id"), lookupMicrosoft) {
+        if (!lookupMicrosoft) return@LaunchedEffect
+        microsoftRedirect = try {
+            IntegrationCaps.parse(api.request("GET", "/integrations/status") as JSONObject).microsoftWorkRedirect
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            caps.microsoftWorkRedirect
+        }
+    }
     DisposableEffect(account.str("id")) { onDispose { flow.stop() } }
-    val useBrowser = provider == "google" ||
-        (provider == "microsoft" && !account.optBoolean("oauth_public_client", true) && caps.microsoftWorkRedirect)
+    val useBrowser = signInAgainUsesBrowser(provider, publicClient, microsoftRedirect == true)
+    val useCode = provider == "microsoft" && microsoftRedirect == false
     Scaffold(topBar = { DirectoryBar(tr("다시 로그인"), onClose) }) { padding ->
         Column(
             Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()
@@ -624,13 +662,15 @@ internal fun AccountSignInAgainScreen(
                         )
                     }
                 )
-            } else {
+            } else if (useCode) {
                 LaunchedEffect(attempt) { flow.start(api, scope, null, account.str("id"), onChanged) }
                 DeviceCodeContent(
                     flow = flow, api = api, scope = scope, accountId = account.str("id"),
                     onChanged = onChanged, onDone = onClose, onCancel = onClose,
                     onRestart = { attempt++ }
                 )
+            } else {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
     }
@@ -714,11 +754,11 @@ fun OAuthAccounts(mail: Mailbox, back: () -> Unit) {
         if (accounts.isEmpty()) AdminNote(tr("Google 또는 Microsoft로 연결한 계정이 없습니다."))
         accounts.forEach { account ->
             val provider = account.str("oauth_provider")
-            val useBrowser = provider == "google" ||
-                (provider == "microsoft" && !account.optBoolean("oauth_public_client", true) && caps.microsoftWorkRedirect)
+            val useBrowser = signInAgainUsesBrowser(provider, account.optBoolean("oauth_public_client", true),
+                caps.microsoftWorkRedirect)
             val label = if (useBrowser) tr("브라우저 로그인") else tr("Microsoft 기기 코드")
             AdminRow(account.str("email_address"), label, Icons.Outlined.ManageAccounts) { repair = account }
         }
-        OutlinedButton({ mail.load(); actions.reload() }, enabled = !mail.loading) { Text(tr("계정 새로고침")) }
+        OutlinedButton({ mail.load(); actions.reload(); revision++ }, enabled = !mail.loading) { Text(tr("계정 새로고침")) }
     }
 }
