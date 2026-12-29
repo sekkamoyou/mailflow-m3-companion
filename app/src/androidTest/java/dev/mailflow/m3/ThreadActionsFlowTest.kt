@@ -41,6 +41,10 @@ class ThreadActionsFlowTest {
         ui.onNode(hasText("프로젝트") and hasAnyAncestor(isDialog())).assertIsDisplayed()
         ui.onNode(hasText("스팸함") and hasAnyAncestor(isDialog())).assertDoesNotExist()
         ui.onNodeWithText("취소").performClick()
-        ui.onNodeWithText("디자인 검토 일정").assertIsDisplayed()
+        ui.onNodeWithContentDescription("목록으로").assertIsDisplayed()
+        val subjects = ui.onAllNodesWithText("디자인 검토 일정")
+        subjects.assertCountEquals(2)
+        subjects[0].assertIsDisplayed()
+        subjects[1].assertIsDisplayed()
     }
 }
