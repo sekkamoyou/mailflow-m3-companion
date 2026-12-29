@@ -214,6 +214,14 @@ object MailNotifications {
     }
 }
 
+// Mirrors useWebSocket's NOTIFICATION_RECONCILE_EVENTS: a read, move, delete or sync on
+// this or another device may make a posted card stale even when the total unread count
+// happens not to change (for example one read and one arrival in the same batch).
+private val foregroundReconcileEvents = setOf(
+    "message_flags", "flags_synced", "folder_updated", "folder_counts", "folder_emptied", "sync_complete"
+)
+internal fun foregroundNeedsReconcile(type: String): Boolean = type in foregroundReconcileEvents
+
 private suspend fun handleForegroundEvent(context: Context, owner: String?, event: JSONObject) {
     if (owner == null || MailNotifications.foregroundOwner != owner) return
     if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false) return
@@ -248,8 +256,13 @@ fun NotificationBinding(mail: Mailbox) {
                 while (isActive) {
                     try {
                         api.rawEvents(replay) { replay != context.alerts.getString("replayId", null) }.collect { event ->
-                            when (event.str("type")) {
-                                "connected" -> backoff = 2000L
+                            val type = event.str("type")
+                            when (type) {
+                                "connected" -> {
+                                    backoff = 2000L
+                                    // A reconnect or return to the foreground can miss read/move events.
+                                    MailNotifications.requestReconcile(context)
+                                }
                                 "new_messages" -> handleForegroundEvent(context, owner, event)
                                 "android_alerts" -> if (replay != null && replay == context.alerts.getString("replayId", null)) {
                                     val slot = context.alerts.getString("session", null) ?: return@collect
@@ -257,10 +270,13 @@ fun NotificationBinding(mail: Mailbox) {
                                     notificationReplay(event)?.let { recovered ->
                                         PushDelivery.read(context, slot, recovered.outdated.toList())
                                         val missed = MailNotifications.freshRows(context, recovered.current)
+                                        // Track every replay-confirmed ID: build only the newest five
+                                        // child cards, but keep the rest in the group summary count.
                                         if (missed.isNotEmpty()) PushDelivery.show(context, api, slot,
-                                            missed.takeLast(MAX_ACTIVE_ALERTS), missed.size, null, missed.size > MAX_ACTIVE_ALERTS)
+                                            missed, missed.size, null, false)
                                     }
                                 }
+                                else -> if (foregroundNeedsReconcile(type)) MailNotifications.requestReconcile(context)
                             }
                         }
                     } catch (e: CancellationException) { throw e }

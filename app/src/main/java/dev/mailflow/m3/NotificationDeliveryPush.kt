@@ -200,7 +200,8 @@ internal object PushDelivery {
             api, slot, visibleRows,
             recovered = false,
             totalCount = pushTotalCount(count, safeRows.size),
-            trackedRows = safeRows
+            trackedRows = safeRows,
+            incomplete = incomplete
         )
         if (shouldReconcilePush(safeRows.isNotEmpty() || count > 0, unreadCount != null, incomplete)) {
             engine.reconcile(api, slot)
@@ -222,6 +223,9 @@ internal object PushDelivery {
         // Dismiss locally without a bulk-read request and suppress later delayed duplicates.
         MailNotifications.rememberSeen(app, valid)
         valid.forEach(engine::dismiss)
+        // The read push carries no unread total. Like the web worker's reconcileCard, ask
+        // still-new once so the badge and summary reflect the server's current count.
+        reconcile(app, slot)
     }
 
     fun reconcile(context: Context, slot: String) {

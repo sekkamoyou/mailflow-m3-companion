@@ -45,22 +45,27 @@ internal class AlertTracker(private val limit: Int = MAX_TRACKED_ALERTS) {
     // Ordered oldest to newest. Only opaque message IDs and their folder paths stay here.
     private val folders = linkedMapOf<String, String>()
 
+    // True when a displayed batch was clipped by the push/event limit, so the tracked IDs
+    // are only a lower bound for the new mail that arrived. Kept while confirmed IDs remain.
+    var incomplete: Boolean = false
+        private set
+
     val size get() = folders.size
     fun isEmpty() = folders.isEmpty()
     fun ids(): List<String> = folders.keys.toList()
     fun contains(id: String) = folders.containsKey(id)
     fun folder(id: String): String? = folders[id]
-
     // Entries without a folder are visible cards adopted after a process restart; they can be
     // shown and counted, and can join reconciliation once the server replay supplies a folder.
     fun reconcileFolders(): Map<String, String> = LinkedHashMap(folders.filterValues { it.isNotEmpty() })
 
-    fun remember(id: String, folder: String): AlertUpsert {
+    fun remember(id: String, folder: String, incomplete: Boolean = false): AlertUpsert {
         if (limit <= 0 || !validNotificationId(id) || folder.length > MAX_FOLDER_CHARS) {
             return AlertUpsert(false, false, emptyList())
         }
         val existed = folders.remove(id) != null
         folders[id] = folder
+        if (incomplete) this.incomplete = true
         return AlertUpsert(true, !existed, trimToLimit())
     }
 
@@ -76,9 +81,16 @@ internal class AlertTracker(private val limit: Int = MAX_TRACKED_ALERTS) {
         return true
     }
 
-    fun remove(id: String): Boolean = folders.remove(id) != null
+    fun remove(id: String): Boolean {
+        val removed = folders.remove(id) != null
+        if (folders.isEmpty()) incomplete = false
+        return removed
+    }
 
-    fun clear() = folders.clear()
+    fun clear() {
+        folders.clear()
+        incomplete = false
+    }
 
     private fun trimToLimit(): List<String> {
         val evicted = mutableListOf<String>()
@@ -122,7 +134,8 @@ internal data class AlertSummaryContent(
     val latestId: String,
     val title: String,
     val text: String,
-    val channel: String
+    val channel: String,
+    val incomplete: Boolean = false
 )
 
 // Summary metadata comes only from tracked messages that still have a live child card.
@@ -131,12 +144,14 @@ internal fun alertSummaryContent(
     trackedIds: List<String>,
     posted: Map<String, PostedAlert>,
     preview: Boolean,
-    fallbackChannel: String
+    fallbackChannel: String,
+    incomplete: Boolean = false
 ): AlertSummaryContent? {
     if (trackedIds.isEmpty()) return null
     val latest = latestTrackedAlert(trackedIds, posted)
     val title = if (preview && latest != null) latest.item.sender.ifBlank { tr("새 메일") } else tr("새 메일")
     val text = when {
+        incomplete -> tr("새 메일 {1}개 이상", trackedIds.size)
         trackedIds.size > 1 -> tr("새 메일 {1}개", trackedIds.size)
         preview && latest != null -> latest.item.subject.ifBlank { tr("제목 없음") }
         else -> tr("MailFlow에서 메일을 확인하세요.")
@@ -146,8 +161,19 @@ internal fun alertSummaryContent(
         latestId = latest?.item?.id.orEmpty(),
         title = title,
         text = text,
-        channel = alertSummaryChannel(trackedIds, posted, fallbackChannel)
+        channel = alertSummaryChannel(trackedIds, posted, fallbackChannel),
+        incomplete = incomplete
     )
+}
+
+// A clipped alert batch only proves a lower bound for new mail. Use the server's stored
+// unread total when it is available and at least the confirmed count, but never invent a
+// number when neither a count nor a clipped batch exists.
+internal fun incompleteAlertUnread(incomplete: Boolean, trackedCount: Int, storedUnread: Int?): Int? {
+    val stored = storedUnread?.takeIf { it >= 0 }
+    if (!incomplete) return stored
+    val lowerBound = trackedCount.coerceAtLeast(0)
+    return maxOf(stored ?: 0, lowerBound).takeIf { it > 0 || stored != null }
 }
 
 internal enum class ArchiveFailureKind { NO_ARCHIVE_FOLDER, SERVER }
@@ -268,8 +294,8 @@ internal class NotificationDeliveryEngine(
         }
     }
 
-    private fun rememberTracked(item: IncomingMail, refresh: Boolean = true): AlertUpsert {
-        val change = pending.remember(item.id, item.folder)
+    private fun rememberTracked(item: IncomingMail, refresh: Boolean = true, incomplete: Boolean = false): AlertUpsert {
+        val change = pending.remember(item.id, item.folder, incomplete)
         if (!change.accepted) return change
         for (evicted in change.evicted) {
             app.notifications.cancel(evicted, MAIL_ALERT_ID)
@@ -351,7 +377,8 @@ internal class NotificationDeliveryEngine(
         rows: List<IncomingMail>,
         recovered: Boolean = false,
         totalCount: Int = rows.size,
-        trackedRows: List<IncomingMail> = rows
+        trackedRows: List<IncomingMail> = rows,
+        incomplete: Boolean = false
     ) {
         if (rows.isEmpty() && trackedRows.isEmpty()) return
         val fresh = MailNotifications.freshRows(app, rows)
@@ -367,11 +394,15 @@ internal class NotificationDeliveryEngine(
             MailNotifications.deliverForeground(MailNotifications.foregroundOwner, announcement)
             return
         }
+        // The push payload may mark a clipped batch, or a websocket alert may carry more
+        // alerts (alertCount) than the newest five rows it includes. Keep tracking the
+        // confirmed rows and tell the summary/badge that the count is only a lower bound.
+        val clipped = incomplete || totalCount > trackedRows.size
         val visibleIds = fresh.map { it.id }.toSet()
         var hiddenTracked = false
         for (item in freshTracked) {
             if (item.id in visibleIds) continue
-            if (rememberTracked(item, refresh = false).accepted) hiddenTracked = true
+            if (rememberTracked(item, refresh = false, incomplete = clipped).accepted) hiddenTracked = true
         }
         if (fresh.isEmpty()) {
             if (hiddenTracked) refreshSummary()
@@ -398,7 +429,7 @@ internal class NotificationDeliveryEngine(
             } else item.category.orEmpty()
             if (!activeSlot(slot)) return
             val priority = notificationPriority(priorities, category)
-            post(api, slot, item, "$ALERT_PREFIX$priority", quiet = recovered && item != fresh.last())
+            post(api, slot, item, "$ALERT_PREFIX$priority", quiet = recovered && item != fresh.last(), incomplete = clipped)
             if (!activeSlot(slot)) return
             MailNotifications.rememberSeen(app, listOf(item.id))
         }
@@ -474,12 +505,14 @@ internal class NotificationDeliveryEngine(
         val priorities = JSONObject(app.alerts.getString("priorities", "{}") ?: "{}")
         val fallbackChannel = "$ALERT_PREFIX${notificationPriority(priorities, "primary")}"
         val summary = alertSummaryContent(
-            pending.ids(), visibleMetadata, app.alerts.getBoolean("preview", false), fallbackChannel
+            pending.ids(), visibleMetadata, app.alerts.getBoolean("preview", false), fallbackChannel,
+            incomplete = pending.incomplete
         ) ?: run {
             app.notifications.cancel(SUMMARY_TAG, MAIL_SUMMARY_ID)
             return
         }
-        val unread = app.alerts.getInt("unread", -1).takeIf { it >= 0 }
+        val stored = app.alerts.getInt("unread", -1).takeIf { it >= 0 }
+        val unread = incompleteAlertUnread(pending.incomplete, pending.size, stored)
         val badge = appBadgeNumber(app.alerts.getBoolean("badge", true), unread)
         val builder = NotificationCompat.Builder(app, summary.channel)
             .setSmallIcon(R.drawable.notification_mail)
@@ -500,7 +533,7 @@ internal class NotificationDeliveryEngine(
         app.notifications.notify(SUMMARY_TAG, MAIL_SUMMARY_ID, builder.build())
     }
 
-    private fun post(api: MailApi, slot: String, item: IncomingMail, channel: String, quiet: Boolean) {
+    private fun post(api: MailApi, slot: String, item: IncomingMail, channel: String, quiet: Boolean, incomplete: Boolean = false) {
         if (!activeSlot(slot)) return
         if (MailNotifications.isForeground(app)) {
             val announcement = foregroundAnnouncement(listOf(item), 1) ?: return
@@ -517,12 +550,13 @@ internal class NotificationDeliveryEngine(
         }
         ensureNotificationChannels(app, app.alerts.getBoolean("badge", true))
         val id = item.id
-        val change = rememberTracked(item, refresh = false)
+        val change = rememberTracked(item, refresh = false, incomplete = incomplete)
         if (!change.accepted) return
         val updatingVisible = !change.added &&
             app.notifications.activeNotifications.any { it.id == MAIL_ALERT_ID && it.tag == id }
         val preview = app.alerts.getBoolean("preview", false)
-        val unread = app.alerts.getInt("unread", -1).takeIf { it >= 0 }
+        val stored = app.alerts.getInt("unread", -1).takeIf { it >= 0 }
+        val unread = incompleteAlertUnread(pending.incomplete, pending.size, stored)
         val badge = appBadgeNumber(app.alerts.getBoolean("badge", true), unread)
         val title = item.sender.ifBlank { tr("새 메일") }
         val subject = item.subject.ifBlank { tr("제목 없음") }
