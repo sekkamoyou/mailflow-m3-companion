@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,9 +89,10 @@ private enum class FolderAction(private val titleKey: String) {
 @Composable
 fun FolderScreen(mail: Mailbox, back: () -> Unit) {
     val accounts = mail.accounts.filter { it.optBoolean("enabled", true) }
-    var selection by remember { mutableStateOf(mail.query.account) }
+    val initialEntry = LocalSettingsEntry.current
+    var selection by rememberSaveable { mutableStateOf(mail.query.account) }
     val account = accounts.find { it.id == selection } ?: accounts.firstOrNull()
-    var usage by remember { mutableStateOf(false) }
+    var usage by rememberSaveable { mutableStateOf(initialEntry == "folders-usage") }
     if (account == null) {
         Scaffold(topBar = { DirectoryBar(tr("폴더 관리"), back) }) { padding ->
             Text(tr("먼저 이메일 계정을 연결하세요."), Modifier.padding(padding).padding(20.dp))
@@ -98,12 +100,13 @@ fun FolderScreen(mail: Mailbox, back: () -> Unit) {
         return
     }
     if (usage) {
-        FolderUsage(mail, account) { usage = false }
+        FolderUsage(mail, account, onAccountChange = { selection = it }) { usage = false }
         return
     }
     val id = account.id
     var selected by remember(id) { mutableStateOf<JSONObject?>(null) }
     var action by remember(id) { mutableStateOf<FolderAction?>(null) }
+    var choosing by remember(id) { mutableStateOf<FolderAction?>(null) }
     var loading by remember(id) { mutableStateOf(false) }
     var busy by remember(id) { mutableStateOf(false) }
     var retry by remember(id) { mutableIntStateOf(0) }
@@ -113,13 +116,34 @@ fun FolderScreen(mail: Mailbox, back: () -> Unit) {
     val ordered = remember(rows, mail.prefs, id) { orderedFolders(rows, mail.prefs, id, true) }
     val hidden = mail.prefs.paths("hiddenFolders", id)
     val favorites = mail.prefs.optJSONArray("favoriteFolders")?.objects().orEmpty()
-    var managingFavorites by remember { mutableStateOf(false) }
+    var managingFavorites by rememberSaveable { mutableStateOf(false) }
+    var managingHidden by rememberSaveable { mutableStateOf(false) }
+    var managingOrder by rememberSaveable { mutableStateOf(false) }
+    var pendingEntry by rememberSaveable {
+        mutableStateOf(initialEntry.takeUnless { it == "folders-usage" }.orEmpty())
+    }
+    LaunchedEffect(pendingEntry) {
+        val entry = pendingEntry
+        if (entry.isBlank()) return@LaunchedEffect
+        pendingEntry = ""
+        when (entry) {
+            "folders-create" -> { selected = null; action = FolderAction.CREATE }
+            "folders-rename" -> choosing = FolderAction.RENAME
+            "folders-empty" -> choosing = FolderAction.EMPTY
+            "folders-delete" -> choosing = FolderAction.DELETE
+            "folders-favorites" -> managingFavorites = true
+            "folders-hidden" -> managingHidden = true
+            "folders-order" -> managingOrder = true
+        }
+    }
+    fun display(folder: JSONObject): String =
+        inboxFolderDisplayName(folder, account, folder.str("path"))
     val enabled = !busy && !loading && !mail.updatingPrefs
     val drag = remember(id) { InboxFolderDragState() }
     val delimiter = inboxFolderDelimiter(rows)
     SideEffect {
         drag.visibleRows = ordered.map {
-            MailFolderRow(it.str("path"), folderName(it.str("path")), 0, false, true, 0)
+            MailFolderRow(it.str("path"), display(it), 0, false, true, 0)
         }
     }
     fun changePaths(key: String, paths: List<String>) {
@@ -191,15 +215,16 @@ fun FolderScreen(mail: Mailbox, back: () -> Unit) {
                 } else if (ordered.isEmpty() && !loading) Text(tr("폴더가 없습니다."), Modifier.padding(20.dp))
                 HorizontalDivider()
             }
-            itemsIndexed(ordered, key = { _, it -> it.str("path") }) { index, folder ->
+            itemsIndexed(ordered, key = { _, it -> it.str("path") }) { _, folder ->
                 val path = folder.str("path")
                 val favorite = favorites.find { it.str("accountId") == id && it.str("path") == path }
                 val protected = protectedFolder(folder, account)
                 var menu by remember(id) { mutableStateOf(false) }
                 val total = folder.str("total_count").ifBlank { folder.str("cached_total_count") }
                 val unread = folder.str("unread_count").ifBlank { folder.str("cached_unread_count") }
+                val title = display(folder)
                 val detail = listOfNotNull(
-                    path.takeIf { folderName(path) != path },
+                    path.takeIf { title != path },
                     if (path in hidden) tr("숨김") else null,
                     if (total.isNotEmpty()) tr("전체 {1}", total) else null,
                     if (unread.isNotEmpty()) tr("안 읽음 {1}", unread) else null,
@@ -212,7 +237,7 @@ fun FolderScreen(mail: Mailbox, back: () -> Unit) {
                         HorizontalDivider(Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.primary, thickness = 2.dp)
                     }
                     ListItem(
-                        content = { Text(folderName(path), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        content = { Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                         leadingContent = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
@@ -268,13 +293,11 @@ fun FolderScreen(mail: Mailbox, back: () -> Unit) {
                                     option(if (path in hidden) tr("폴더 표시") else tr("폴더 숨기기")) {
                                         changePaths("hiddenFolders", if (path in hidden) hidden - path else hidden + path)
                                     }
-                                    fun move(target: Int) {
-                                        val paths = ordered.map { it.str("path") }.toMutableList()
-                                        paths.add(target, paths.removeAt(index))
-                                        changePaths("folderOrder", paths)
-                                    }
-                                    if (index > 0) option(tr("위로 이동")) { move(index - 1) }
-                                    if (index < ordered.lastIndex) option(tr("아래로 이동")) { move(index + 1) }
+                                    val savedOrder = inboxPrefPaths(mail.prefs, "folderOrder", id)
+                                    val upOrder = inboxMoveFolderBy(rows, savedOrder, path, -1)
+                                    val downOrder = inboxMoveFolderBy(rows, savedOrder, path, 1)
+                                    if (upOrder != null) option(tr("위로 이동")) { changePaths("folderOrder", upOrder) }
+                                    if (downOrder != null) option(tr("아래로 이동")) { changePaths("folderOrder", downOrder) }
                                     HorizontalDivider()
                                     ask(FolderAction.ADD_CHILD)
                                     if (!protected) ask(FolderAction.RENAME)
@@ -297,11 +320,22 @@ fun FolderScreen(mail: Mailbox, back: () -> Unit) {
             title = { Text(tr("즐겨찾기 관리")) },
             text = {
                 LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    if (favorites.isEmpty()) item { Text(tr("즐겨찾기가 없습니다.")) }
+                    if (favorites.isEmpty()) item {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(tr("즐겨찾기가 없습니다."))
+                            Text(tr("폴더 옵션에서 즐겨찾기에 추가할 수 있습니다."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     itemsIndexed(favorites) { index, favorite ->
                         val owner = accounts.find { it.id == favorite.str("accountId") }
                         val path = favorite.str("path")
-                        val title = favorite.str("label").ifBlank { folderName(path) }
+                        val folderRow = mail.folders[favorite.str("accountId")].orEmpty()
+                            .firstOrNull { it.str("path") == path }
+                        val title = favorite.str("label").ifBlank {
+                            inboxFolderDisplayName(folderRow, owner ?: account, path)
+                        }
                         fun move(to: Int) = changeFavorites(favorites.toMutableList().also { it.add(to, it.removeAt(index)) })
                         Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                             Text(title, style = MaterialTheme.typography.titleMedium)
@@ -322,6 +356,103 @@ fun FolderScreen(mail: Mailbox, back: () -> Unit) {
                 }
             },
             confirmButton = { TextButton({ managingFavorites = false }) { Text(tr("완료")) } })
+    }
+
+    if (managingHidden) {
+        val hiddenPaths = inboxPrefPaths(mail.prefs, "hiddenFolders", id)
+            .filter { path -> rows.any { it.str("path") == path } }
+        AlertDialog(
+            onDismissRequest = { managingHidden = false },
+            title = { Text(tr("숨긴 폴더")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (hiddenPaths.isEmpty()) Text(tr("숨긴 폴더가 없습니다."))
+                    hiddenPaths.forEach { path ->
+                        val row = rows.firstOrNull { it.str("path") == path }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(if (row != null) display(row) else path, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(path, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton({
+                                changePaths("hiddenFolders", hidden - path)
+                            }, enabled = enabled) { Text(tr("폴더 표시")) }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ managingHidden = false }) { Text(tr("닫기")) } }
+        )
+    }
+
+    if (managingOrder) {
+        val savedOrder = inboxPrefPaths(mail.prefs, "folderOrder", id)
+        AlertDialog(
+            onDismissRequest = { managingOrder = false },
+            title = { Text(tr("폴더 순서")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    ordered.forEach { folder ->
+                        val path = folder.str("path")
+                        val up = inboxMoveFolderBy(rows, savedOrder, path, -1)
+                        val down = inboxMoveFolderBy(rows, savedOrder, path, 1)
+                        val title = display(folder)
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (title != path) Text(path, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                            BarIcon(Icons.Outlined.ArrowUpward, tr("{1} 위로 이동", title), enabled && up != null) {
+                                up?.let { changePaths("folderOrder", it) }
+                            }
+                            BarIcon(Icons.Outlined.ArrowDownward, tr("{1} 아래로 이동", title), enabled && down != null) {
+                                down?.let { changePaths("folderOrder", it) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ managingOrder = false }) { Text(tr("닫기")) } }
+        )
+    }
+
+    choosing?.let { kind ->
+        val choices = ordered.filter { folder ->
+            when (kind) {
+                FolderAction.RENAME, FolderAction.DELETE -> !protectedFolder(folder, account)
+                else -> true
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { choosing = null },
+            title = { Text(tr("폴더를 선택하세요…")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(kind.title, style = MaterialTheme.typography.titleSmall)
+                    if (choices.isEmpty()) Text(tr("선택할 폴더가 없습니다."))
+                    choices.forEach { folder ->
+                        val title = display(folder)
+                        TextButton({
+                            selected = folder
+                            choosing = null
+                            action = kind
+                        }, Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val path = folder.str("path")
+                                if (title != path) Text(path, style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ choosing = null }) { Text(tr("닫기")) } }
+        )
     }
 
     action?.let { kind ->
