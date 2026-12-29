@@ -43,25 +43,56 @@ internal data class ThreadScope(
         fun bin(message: JSONObject) = message.optBoolean("in_trash") || folderRoleOf(message, accounts, folders) in setOf("trash", "spam")
         val fromDraft = draft(start)
         val fromBin = bin(start)
-        val eligible = rows.filter { row ->
+        val scoped = rows.filter { row ->
             val owner = row.str("account_id")
-            val path = row.str("folder")
-            row.id.isNotBlank() && path.isNotBlank() && owner in owners && (account.isEmpty() || owner == account) &&
-                draft(row) == fromDraft && if (fromBin) path == start.str("folder") && owner == start.str("account_id") else !bin(row)
+            row.id.isNotBlank() && row.str("folder").isNotBlank() && owner in owners &&
+                (account.isEmpty() || owner == account)
         }.distinctBy { it.id }
+        // Same rule as web keepDraftsApart: act on one side of drafts/rest, leaving Trash/Spam
+        // copies alone unless the action itself started in a Trash/Spam folder. A copy the
+        // thread route marks in_trash elsewhere is left alone the same way.
+        val anchorBinned = isBinned(start, accounts, folders)
+        fun trashElsewhere(row: JSONObject) = row.optBoolean("in_trash") &&
+            !(row.str("account_id") == start.str("account_id") && row.str("folder") == start.str("folder"))
+        fun keep(withMark: Boolean) = scoped.filter { row ->
+            draft(row) == fromDraft &&
+                (anchorBinned || !(isBinned(row, accounts, folders) || (withMark && trashElsewhere(row))))
+        }
+        val kept = keep(true)
+        val apart = when {
+            kept.isNotEmpty() -> kept
+            keep(false).isNotEmpty() -> emptyList()
+            else -> scoped
+        }
+        val legacyEligible = scoped.filter { row ->
+            draft(row) == fromDraft &&
+                if (fromBin) row.str("folder") == start.str("folder") && row.str("account_id") == start.str("account_id")
+                else !bin(row)
+        }
         return when (action) {
-            "delete", "move" -> eligible
-            "archive" -> eligible.filter { row ->
+            "delete" -> {
+                // Deleting inside Trash expunges. A copy only marked in_trash in an unclassified
+                // folder is kept to its own folder/account (conservative data-loss guard); once
+                // the folder is recognised as Trash or Spam this follows keepDraftsApart fully.
+                if (start.optBoolean("in_trash") && !anchorBinned) {
+                    apart.filter {
+                        it.str("account_id") == start.str("account_id") &&
+                            it.str("folder") == start.str("folder")
+                    }
+                } else apart
+            }
+            "move" -> apart
+            "archive" -> apart.filter { row ->
                 if (folder.startsWith("role:")) folderRoleOf(row, accounts, folders) == folder.removePrefix("role:")
                 else row.str("folder") == folder
             }
-            "spam" -> if (fromDraft || fromBin) emptyList() else eligible.filter {
+            "spam" -> if (fromDraft || fromBin) emptyList() else legacyEligible.filter {
                 it.str("from_email").isNotBlank() && !isOwnMail(it, accounts, folders)
             }
             // /mail/thread returns ascending dates, with a stable account/id tie-breaker.
             "snooze" -> {
                 if (fromDraft || fromBin) return emptyList()
-                val inbox = eligible.filter { it.str("folder") == "INBOX" }
+                val inbox = legacyEligible.filter { it.str("folder") == "INBOX" }
                 val owner = inbox.lastOrNull()?.str("account_id") ?: return emptyList()
                 inbox.filter { it.str("account_id") == owner }.takeLast(SNOOZE_WITH_MAX + 1)
             }
@@ -76,6 +107,19 @@ private fun JSONObject.threadIdentity() = listOf(id, str("account_id"), str("fol
 internal fun sameThreadTargets(approved: List<JSONObject>, current: List<JSONObject>): Boolean =
     approved.isNotEmpty() && current.size == approved.size &&
         approved.map { it.threadIdentity() }.toSet() == current.map { it.threadIdentity() }.toSet()
+
+// Archive, delete, move and spam re-read the conversation when the undo window commits, so a
+// reply that arrived meanwhile is included as the web does. An empty resolution keeps what the
+// user confirmed; snooze commits the confirmed inbox targets without widening them.
+internal fun threadCommitTargets(
+    approved: List<JSONObject>,
+    live: List<JSONObject>,
+    action: String,
+): List<JSONObject> = when {
+    action == "snooze" -> approved
+    live.isNotEmpty() -> live
+    else -> approved
+}
 
 internal suspend fun snoozeConversation(api: MailApi, targets: List<JSONObject>, target: String) {
     require(targets.isNotEmpty())
@@ -92,11 +136,9 @@ internal fun Mailbox.actOnThread(scope: ThreadScope, action: String, approved: L
     require(action in threadLabels && approved.isNotEmpty())
     val notice = tr("대화에서 메일 {1}개 {2}", approved.size, threadLabels.getValue(action))
     removeWithUndo(approved, action, notice, guardThreads = action == "snooze") {
-        val current = scope.targets(scope.read(api), action, accounts, folders)
-        // Don't silently expand a confirmed destructive action to newly delivered messages.
-        check(sameThreadTargets(approved, current) && (action != "snooze" || approved.last().id == current.last().id)) {
-            tr("대화 내용이 변경되어 작업을 취소했습니다. 다시 확인하세요.")
-        }
+        val live = if (action == "snooze") emptyList()
+            else scope.targets(scope.read(api), action, accounts, folders)
+        val current = threadCommitTargets(approved, live, action)
         when (action) {
             "snooze" -> snoozeConversation(api, current, target)
             "spam" -> {
