@@ -1,6 +1,7 @@
 package dev.mailflow.m3
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +47,7 @@ import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
+    BackHandler(onBack = back)
     val appContext = LocalContext.current.applicationContext
     val appearanceController = remember(mail, appContext) { mail.appearanceForSession(appContext) }
     val appearance = appearanceController.appearance

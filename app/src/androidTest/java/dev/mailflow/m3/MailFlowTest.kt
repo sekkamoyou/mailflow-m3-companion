@@ -344,6 +344,19 @@ class MailFlowTest {
         text("New text").assertIsDisplayed()
     }
 
+    @Test fun systemBackReturnsToCategorizedInbox() {
+        action("보기 옵션")
+        ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+        text("카테고리").performScrollTo().performClick()
+        text("받은편지함 자동 분류").performScrollTo().performClick()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5000) { text("뉴스레터").isDisplayed() }
+        text("기본").assertIsSelected()
+        text("뉴스레터").performClick()
+        text("이번 주의 전시 소식").assertIsDisplayed()
+        text("디자인 검토 일정").assertDoesNotExist()
+    }
+
     @Test fun appearanceAndCategoriesUseTheMobileProfile() {
         action("보기 옵션")
         ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
