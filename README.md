@@ -2,20 +2,20 @@
 
 MailFlow M3 Companion is the native Android client for [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3). Read, search, organize and compose mail on phones and tablets. The interface uses Kotlin, Jetpack Compose and Material 3 Expressive. Only the HTML body of a message uses Android System WebView.
 
-**Android 8.0+** · **0.5.0-alpha.2** · **AGPL-3.0**
+**Android 8.0+** · **0.5.0-alpha.5** · **AGPL-3.0**
 
 [Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide in Korean](RELEASE.md)
 
 ## Install the alpha
 
-Choose an installation method for the latest pre-release.
+Choose either method to install the app or update it in place.
 
-- **GitHub Releases** — Download [MailFlow-M3-0.5.0-alpha.2.apk](https://github.com/sekkamoyou/mailflow-m3-companion/releases/download/v0.5.0-alpha.2/MailFlow-M3-0.5.0-alpha.2.apk) and open it on your device. The [release page](https://github.com/sekkamoyou/mailflow-m3-companion/releases/tag/v0.5.0-alpha.2) also includes the source archive and SHA-256 checksums.
-- **Obtainium** — Add `https://github.com/sekkamoyou/mailflow-m3-companion` as the source, enable **Include prereleases** and refresh the app list.
+- **GitHub Releases** — Download [MailFlow-M3-0.5.0-alpha.5.apk](https://github.com/sekkamoyou/mailflow-m3-companion/releases/download/v0.5.0-alpha.5/MailFlow-M3-0.5.0-alpha.5.apk) and open it on your device. The [release page](https://github.com/sekkamoyou/mailflow-m3-companion/releases/tag/v0.5.0-alpha.5) also includes the source archive and SHA-256 checksums.
+- **Obtainium** — Add `https://github.com/sekkamoyou/mailflow-m3-companion` as the source, enable **Include prereleases** and refresh the app list. If you already track the app, refresh its entry and tap **Update**.
 
-Look for **MailFlow M3** in the launcher. The package ID is `dev.mailflow.m3`. Install the signed APK over 0.4.0-alpha.3 to keep your settings and local data. If you previously installed a debug build under this ID, save unsynced drafts and local files before uninstalling it. Uninstalling removes local app data.
+Look for **MailFlow M3** in the launcher. The package ID is `dev.mailflow.m3`. You can install this APK over 0.5.0-alpha.2 to keep your settings and local data. If you previously installed a debug build under this ID, save unsynced drafts and local files before uninstalling it. Uninstalling removes local app data.
 
-To check the signing certificate, run `apksigner verify --print-certs MailFlow-M3-0.5.0-alpha.2.apk` and compare the signer’s SHA-256 digest with the release certificate below.
+To check the signing certificate, run `apksigner verify --print-certs MailFlow-M3-0.5.0-alpha.5.apk` and compare the signer’s SHA-256 digest with the release certificate below.
 
 ```text
 26cf88a3301d8453096e01865ad86d5801b2bbbd1d6bab0f5befd64f2a2ccbd1
@@ -27,19 +27,25 @@ You can explore the sample inbox offline. For live mail, enter the HTTPS address
 
 This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and real-time delivery depends on the server and the chosen notification provider.
 
-## Local changes for 0.5.0-alpha.4
+## Changes in 0.5.0-alpha.5
 
-With at least two enabled accounts, open the menu beside **All Inboxes** in the navigation drawer or pinned sidebar. Choose a combined view for inboxes, sent mail, drafts or archives. The same row opens the selected view. The unread badge belongs to All Inboxes. A single account opens its folder list by default unless you previously collapsed it.
+You can update directly from alpha.2. This release includes the changes from the alpha.3 and alpha.4 test builds.
 
-Enable global categorization in **Settings → Categories** to show category tabs in All Inboxes. An individual account can also enable categories for its own inbox. The small number is the total and the filled badge counts unread messages. With GTD enabled, its sections follow the categories in the same strip. Swipe horizontally or use the arrows on larger screens. Search hides the strip until you return to the inbox.
+### Reading HTML mail
+
+The reader preserves inline pictures, nested tables and styled links, and fits wide tables to the available space. Pinch to zoom and scroll horizontally to inspect small print. When the server blocks a remote image and supplies its dimensions, the reader reserves that space without contacting the sender. A normal search keeps the HTML layout. **Match case** switches to a simplified text and table view until you clear the search or turn off the option.
+
+### Combined mailboxes and categories
+
+With at least two enabled accounts, open the menu beside **All inboxes** in the navigation drawer or pinned sidebar. Choose a combined view for inboxes, sent mail, drafts or archives. The same row opens the selected view. The unread badge belongs to All inboxes. A single account opens its folder list by default unless you previously collapsed it.
+
+Turn on **Settings → Categories → Auto-categorize inbox** to show category tabs in All inboxes. To show categories for just one account, enable them in that account’s settings. The small number is the total and the filled badge counts unread messages. With GTD enabled, its sections follow the categories in the same strip. Swipe horizontally or use the arrows on larger screens. Search hides the strip until you return to the inbox.
 
 On phones, the profile menu at the bottom of the drawer includes settings and external image controls. The sample mailbox has one account, so it shows individual folders. The combined view menu requires two enabled accounts.
 
-## Local changes for 0.5.0-alpha.3
+### Managing mail and drafts
 
-The reader now preserves nested tables, responsive styles, inline pictures and styled links. You can zoom in and scroll wide messages. Use the plain text option to switch views. Searching inside a message temporarily uses the native text layout, then restores the formatted body when you clear the query.
-
-The inbox, search, sign-in, reader controls, composer and settings follow the MailFlow M3 layout. In the compact composer, tap **+** to reveal more actions, including templates and minimizing the draft. Settings show one tab at a time. Search can jump straight to a control in another tab.
+Use the sidebar to manage folders, reorder accounts and rename or drag favorites. Search settings to open the matching panel. In the compact composer, tap **+** for templates and more actions. Choose a table preset to insert it immediately. Scheduled messages that come due while you edit them stay paused until you choose what happens next.
 
 ## Changes in 0.5.0-alpha.2
 
