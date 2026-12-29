@@ -72,6 +72,9 @@ internal fun cleanupSelectionCurrent(report: JSONObject?, emails: Collection<Str
     return emails.all { it.trim().lowercase() in current }
 }
 
+internal fun cleanupKeywords(report: JSONObject): List<JSONObject> =
+    report.optJSONArray("tier2Keywords")?.objects().orEmpty().filter { it.optInt("count") > 0 }
+
 internal fun cleanupSenderLong(sender: JSONObject): String {
     val email = sender.str("fromEmail")
     val name = sender.str("fromName")
@@ -87,7 +90,9 @@ private data class CleanupPending(
 )
 
 @Composable
-internal fun FolderUsage(mail: Mailbox, account: JSONObject, back: () -> Unit) {
+internal fun FolderUsage(
+    mail: Mailbox, account: JSONObject, onAccountChange: ((String) -> Unit)? = null, back: () -> Unit
+) {
     val key = account.id
     val activeAccount = rememberUpdatedState(key)
     var report by remember(key) { mutableStateOf<JSONObject?>(null) }
@@ -320,7 +325,13 @@ internal fun FolderUsage(mail: Mailbox, account: JSONObject, back: () -> Unit) {
         val data = report
         LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(16.dp)) {
             item {
-                Text(account.str("email_address"))
+                val choices = mail.accounts.filter { it.optBoolean("enabled", true) && it.id.isNotBlank() }
+                    .associate { it.id to it.str("email_address").ifBlank { it.str("name") } }
+                if (choices.size > 1 && onAccountChange != null) {
+                    DirectoryChoice(tr("계정 선택"), key, choices, enabled = !processing && pending == null) { next ->
+                        if (!processing && pending == null && next != key && next in choices) onAccountChange(next)
+                    }
+                } else Text(account.str("email_address"))
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                 if (data == null && error.isBlank() || processing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 val current = progress
@@ -414,7 +425,7 @@ internal fun FolderUsage(mail: Mailbox, account: JSONObject, back: () -> Unit) {
                     DirectorySection(tr("일반적인 프로모션 용어"))
                     RuleNote(tr("이 용어를 검색하여 나머지 항목을 직접 검토하고 삭제하세요. 보낸 사람이 많으므로 삭제하기 전에 결과를 훑어보세요."))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        data.optJSONArray("tier2Keywords")?.objects()?.forEach {
+                        cleanupKeywords(data).forEach {
                             Text(tr("{1}  {2}개", it.str("keyword"), it.optInt("count")), Modifier.padding(vertical = 8.dp),
                                 style = MaterialTheme.typography.bodyMedium)
                         }
