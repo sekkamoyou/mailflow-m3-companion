@@ -513,10 +513,7 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                                 if (!mail.api.demo) {
                                     GoTo(mail, Page.PROFILE, tr("프로필과 보안"), Icons.Outlined.Shield)
                                     Anchored("session-days", requesters, highlight == "session-days") {
-                                        PreferenceMenu(tr("미사용 시 로그인 유지"), settingsSessionDaysValue(prefs),
-                                            settingsSessionDayOptions(prefs), enabled) {
-                                            mail.savePrefs(json("sessionDays" to it.toInt()))
-                                        }
+                                        SessionLengthChoice(mail, tr("미사용 시 로그인 유지"))
                                     }
                                 }
                                 Anchored("lock-pin", requesters, highlight == "lock-pin") {

@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,11 +38,22 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 
-private enum class ProfilePage { DETAILS, PASSWORD, RECOVERY, TWO_FACTOR, TOKENS, IDENTITIES }
+internal enum class ProfilePage { DETAILS, PASSWORD, RECOVERY, TWO_FACTOR, TOKENS, IDENTITIES }
 
 @Composable
 fun ProfileScreen(mail: Mailbox, back: () -> Unit) {
-    var page by retain(mail.api) { mutableStateOf<ProfilePage?>(null) }
+    val requestedEntry = LocalSettingsEntry.current
+    var pendingEntry by rememberSaveable { mutableStateOf(requestedEntry) }
+    val hasPassword = mail.user.optBoolean("hasPassword", true)
+    var page by retain(mail.api) {
+        mutableStateOf(profileEntryPage(pendingEntry, mail.api.demo, hasPassword))
+    }
+    LaunchedEffect(Unit) {
+        if (pendingEntry.isNotEmpty()) {
+            page = profileEntryPage(pendingEntry, mail.api.demo, hasPassword)
+            pendingEntry = ""
+        }
+    }
     val home = { page = null }
     val user = mail.user
     fun changed(message: String) {
@@ -85,17 +97,73 @@ fun ProfileScreen(mail: Mailbox, back: () -> Unit) {
                     DirectoryAction(tr("연결된 로그인 계정"), Icons.Outlined.Link) { page = ProfilePage.IDENTITIES }
                     DirectoryAction(tr("개인 API 토큰"), Icons.Outlined.Key) { page = ProfilePage.TOKENS }
                     HorizontalDivider()
-                    Box(Modifier.padding(16.dp)) {
-                        DirectoryChoice(tr("로그인 유지 기간"), mail.prefs.optInt("sessionDays", 0).toString(),
-                            sessionDayOptions(mail.prefs.optInt("sessionDaysDefault", 0)),
-                            enabled = !mail.updatingPrefs) {
-                            mail.savePrefs(json("sessionDays" to it.toInt()))
-                        }
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        SessionLengthChoice(mail)
                     }
                     Text(tr("마지막으로 사용한 후 이 기간이 지나면 다시 로그인해야 합니다."),
                         Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall)
                 }
             }
+        }
+    }
+}
+
+private enum class SessionSavePhase { IDLE, SAVING, SAVED, FAILED }
+
+@Composable
+internal fun SessionLengthChoice(mail: Mailbox, label: String = tr("로그인 유지 기간")) {
+    val selectedDays = mail.prefs.optInt("sessionDays", 0)
+    var target by remember(mail.api) { mutableStateOf<Int?>(null) }
+    var phase by remember(mail.api) { mutableStateOf(SessionSavePhase.IDLE) }
+    val pendingSession = mail.pendingPrefs?.has("sessionDays") == true
+    val sessionFailed = m3NoticeShowPrefsError(pendingSession, mail.updatingPrefs, mail.api.demo)
+    LaunchedEffect(target, mail.updatingPrefs, pendingSession, selectedDays) {
+        val goal = target ?: return@LaunchedEffect
+        when {
+            mail.updatingPrefs -> phase = SessionSavePhase.SAVING
+            pendingSession -> phase = SessionSavePhase.FAILED
+            selectedDays == goal -> {
+                phase = SessionSavePhase.SAVED
+                target = null
+            }
+        }
+    }
+    val failed = phase == SessionSavePhase.FAILED || sessionFailed
+    DirectoryChoice(
+        label, selectedDays.toString(),
+        sessionDayOptions(mail.prefs.optInt("sessionDaysDefault", 0)),
+        enabled = !mail.updatingPrefs
+    ) { value ->
+        val days = value.toInt()
+        if (days != selectedDays) {
+            target = days
+            phase = SessionSavePhase.SAVING
+            mail.savePrefs(json("sessionDays" to days))
+        }
+    }
+    when {
+        failed -> {
+            Text(tr("저장하지 못했습니다. 변경 내용은 유지됩니다. 다시 시도하세요."),
+                Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error)
+            TextButton({
+                target = mail.pendingPrefs?.takeIf { it.has("sessionDays") }
+                    ?.optInt("sessionDays", selectedDays) ?: target
+                phase = SessionSavePhase.SAVING
+                mail.retryPrefs()
+            }, enabled = !mail.updatingPrefs) {
+                Text(tr("다시 시도"))
+            }
+        }
+        phase == SessionSavePhase.SAVING || mail.updatingPrefs && target != null -> {
+            Text(tr("저장 중…"), Modifier.padding(top = 6.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        phase == SessionSavePhase.SAVED -> {
+            Text(tr("기간을 저장했습니다."), Modifier.padding(top = 6.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary)
         }
     }
 }
@@ -203,7 +271,14 @@ private fun PasswordEditor(api: MailApi, back: () -> Unit, saved: () -> Unit) {
     var next by remember { mutableStateOf("") }
     var repeat by remember { mutableStateOf("") }
     DirectoryEditor(tr("비밀번호 변경"), current.isNotEmpty() || next.isNotEmpty() || repeat.isNotEmpty(), back, saved,
-        save = { api.request("POST", "/auth/change-password", passwordChange(current, next, repeat)) }) { enabled ->
+        save = {
+            try { api.request("POST", "/auth/change-password", passwordChange(current, next, repeat)) }
+            catch (e: ApiError) {
+                val message = passwordChangeErrorText(e)
+                if (message != null) throw IllegalArgumentException(message)
+                throw e
+            }
+        }) { enabled ->
         Text(tr("비밀번호를 변경하면 다른 모든 기기에서 로그아웃되며 신뢰하는 기기 설정이 해제됩니다."))
         DirectoryField(tr("현재 비밀번호"), current, enabled, keyboard = KeyboardType.Password) { current = it }
         DirectoryField(tr("새 비밀번호"), next, enabled, keyboard = KeyboardType.Password) { next = it }
@@ -219,30 +294,54 @@ private fun RecoveryEditor(api: MailApi, owner: String, back: () -> Unit, saved:
     var address by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
+    var initialized by remember { mutableStateOf(false) }
     val url = "/auth/profile/recovery-email"
     LaunchedEffect(revision) {
         error = ""
         try {
-            data = api.request("GET", url) as JSONObject
-            address = data?.str("email").orEmpty()
+            val next = api.request("GET", url) as JSONObject
+            data = next
+            // Only the first load fills the field. A reload after a refused confirmation updates
+            // the reauth state without erasing what the user typed.
+            if (!initialized) {
+                address = next.str("email").orEmpty()
+                initialized = true
+            }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { error = e.userMessage() }
     }
     val fetched = data
-    val native = fetched != null && fetched.str("reauth") in setOf("totp", "password")
-    DirectoryEditor(tr("복구 이메일"), address.trim() != fetched?.str("email").orEmpty() || confirmation.isNotEmpty(), back, saved,
+    val reauth = fetched?.str("reauth").orEmpty()
+    val native = fetched != null && reauth in setOf("totp", "password")
+    val emailChanged = fetched != null && address.trim() != fetched.str("email").orEmpty()
+    DirectoryEditor(tr("복구 이메일"), emailChanged || confirmation.isNotEmpty(), back, saved,
         save = if (native) suspend {
             val email = address.trim()
             require(email.isEmpty() || email.matches(directoryAddress)) { tr("복구 이메일 주소를 확인하세요.") }
-            val payload = identityConfirmation(checkNotNull(fetched).str("reauth"), confirmation)
-            api.request("PATCH", url, payload.put("email", email.ifEmpty { JSONObject.NULL }))
-            Unit
-        } else null) { enabled ->
-        if (error.isNotEmpty()) {
-            Text(error, color = MaterialTheme.colorScheme.error)
-            TextButton({ revision++ }) { Text(tr("다시 시도")) }
-        } else if (fetched == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-        else {
+            val payload = recoveryEmailPayload(email, reauth, confirmation)
+            try {
+                api.request("PATCH", url, payload)
+                Unit
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                // A confirmation can be spent by a refused save; fetch the current requirement
+                // again and require a fresh answer, as the web security form does.
+                confirmation = ""
+                revision++
+                throw e
+            }
+        } else null,
+        saveEnabled = native && recoveryChangeReady(reauth, emailChanged, confirmation)) { enabled ->
+        if (fetched == null) {
+            if (error.isNotEmpty()) {
+                Text(error, color = MaterialTheme.colorScheme.error)
+                TextButton({ revision++ }) { Text(tr("다시 시도")) }
+            } else LinearProgressIndicator(Modifier.fillMaxWidth())
+        } else {
+            if (error.isNotEmpty()) {
+                Text(error, color = MaterialTheme.colorScheme.error)
+                TextButton({ revision++ }) { Text(tr("다시 시도")) }
+            }
             Text(tr("비밀번호 재설정 링크와 이메일 인증 코드를 받을 주소입니다. 주소를 지우고 저장하면 복구 이메일이 삭제됩니다."))
             DirectoryField(tr("복구 이메일"), address, enabled, keyboard = KeyboardType.Email) { address = it }
             if (native) IdentityConfirmation(fetched.str("reauth"), confirmation, enabled) { confirmation = it }
@@ -259,6 +358,7 @@ private fun TwoFactor(mail: Mailbox, back: () -> Unit, saved: () -> Unit) {
     var dialog by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var setupAttempt by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val close = {
         if (!busy) {
@@ -279,9 +379,10 @@ private fun TwoFactor(mail: Mailbox, back: () -> Unit, saved: () -> Unit) {
         }
     }
     if (!dialog) return
-    LaunchedEffect(Unit) {
+    LaunchedEffect(setupAttempt) {
         if (!active) {
             busy = true
+            error = ""
             try { setup = mail.api.request("GET", "/totp/setup") as JSONObject }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.userMessage() }
@@ -312,9 +413,19 @@ private fun TwoFactor(mail: Mailbox, back: () -> Unit, saved: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton({
+            if (!active && setup == null) {
+                TextButton({
+                    if (!busy) {
+                        error = ""
+                        setupAttempt++
+                    }
+                }, enabled = !busy && error.isNotBlank()) {
+                    Text(if (error.isNotBlank()) tr("다시 시도") else tr("연결"))
+                }
+            } else TextButton({
                 if (busy) return@TextButton
                 busy = true
+                error = ""
                 scope.launch {
                     try {
                         if (active) mail.api.request("POST", "/totp/disable", json("password" to confirm))
@@ -322,7 +433,10 @@ private fun TwoFactor(mail: Mailbox, back: () -> Unit, saved: () -> Unit) {
                         mail.user = mail.user.with("totpEnabled", !active)
                         saved()
                     } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { error = e.userMessage() }
+                    catch (e: Exception) {
+                        error = e.userMessage()
+                        confirm = ""
+                    }
                     finally { busy = false }
                 }
             }, enabled = !busy && if (active) confirm.isNotEmpty() else confirm.length == 6) {

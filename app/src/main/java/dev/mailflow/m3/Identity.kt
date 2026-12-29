@@ -102,10 +102,18 @@ private fun TokenEditor(policy: JSONObject, api: MailApi, close: () -> Unit, cre
     var secret by remember { mutableStateOf("") }
     var touched by remember { mutableStateOf(false) }
     val readLocked = scopes.any { it in tokenDependentScopes }
+    val ready = tokenFormReady(policy, name, scopes, days, confirmation)
     DirectoryEditor(tr("개인 API 토큰 만들기"), touched, close, { created(secret) }, save = {
         val body = tokenRequest(policy, name, scopes, days, confirmation)
-        secret = (api.request("POST", "/api-tokens", body) as JSONObject).getString("token")
-    }, saveLabel = tr("만들기")) { enabled ->
+        try {
+            secret = (api.request("POST", "/api-tokens", body) as JSONObject).getString("token")
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            // One-time codes and wrong passwords are not kept for another attempt.
+            confirmation = ""
+            throw e
+        }
+    }, saveEnabled = ready, saveLabel = tr("만들기")) { enabled ->
         DirectoryField(tr("토큰 이름"), name, enabled) { touched = true; name = it }
         DirectoryChoice(tr("만료 기간"), days.toString(), choices.associate { it.toString() to tr("{1}일", it) }, enabled) {
             touched = true
@@ -246,11 +254,15 @@ private fun IdentityScreen(api: MailApi, owner: String, back: () -> Unit, tokens
                     if (busy) return@TextButton
                     removing = null
                     busy = true
+                    error = ""
                     scope.launch {
                         try {
                             api.request("DELETE", "$path/${encode(row.id)}")
                             revision++
                         } catch (e: CancellationException) { throw e }
+                        catch (e: ApiError) {
+                            if (tokens && tokenRevokeGone(e)) revision++ else error = e.userMessage()
+                        }
                         catch (e: Exception) { error = e.userMessage() }
                         finally { busy = false }
                     }
