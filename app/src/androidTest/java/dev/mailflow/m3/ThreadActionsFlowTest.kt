@@ -14,7 +14,8 @@ class ThreadActionsFlowTest {
         val demo = ui.onNodeWithText("샘플 편지함 둘러보기")
         // On a compact screen the keyboard can leave this button below the visible form.
         ui.waitUntil(10000) { ui.onAllNodesWithText("샘플 편지함 둘러보기").fetchSemanticsNodes().isNotEmpty() }
-        demo.performScrollTo().assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        ui.waitUntil(5000) { demo.performScrollTo().isDisplayed() }
+        demo.assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         val first = ui.onNodeWithText("디자인 검토 일정")
         ui.waitUntil(10000) { first.isDisplayed() }
         first.performClick()
