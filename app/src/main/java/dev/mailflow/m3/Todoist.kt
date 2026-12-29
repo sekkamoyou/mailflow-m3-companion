@@ -61,6 +61,7 @@ internal fun TodoistSettings(mail: Mailbox, back: () -> Unit) {
                 } else when (connected) {
                     null -> {
                         if (task.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else if (task.error.isNotBlank()) TextButton(::refresh) { Text(tr("다시 시도")) }
                         else Text(tr("연결 상태 확인 중…"), style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

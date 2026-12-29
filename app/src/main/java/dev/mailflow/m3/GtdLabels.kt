@@ -33,11 +33,16 @@ internal class GtdIndex {
     }
 
     fun reload(mail: Mailbox) {
-        if (!mail.pluginActive("gtd")) return clear()
+        if (!mail.pluginActive("gtd") ||
+            !gtdRowMetadataVisible(mail.query.folder, mail.query.search)) return clear()
         job?.cancel()
-        val batches = gtdBatches(mail.accounts, mail.messages)
+        // gtdBatches deduplicates ids per account, so inline thread children and their
+        // parent rows never produce duplicate ids in the same metadata request.
+        val batches = gtdBatches(mail.accounts, mail.messages + mail.inlineMessages)
         if (batches.isEmpty()) return clear()
         val visible = batches.flatMap { it.ids }.toSet()
+        val previousLabels = labels
+        val previousInfo = info
         labels = labels.filterKeys { it in visible }
         info = info.filterKeys { it in visible }
         job = mail.scope.launch {
@@ -58,7 +63,17 @@ internal class GtdIndex {
                 } catch (e: CancellationException) { throw e }
                 catch (e: ApiError) {
                     if (e.status == 401 || e.status == 423) return@launch
-                } catch (_: Exception) { /* Keep labels from the other accounts. */ }
+                    for (id in batch.ids) {
+                        previousLabels[id]?.let { next[id] = it }
+                        previousInfo[id]?.let { nextInfo[id] = it }
+                    }
+                } catch (_: Exception) {
+                    // Keep the last known chips for this batch instead of blanking them.
+                    for (id in batch.ids) {
+                        previousLabels[id]?.let { next[id] = it }
+                        previousInfo[id]?.let { nextInfo[id] = it }
+                    }
+                }
             }
             ensureActive()
             labels = next
@@ -66,6 +81,9 @@ internal class GtdIndex {
         }
     }
 }
+
+internal fun gtdIndicatorText(indicator: GtdIndicator, ageLabels: Boolean): String =
+    if (ageLabels) indicator.label else (gtdNames[indicator.state] ?: indicator.state)
 
 @Composable
 internal fun gtdIndicatorColors(state: String, stale: Boolean): Pair<Color, Color> {
@@ -84,7 +102,7 @@ internal fun gtdIndicatorColors(state: String, stale: Boolean): Pair<Color, Colo
 }
 
 @Composable
-internal fun GtdIndicatorsRow(meta: GtdMetadata, modifier: Modifier = Modifier) {
+internal fun GtdIndicatorsRow(meta: GtdMetadata, modifier: Modifier = Modifier, ageLabels: Boolean = true) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -99,7 +117,7 @@ internal fun GtdIndicatorsRow(meta: GtdMetadata, modifier: Modifier = Modifier) 
             val (fg, bg) = gtdIndicatorColors(indicator.state, indicator.stale)
             Surface(shape = MaterialTheme.shapes.small, color = bg) {
                 Text(
-                    indicator.label,
+                    gtdIndicatorText(indicator, ageLabels),
                     Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         .semantics { contentDescription = indicator.description },
                     style = MaterialTheme.typography.labelSmall,
@@ -114,7 +132,8 @@ internal fun GtdIndicatorsRow(meta: GtdMetadata, modifier: Modifier = Modifier) 
 @Composable
 fun GtdLabels(mail: Mailbox, row: JSONObject) {
     val states = mail.gtdIndex.labels[row.id] ?: return
-    if (!mail.pluginActive("gtd") || mail.accounts.none { it.id == row.str("account_id") && it.gtdActive }) return
+    if (!mail.pluginActive("gtd") || !gtdRowMetadataVisible(mail.query.folder, mail.query.search)) return
+    if (mail.accounts.none { it.id == row.str("account_id") && it.gtdActive }) return
     val meta = mail.gtdIndex.info[row.id] ?: GtdMetadata(states, emptyMap(), row.str("date"))
     GtdIndicatorsRow(meta, Modifier.padding(top = 4.dp))
 }
@@ -125,7 +144,7 @@ internal fun GtdMessageHeader(mail: Mailbox, row: JSONObject, modifier: Modifier
     val accountId = row.str("account_id")
     val account = mail.accounts.firstOrNull { it.id == accountId }
     val active = mail.pluginActive("gtd") && account != null && account.gtdActive
-    var meta by remember(row.id) { mutableStateOf(mail.gtdIndex.info[row.id]) }
+    var meta by remember(row.id, active) { mutableStateOf(if (active) mail.gtdIndex.info[row.id] else null) }
     LaunchedEffect(row.id, active, mail.gtdRevision, GtdOpenTracker.revision) {
         if (!active) {
             meta = null
@@ -150,5 +169,5 @@ internal fun GtdMessageHeader(mail: Mailbox, row: JSONObject, modifier: Modifier
             meta = null
         }
     }
-    meta?.let { GtdIndicatorsRow(it, modifier) }
+    meta?.let { GtdIndicatorsRow(it, modifier, ageLabels = false) }
 }

@@ -1345,6 +1345,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         expandedId = row.id
         inlineJob = task({ inlineError = it }) {
             inlineMessages = threadMessages(row).ifEmpty { listOf(row) }
+            gtdIndex.reload(this@Mailbox)
             refreshTags()
         }
     }

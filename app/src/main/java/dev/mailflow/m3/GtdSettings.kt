@@ -19,6 +19,9 @@ import org.json.JSONObject
 
 @Composable
 internal fun GtdSettingsBlock(mail: Mailbox, initialReveal: Boolean? = null) {
+    // The web registers this block on the categories slot for the GTD plugin, so it only
+    // exists while the user has the plugin activated.
+    if (!mail.pluginActive("gtd")) return
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("gtd-settings", Context.MODE_PRIVATE) }
     val stored = remember { store.getString("reveal", null) }
@@ -108,7 +111,6 @@ private fun FolderSettings(mail: Mailbox, account: JSONObject) {
     val task = rememberToolTask()
     var enabled by remember(account.id) { mutableStateOf(account.optBoolean("gtd_enabled")) }
     var folders by remember(account.id) { mutableStateOf(gtdFolderMap(account)) }
-    val original = gtdFolderMap(account)
     val reserved = buildSet {
         val mapped = account.optJSONObject("folder_mappings")
         mapped?.keys()?.forEach { add(mapped.str(it)) }
@@ -135,53 +137,50 @@ private fun FolderSettings(mail: Mailbox, account: JSONObject) {
             }
         }
     )
-    Text(tr("분류별 폴더"), style = MaterialTheme.typography.titleMedium)
-    ToolInfo(tr("완료 처리 시 GTD 폴더에서 사본이 삭제됩니다. 업무 정리 전용 폴더만 지정하세요."))
-    gtdNames.forEach { (state, name) ->
-        OutlinedTextField(
-            folders[state].orEmpty(),
-            { folders = folders + (state to it.take(255)) },
-            Modifier.fillMaxWidth(),
-            label = { Text(name) },
-            singleLine = true,
-            readOnly = task.busy,
-            placeholder = { Text(gtdDefaults.getValue(state)) }
-        )
-    }
-    if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Button({
-            task.run {
-                status = ""
-                val response = mail.api.request("PUT", "/accounts/${encode(account.id)}",
-                    json("gtd_folders" to folderOverrides(folders, reserved))) as JSONObject
-                folders = gtdFolderMap(response)
-                val rejectedArray = response.optJSONArray("gtd_folders_rejected")
-                val rejected = if (rejectedArray == null) emptyList() else
-                    (0 until rejectedArray.length()).map { rejectedArray.optString(it) }
-                mail.load()
-                status = if (rejected.isNotEmpty()) gtdRejectedFoldersMessage(rejected)
-                else tr("폴더 매핑이 저장되었습니다.")
-            }
-        }, enabled = !task.busy) { Text(tr("폴더 저장")) }
-        OutlinedButton({
-            task.run {
-                status = ""
-                val response = mail.api.request("POST", "/gtd/folders/ensure",
-                    json("accountId" to account.id, "folders" to folderOverrides(folders, reserved))) as JSONObject
-                val rows = response.optJSONArray("results")?.objects().orEmpty()
-                status = gtdCreateFoldersMessage(rows)
-                response.optJSONObject("folders")?.let { persisted ->
-                    var merged = folders
-                    persisted.keys().forEach { key -> merged = merged + (key to persisted.str(key)) }
-                    folders = merged
+    if (enabled) {
+        Text(tr("분류별 폴더"), style = MaterialTheme.typography.titleMedium)
+        ToolInfo(tr("완료 처리 시 GTD 폴더에서 사본이 삭제됩니다. 업무 정리 전용 폴더만 지정하세요."))
+        gtdNames.forEach { (state, name) ->
+            OutlinedTextField(
+                folders[state].orEmpty(),
+                { folders = folders + (state to it) },
+                Modifier.fillMaxWidth(),
+                label = { Text(name) },
+                singleLine = true,
+                readOnly = task.busy,
+                placeholder = { Text(gtdDefaults.getValue(state)) }
+            )
+        }
+        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Button({
+                task.run {
+                    status = ""
+                    val response = mail.api.request("PUT", "/accounts/${encode(account.id)}",
+                        json("gtd_folders" to gtdSaveFolderOverrides(folders, reserved))) as JSONObject
+                    folders = gtdFolderMap(response)
+                    val rejected = gtdRejectedFoldersFromResponse(response)
                     mail.load()
+                    status = if (rejected.isNotEmpty()) gtdRejectedFoldersMessage(rejected)
+                    else tr("폴더 매핑이 저장되었습니다.")
                 }
-                mail.getFolders(account.id)
-            }
-        }, enabled = !task.busy && !mail.api.demo) { Text(tr("없는 폴더 생성")) }
-    }
-    if (original != gtdFolderMap(account)) {
-        // The account reload above updates the baseline; keep the form intact.
+            }, enabled = !task.busy) { Text(tr("폴더 저장")) }
+            OutlinedButton({
+                task.run {
+                    status = ""
+                    val response = mail.api.request("POST", "/gtd/folders/ensure",
+                        json("accountId" to account.id, "folders" to folderOverrides(folders, reserved))) as JSONObject
+                    val rows = response.optJSONArray("results")?.objects().orEmpty()
+                    status = gtdCreateFoldersMessage(rows)
+                    response.optJSONObject("folders")?.let { persisted ->
+                        var merged = folders
+                        persisted.keys().forEach { key -> merged = merged + (key to persisted.str(key)) }
+                        folders = merged
+                        mail.load()
+                    }
+                    mail.getFolders(account.id)
+                }
+            }, enabled = !task.busy && !mail.api.demo) { Text(tr("없는 폴더 생성")) }
+        }
     }
 }

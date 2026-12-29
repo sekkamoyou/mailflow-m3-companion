@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -108,7 +109,14 @@ internal fun Mailbox.pluginActive(id: String): Boolean {
 
 @Composable
 fun PluginsScreen(mail: Mailbox, back: () -> Unit) {
-    var destination by remember { mutableStateOf("") }
+    val entry = LocalSettingsEntry.current
+    var destination by rememberSaveable {
+        mutableStateOf(when (entry) {
+            "plugins-gtd" -> if (mail.pluginActive("gtd")) "gtd_settings" else ""
+            "plugins-todoist" -> "todoist"
+            else -> ""
+        })
+    }
     val close = { destination = "" }
     when (destination) {
         "gtd" -> return GtdScreen(mail, close)

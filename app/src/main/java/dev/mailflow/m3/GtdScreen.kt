@@ -350,7 +350,7 @@ internal fun GtdActions(mail: Mailbox, row: JSONObject, represented: List<String
                 val removed = result.optBoolean("removed")
                 finish(
                     if (removed) tr("분류를 해제했습니다.") else tr("이미 해제된 분류입니다."),
-                    removedSource = result.str("folder") == row.str("folder")
+                    removedSource = removed && result.str("folder") == row.str("folder")
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -483,12 +483,8 @@ internal fun GtdActions(mail: Mailbox, row: JSONObject, represented: List<String
                     return@run
                 }
                 GtdOpenTracker.cancelAutoReadFor(row)
-                mail.composing = ComposeSeed(
-                    subject = "Fwd: ${message.msgSubject()}",
-                    accountId = message.str("account_id"),
-                    files = listOf(MailFile("message.eml", "message/rfc822", originalId = message.id))
-                )
                 mail.page = Page.MAIL
+                mail.composeForwardAsAttachment(message)
                 close()
             } catch (e: CancellationException) {
                 throw e

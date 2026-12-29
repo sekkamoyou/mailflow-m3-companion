@@ -86,8 +86,19 @@ private suspend fun readPet(api: MailApi, slug: String): Pet = withContext(Dispa
     val frames = cols * rows
     val hover = data.optJSONObject("hover")
     val start = (hover?.optInt("start") ?: 0).coerceIn(0, frames - 1)
+    val count = gtdPetHoverCount(cols, start, hover?.optInt("count") ?: 1, frames)
     Pet(image, cols, rows, data.optInt("staticFrame").coerceIn(0, frames - 1),
-        start, (hover?.optInt("count") ?: 1).coerceIn(1, minOf(frames - start, 64)), meta.str("displayName"))
+        start, count, meta.str("displayName"))
+}
+
+// Web computeSpriteLayout animates only across the rest of the hover frame's row; an
+// explicit animation sequence or malformed descriptor cannot roll into the next row.
+internal fun gtdPetHoverCount(cols: Int, start: Int, count: Int, frames: Int = Int.MAX_VALUE): Int {
+    val c = cols.coerceAtLeast(1)
+    val total = frames.coerceAtLeast(1)
+    val first = start.coerceIn(0, total - 1)
+    val rowRemain = c - (first % c)
+    return count.coerceIn(1, maxOf(1, minOf(rowRemain, total - first, 64)))
 }
 
 @Composable

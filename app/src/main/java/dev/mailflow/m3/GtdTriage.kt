@@ -262,7 +262,8 @@ internal fun gtdPickThreadMessage(messages: List<JSONObject>, messageId: String,
 internal data class GtdMetadata(
     val states: List<String>,
     val dates: Map<String, String>,
-    val date: String
+    val date: String,
+    val nullDates: Set<String> = emptySet()
 )
 
 internal fun gtdMetadataFor(metadata: JSONObject, id: String): GtdMetadata? {
@@ -273,13 +274,15 @@ internal fun gtdMetadataFor(metadata: JSONObject, id: String): GtdMetadata? {
         .sortedBy { state -> gtdStateOrder.indexOf(state).let { if (it < 0) Int.MAX_VALUE else it } }
     if (states.isEmpty()) return null
     val datesObject = row.optJSONObject("dates")
-    val dates = states.mapNotNull { state ->
-        if (datesObject == null || datesObject.isNull(state)) return@mapNotNull null
-        val value = datesObject.optString(state).takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        state to value
-    }.toMap()
+    val dates = mutableMapOf<String, String>()
+    val nullDates = mutableSetOf<String>()
+    for (state in states) {
+        if (datesObject == null || !datesObject.has(state)) continue
+        val value = if (datesObject.isNull(state)) "" else datesObject.optString(state)
+        if (value.isNotBlank()) dates[state] = value else nullDates.add(state)
+    }
     val overall = if (row.isNull("date")) "" else row.optString("date").takeIf { it.isNotBlank() }.orEmpty()
-    return GtdMetadata(states, dates, overall)
+    return GtdMetadata(states, dates, overall, nullDates)
 }
 
 internal data class GtdIndicator(
@@ -294,7 +297,8 @@ internal fun gtdIndicators(meta: GtdMetadata?, now: Long = System.currentTimeMil
     val present = meta.states.toSet()
     return gtdStateOrder.filter { it in present }.map { state ->
         val waiting = state == "watch" || state == "delegated"
-        val date = meta.dates[state]?.takeIf { it.isNotBlank() } ?: meta.date
+        val date = if (state in meta.nullDates) null
+            else meta.dates[state]?.takeIf { it.isNotBlank() } ?: meta.date
         val days = if (waiting) gtdAgingDays(date, now) else null
         val stale = waiting && days != null && days > GTD_STALE_DAYS
         val name = gtdNames[state] ?: state
@@ -657,7 +661,7 @@ internal suspend fun gtdCompleteInboxRow(
     GtdOpenTracker.cancelAutoReadFor(row)
     GtdInboxDone.mark(row.id)
     mail.selection = mail.selection - row.id
-    if (next != null) {
+    if (next != null && !mail.isSinglePaneNow()) {
         mail.selection = emptySet()
         mail.open(next)
     } else if (mail.current?.id == row.id) {
@@ -669,8 +673,7 @@ internal suspend fun gtdCompleteInboxRow(
         mail.gtdIndex.reload(mail)
         GtdOpenTracker.revision++
         mail.scope.launch {
-            delay(1200)
-            GtdInboxDone.clear(row.id)
+            try { delay(1200) } finally { GtdInboxDone.clear(row.id) }
         }
         val notices = gtdDoneNotices(result).ifEmpty { listOf(tr("완료했습니다.")) }
         GtdDoneOutcome(true, notices)
