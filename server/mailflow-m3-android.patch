@@ -1,0 +1,2201 @@
+diff --git a/.dockerignore b/.dockerignore
+index cf2b910..acdee69 100644
+--- a/.dockerignore
++++ b/.dockerignore
+@@ -5,4 +5,6 @@
+ !**/.env.example
+ certs
+ *.local
+-.git
+\ No newline at end of file
++android/
++output/mailflow-android/
++.git
+diff --git a/README.md b/README.md
+index 6744f27..b4c5fa9 100644
+--- a/README.md
++++ b/README.md
+@@ -6,6 +6,10 @@ MailFlow M3 is a self-hosted webmail client with a Material 3 interface and a co
+
+ [Run MailFlow M3](#run-mailflow-m3) · [Versions and build information](#versions-and-build-information) · [License and third-party notices](#license-and-third-party-notices) · [Upstream MailFlow reference](#upstream-mailflow-reference)
+
++## Android
++
++The MailFlow M3 Android client is maintained in the separate `mailflow-m3-android` repository. It supports Android 8.0 and later. Deploy this backend and web client together for browser sign-in, provider owner checks and missed-alert recovery.
++
+ ## Screenshots
+
+ The screenshots use sample mailboxes. Select an image to open it at full size.
+diff --git a/backend/src/routes/auth.js b/backend/src/routes/auth.js
+index e665b13..cb1a867 100644
+--- a/backend/src/routes/auth.js
++++ b/backend/src/routes/auth.js
+@@ -31,6 +31,7 @@ import { confirmReauth, reauthFor, reauthState, userForReauth } from '../service
+ import { sendSystemEmail } from '../services/mailer.js';
+ import { DEFAULT_SESSION_DAYS, parseSessionDays, rememberSessionDays, sessionLifetimeMs } from '../services/sessionLifetime.js';
+ import { passwordProblem } from '../services/accountRules.js';
++import { issueAndroidGrant, redeemAndroidGrant } from '../services/androidLogin.js';
+ import { STASH_TOKEN_RE, putStash, takeStash, clearSessionStashes } from '../services/lockComposeStash.js';
+
+ const router = Router();
+@@ -54,6 +55,33 @@ function rateLimit(config) {
+ }
+ const authLimiter = rateLimit(authLimiterConfig);
+
++router.get('/android', (_req, res) => res.json({ pkce: 'S256' }));
++router.post('/android/authorize', authLimiter, issueAndroidGrant);
++router.post('/android/exchange', authLimiter, async (req, res) => {
++  res.set('Cache-Control', 'no-store');
++  if (req.apiToken || req.session.userId) return res.status(403).json({ error: 'Sign out first' });
++  const user = await redeemAndroidGrant(req.body?.code, req.body?.verifier);
++  if (!user) return res.status(401).json({ error: 'This app sign-in expired. Please start again.' });
++  await new Promise((resolve, reject) => req.session.regenerate(err => err ? reject(err) : resolve()));
++  req.session.userId = user.id;
++  req.session.username = user.username;
++  req.session.isAdmin = user.is_admin;
++  // Only the provider session link needed for RP-initiated logout follows the new app
++  // session; reauthentication state and pending sign-in data never do.
++  const oidcProviderId = typeof user.oidc_provider_id === 'string' && user.oidc_provider_id
++    ? user.oidc_provider_id : null;
++  const oidcIdToken = typeof user.oidc_id_token === 'string' && user.oidc_id_token ? user.oidc_id_token : null;
++  if (oidcProviderId) {
++    req.session.oidcProviderId = oidcProviderId;
++    if (oidcIdToken) req.session.oidcIdToken = oidcIdToken;
++  }
++  await new Promise((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
++  logAuthEvent('android_login', { username: user.username, userId: user.id, ip: req.ip, success: true });
++  res.locals.resetRateLimit?.();
++  imapManager.connectAllForUser(user.id);
++  return res.json({ ok: true });
++});
++
+ router.post('/register', authLimiter, async (req, res) => {
+   const { username, password, inviteToken } = req.body;
+   if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+diff --git a/backend/src/routes/notificationAvatar.js b/backend/src/routes/notificationAvatar.js
+index 90438c7..d67215f 100644
+--- a/backend/src/routes/notificationAvatar.js
++++ b/backend/src/routes/notificationAvatar.js
+@@ -6,6 +6,7 @@ import { gravatarCache } from '../services/gravatarCache.js';
+ import { getCachedSenderFavicon, normalizeSenderDomain } from '../services/senderFavicon.js';
+ import { verifyNotificationAvatarToken } from '../services/notificationAvatar.js';
+ import { sniffImageType } from '../utils/inlineImages.js';
++import { isUuid } from '../utils/uuid.js';
+
+ async function png(bytes) {
+   if (!bytes?.length || bytes.length > 2 * 1024 * 1024) return null;
+@@ -20,7 +21,7 @@ async function png(bytes) {
+   } catch { return null; }
+ }
+
+-export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon = getCachedSenderFavicon } = {}) {
++export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon = getCachedSenderFavicon, native = false } = {}) {
+   return async (req, res) => {
+     res.set({
+       'Cache-Control': 'private, no-store',
+@@ -29,13 +30,20 @@ export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon
+       'Cross-Origin-Resource-Policy': 'same-origin',
+       'Referrer-Policy': 'no-referrer',
+     });
+-    const capability = verifyNotificationAvatarToken(req.params.token);
+-    if (!capability) return res.status(404).end();
++    const capability = native ? null : verifyNotificationAvatarToken(req.params.token);
++    if (native) {
++      if (req.apiToken || !req.session?.userId || !req.sessionID || req.session.locked || !isUuid(req.params.id))
++        return res.status(404).end();
++    } else if (!capability) return res.status(404).end();
+     try {
+-      // Subscription removal revokes the URL even after browser session expiry.
++      // Native notifications use a live session. Web Push keeps using a signed
++      // capability that is revoked when its subscription is removed.
++      const source = native ? `(SELECT sid AS id, user_id::uuid AS user_id FROM sessions
++        WHERE sid = $1 AND user_id = $3 AND sess->>'userId' = user_id
++        AND expires_at > now() AND COALESCE(sess->>'locked', 'false') = 'false')` : 'push_subscriptions';
+       const { rows } = await queryFn(`
+         SELECT m.from_email, u.preferences, c.photo_data
+-        FROM push_subscriptions p
++        FROM ${source} p
+         JOIN users u ON u.id = p.user_id
+         JOIN email_accounts a ON a.user_id = p.user_id AND a.enabled = true
+         JOIN messages m ON m.account_id = a.id AND m.id = $2 AND m.is_deleted = false
+@@ -44,9 +52,10 @@ export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon
+           WHERE user_id = p.user_id AND primary_email = lower(m.from_email) AND photo_data IS NOT NULL
+           LIMIT 1
+         ) c ON true
+-        WHERE p.id = $1`, [capability.subscriptionId, capability.messageId]);
++        WHERE p.id = $1`, native ? [req.sessionID, req.params.id, req.session.userId]
++        : [capability.subscriptionId, capability.messageId]);
+       const sender = rows[0];
+-      if (!sender) return res.status(404).end();
++      if (!sender || (native && sender.preferences?.showMobileAvatars === false)) return res.status(404).end();
+       let bytes;
+       if (typeof sender.photo_data === 'string' && sender.photo_data.length <= 3 * 1024 * 1024) {
+         const encoded = sender.photo_data.startsWith('data:') ? sender.photo_data.split(',')[1] : sender.photo_data;
+@@ -69,5 +78,6 @@ export function createNotificationAvatarHandler({ queryFn = query, cachedFavicon
+ }
+
+ const router = Router();
++router.get('/android/:id', createNotificationAvatarHandler({ native: true }));
+ router.get('/:token', createNotificationAvatarHandler());
+ export default router;
+diff --git a/backend/src/routes/notificationAvatar.test.js b/backend/src/routes/notificationAvatar.test.js
+index ebeee62..61d564a 100644
+--- a/backend/src/routes/notificationAvatar.test.js
++++ b/backend/src/routes/notificationAvatar.test.js
+@@ -20,6 +20,14 @@ beforeAll(async () => {
+   image = await sharp({ create: { width: 32, height: 32, channels: 4, background: '#6750a4' } }).png().toBuffer();
+   path = notificationAvatarUrl(7, MID);
+   const app = express();
++  app.get('/api/notification-avatar/android/:id', (req, _res, next) => {
++    if (req.query.session) {
++      req.session = { userId: 'owner', locked: req.query.session === 'locked' };
++      req.sessionID = 'session-one';
++      req.apiToken = req.query.session === 'token';
++    }
++    next();
++  }, createNotificationAvatarHandler({ queryFn, cachedFavicon, native: true }));
+   app.get('/api/notification-avatar/:token', createNotificationAvatarHandler({ queryFn, cachedFavicon }));
+   server = http.createServer(app);
+   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+@@ -37,6 +45,23 @@ beforeEach(() => {
+ const request = () => fetch(base + path, { headers: { Cookie: 'unrelated-session=expired' } });
+
+ describe('private cached avatars for push notifications', () => {
++  it('allows a native sender image only through the live, unlocked owner session', async () => {
++    const route = base + '/api/notification-avatar/android/';
++    for (const path of [MID, MID + '?session=locked', MID + '?session=token', 'bad-id?session=ok']) {
++      expect((await fetch(route + path)).status).toBe(404);
++    }
++    expect(queryFn).not.toHaveBeenCalled();
++    queryFn.mockResolvedValue({ rows: [{ photo_data: image.toString('base64'), preferences: {} }] });
++    const result = await fetch(route + MID + '?session=ok');
++    expect(result.status).toBe(200);
++    expect(result.headers.get('cache-control')).toBe('private, no-store');
++    expect(queryFn.mock.calls[0][1]).toEqual(['session-one', MID, 'owner']);
++    expect(queryFn.mock.calls[0][0]).toContain('expires_at > now()');
++    expect(queryFn.mock.calls[0][0]).toContain('a.user_id = p.user_id');
++    expect(cachedFavicon).not.toHaveBeenCalled();
++    queryFn.mockResolvedValue({ rows: [{ photo_data: image.toString('base64'), preferences: { showMobileAvatars: false } }] });
++    expect((await fetch(route + MID + '?session=ok')).status).toBe(404);
++  });
+   it('serves a normalized contact image without session authentication, scoped to the subscription owner', async () => {
+     queryFn.mockResolvedValue({ rows: [{ from_email: EMAIL, photo_data: `data:image/png;base64,${image.toString('base64')}`, preferences: {} }] });
+     const res = await request();
+diff --git a/backend/src/routes/oauth.js b/backend/src/routes/oauth.js
+index bcbf47b..eb86484 100644
+--- a/backend/src/routes/oauth.js
++++ b/backend/src/routes/oauth.js
+@@ -1,4 +1,4 @@
+-import { randomBytes } from 'crypto';
++import { createHash, randomBytes } from 'crypto';
+ import { Router } from 'express';
+ import { createRemoteJWKSet, jwtVerify } from 'jose';
+ import { query, withTransaction } from '../services/db.js';
+@@ -14,6 +14,7 @@ import { classifyRefreshFailure, clearRefreshFailure, isPersonalMicrosoftAccount
+ import { isUuid } from '../utils/uuid.js';
+ import { NEXT_ACCOUNT_SORT_ORDER } from '../services/accountOrder.js';
+ import { reportConnect } from '../services/connectReport.js';
++import { androidOAuthResults, isAndroidOAuthReference } from '../services/androidOAuthResult.js';
+
+ // Cache JWKS fetchers per tenant — createRemoteJWKSet handles caching internally.
+ const jwksCache = new Map();
+@@ -40,6 +41,104 @@ export function refuseLockedSession(req, res, next) {
+ }
+ router.use(refuseLockedSession);
+
++// The Android client and the system browser have independent sessions. A
++// provider redirect may proceed only when the browser already belongs to the
++// intended MailFlow user. This hint is an identity comparison, never a login
++// credential. Keep the user's ID, email, and both cookies out of the URL.
++function checkAndroidOwner(provider) {
++  return (req, res, next) => {
++    res.set('Cache-Control', 'no-store');
++    const owner = req.session?.userId;
++    if (!owner) return res.status(401).type('text').send('Please sign in to MailFlow in this browser and try again from the Android app.');
++    const target = req.query.accountId ?? '';
++    if (typeof target !== 'string') return res.status(400).json({ error: 'Invalid account' });
++    const expected = createHash('sha256').update(`${provider}:${target}:${owner}`).digest('base64url');
++    if (req.query.owner !== expected) {
++      return res.status(409).type('text').send('Sign in to the same MailFlow account in the browser and the Android app, then try again.');
++    }
++    return next();
++  };
++}
++
++// When the Android app started an outcome reference, bind the browser session to it only
++// after the owner check above succeeded. The reference is opaque and is never accepted for a
++// different browser user, provider, or repair target.
++function checkAndroidFlow(provider) {
++  return (req, res, next) => {
++    req.androidFlowChecked = true;
++    delete req.session.androidFlow;
++    const reference = req.query.flow;
++    if (reference === undefined || reference === '') return next();
++    if (typeof reference !== 'string' || !isAndroidOAuthReference(reference)) {
++      return res.status(400).type('text').send('Invalid sign-in request.');
++    }
++    const accountId = req.query.accountId === undefined || req.query.accountId === ''
++      ? null : String(req.query.accountId);
++    const flow = androidOAuthResults.bind(reference, {
++      userId: String(req.session.userId), provider, repairAccountId: accountId,
++    });
++    if (!flow) {
++      return res.status(409).type('text').send('This sign-in request expired or does not match. Start again from the app.');
++    }
++    req.session.androidFlow = reference;
++    return next();
++  };
++}
++
++function completeAndroidResult(req, { provider, result, userId, repairAccountId = null }) {
++  const reference = req.session?.androidFlow;
++  if (!reference) return;
++  delete req.session.androidFlow;
++  androidOAuthResults.complete(reference, result, {
++    userId: String(userId), provider, repairAccountId,
++  });
++}
++
++function requireAndroidResultSession(req, res, next) {
++  res.set('Cache-Control', 'no-store');
++  if (req.apiToken) return res.status(403).json({ error: 'Not available for API tokens' });
++  if (req.session?.locked) return res.status(423).json({ error: 'Locked', locked: true });
++  if (!req.session?.userId || !req.sessionID) return res.status(401).json({ error: 'Not authenticated' });
++  return next();
++}
++
++const ANDROID_PROVIDERS = new Set(['google', 'microsoft']);
++
++// Android browser flows: create a one-time outcome reference under the authenticated app
++// session. The browser carries only this opaque reference; no e-mail, address or credential
++// ever goes into the URL.
++router.post('/android/result/start', requireAndroidResultSession, async (req, res) => {
++  try {
++    const provider = req.body?.provider;
++    if (!ANDROID_PROVIDERS.has(provider)) return res.status(400).json({ error: 'Invalid provider' });
++    let repair;
++    try { repair = await repairTarget(req.session.userId, req.body?.accountId, provider); }
++    catch (err) { return res.status(err.status || 500).json({ error: err.message }); }
++    const started = androidOAuthResults.start({
++      userId: String(req.session.userId), sessionId: req.sessionID, provider,
++      repairAccountId: repair?.id ?? null,
++    });
++    res.json(started);
++  } catch (err) {
++    console.error('Android OAuth result start error:', err.message);
++    res.status(500).json({ error: 'Failed to start sign-in' });
++  }
++});
++
++router.post('/android/result/consume', requireAndroidResultSession, (req, res) => {
++  const provider = req.body?.provider;
++  if (!ANDROID_PROVIDERS.has(provider)) return res.status(400).json({ error: 'Invalid provider' });
++  const accountId = req.body?.accountId;
++  if (accountId !== undefined && accountId !== null && accountId !== '' && !isUuid(String(accountId))) {
++    return res.status(400).json({ error: 'Invalid account' });
++  }
++  const repairAccountId = accountId === undefined || accountId === null || accountId === '' ? null : String(accountId);
++  const reply = androidOAuthResults.consume(req.body?.reference, {
++    userId: String(req.session.userId), sessionId: req.sessionID, provider, repairAccountId,
++  });
++  res.json(reply);
++});
++
+ // Signing in again to repair an account (a "Sign in again" action) names that account. If the
+ // person signs in to the provider as someone else, nothing is stored: the sign-in would
+ // otherwise quietly add a second account and leave the broken one as it was.
+@@ -97,8 +196,11 @@ const MICROSOFT_AUTH_URL = 'https://login.microsoftonline.com';
+ const deviceFlows = new Map();
+
+ // Step 1: redirect user to Microsoft login
+-router.get('/microsoft', async (req, res) => {
++router.get('/microsoft', startMicrosoft);
++router.get('/android/microsoft', checkAndroidOwner('microsoft'), checkAndroidFlow('microsoft'), startMicrosoft);
++async function startMicrosoft(req, res) {
+   if (!req.session?.userId) return res.status(401).json({ error: 'Not authenticated' });
++  if (!req.androidFlowChecked) delete req.session.androidFlow;
+
+   const { clientId, tenantId, redirectUri } = getMsConfig();
+   if (!clientId || !tenantId || !redirectUri) {
+@@ -129,7 +231,7 @@ router.get('/microsoft', async (req, res) => {
+   // before the external provider redirects back with the authorization code.
+   await new Promise((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
+   res.redirect(`${MICROSOFT_AUTH_URL}/${tenantId}/oauth2/v2.0/authorize?${params}`);
+-});
++}
+
+ // Step 2: Microsoft redirects back here with auth code
+ router.get('/microsoft/callback', async (req, res) => {
+@@ -137,6 +239,13 @@ router.get('/microsoft/callback', async (req, res) => {
+
+   if (error) {
+     console.error('Microsoft OAuth error:', error, error_description);
++    if (state && state === req.session.oauthNonce &&
++        req.session.oauthUserId && req.session.userId === req.session.oauthUserId) {
++      completeAndroidResult(req, {
++        provider: 'microsoft', result: { provider: 'microsoft', error: 'oauth_failed' },
++        userId: req.session.oauthUserId, repairAccountId: req.session.oauthRepairAccountId ?? null,
++      });
++    }
+     return res.redirect(`/?oauth_error=${encodeURIComponent(error_description || error)}`);
+   }
+
+@@ -145,7 +254,7 @@ router.get('/microsoft/callback', async (req, res) => {
+     return res.redirect(`/?oauth_error=${encodeURIComponent('Invalid OAuth state — please try again')}`);
+   }
+   const userId = req.session.oauthUserId;
+-  if (!userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
++  if (!userId || req.session.userId !== userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
+   const repairAccountId = req.session.oauthRepairAccountId ?? null;
+   delete req.session.oauthNonce;
+   delete req.session.oauthUserId;
+@@ -179,11 +288,26 @@ router.get('/microsoft/callback', async (req, res) => {
+     // Back to the app once the mailbox has answered (bounded), with how it went: the page that
+     // started the sign-in shows "connected" only when it is.
+     const report = await connectReportFor(signedIn, CALLBACK_CONNECT_WAIT_MS);
+-    rememberResult(req, { provider: 'microsoft', accountId: signedIn.accountId, email: signedIn.email, ...report });
++    const outcome = { provider: 'microsoft', accountId: signedIn.accountId, email: signedIn.email, ...report };
++    rememberResult(req, outcome);
++    completeAndroidResult(req, {
++      provider: 'microsoft', result: outcome, userId, repairAccountId,
++    });
+     res.redirect('/?oauth_success=microsoft&oauth_result=1');
+   } catch (err) {
+-    if (err instanceof WrongAccountError) return res.redirect(wrongAccountRedirect(req, err));
++    if (err instanceof WrongAccountError) {
++      completeAndroidResult(req, {
++        provider: 'microsoft',
++        result: { error: 'wrong_account', signedInAs: err.signedInAs, expected: err.expected },
++        userId, repairAccountId,
++      });
++      return res.redirect(wrongAccountRedirect(req, err));
++    }
+     console.error('Microsoft OAuth callback error:', err);
++    completeAndroidResult(req, {
++      provider: 'microsoft', result: { provider: 'microsoft', error: 'oauth_failed' },
++      userId, repairAccountId,
++    });
+     res.redirect(`/?oauth_error=${err.publicMessage ? encodeURIComponent(err.publicMessage) : 'Authentication+failed'}`);
+   }
+ });
+@@ -597,8 +721,11 @@ const GOOGLE_SCOPE = 'https://mail.google.com/ openid email profile';
+ const googleJwks = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'));
+
+ // Step 1: redirect user to Google consent
+-router.get('/google', async (req, res) => {
++router.get('/google', startGoogle);
++router.get('/android/google', checkAndroidOwner('google'), checkAndroidFlow('google'), startGoogle);
++async function startGoogle(req, res) {
+   if (!req.session?.userId) return res.status(401).json({ error: 'Not authenticated' });
++  if (!req.androidFlowChecked) delete req.session.androidFlow;
+
+   const { clientId, redirectUri } = getGoogleConfig();
+   if (!clientId || !redirectUri) {
+@@ -628,7 +755,7 @@ router.get('/google', async (req, res) => {
+
+   await new Promise((resolve, reject) => req.session.save(err => err ? reject(err) : resolve()));
+   res.redirect(`${GOOGLE_AUTH_URL}?${params}`);
+-});
++}
+
+ // Step 2: Google redirects back here with auth code
+ router.get('/google/callback', async (req, res) => {
+@@ -636,6 +763,13 @@ router.get('/google/callback', async (req, res) => {
+
+   if (error) {
+     console.error('Google OAuth error:', error);
++    if (state && state === req.session.oauthNonce &&
++        req.session.oauthUserId && req.session.userId === req.session.oauthUserId) {
++      completeAndroidResult(req, {
++        provider: 'google', result: { provider: 'google', error: 'oauth_failed' },
++        userId: req.session.oauthUserId, repairAccountId: req.session.oauthRepairAccountId ?? null,
++      });
++    }
+     return res.redirect(`/?oauth_error=${encodeURIComponent(error)}`);
+   }
+
+@@ -643,7 +777,7 @@ router.get('/google/callback', async (req, res) => {
+     return res.redirect(`/?oauth_error=${encodeURIComponent('Invalid OAuth state — please try again')}`);
+   }
+   const userId = req.session.oauthUserId;
+-  if (!userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
++  if (!userId || req.session.userId !== userId) return res.redirect(`/?oauth_error=${encodeURIComponent('OAuth session expired — please try again')}`);
+   const repairAccountId = req.session.oauthRepairAccountId ?? null;
+   delete req.session.oauthNonce;
+   delete req.session.oauthUserId;
+@@ -674,11 +808,26 @@ router.get('/google/callback', async (req, res) => {
+     // As for Microsoft: back once the mailbox has answered (bounded), with the outcome kept in
+     // the session for the page to read.
+     const report = await connectReportFor(signedIn, CALLBACK_CONNECT_WAIT_MS);
+-    rememberResult(req, { provider: 'google', accountId: signedIn.accountId, email: signedIn.email, ...report });
++    const outcome = { provider: 'google', accountId: signedIn.accountId, email: signedIn.email, ...report };
++    rememberResult(req, outcome);
++    completeAndroidResult(req, {
++      provider: 'google', result: outcome, userId, repairAccountId,
++    });
+     res.redirect('/?oauth_success=google&oauth_result=1');
+   } catch (err) {
+-    if (err instanceof WrongAccountError) return res.redirect(wrongAccountRedirect(req, err));
++    if (err instanceof WrongAccountError) {
++      completeAndroidResult(req, {
++        provider: 'google',
++        result: { error: 'wrong_account', signedInAs: err.signedInAs, expected: err.expected },
++        userId, repairAccountId,
++      });
++      return res.redirect(wrongAccountRedirect(req, err));
++    }
+     console.error('Google OAuth callback error:', err);
++    completeAndroidResult(req, {
++      provider: 'google', result: { provider: 'google', error: 'oauth_failed' },
++      userId, repairAccountId,
++    });
+     res.redirect('/?oauth_error=Authentication+failed');
+   }
+ });
+diff --git a/backend/src/routes/oauth.repair.test.js b/backend/src/routes/oauth.repair.test.js
+index 2600735..5afedcc 100644
+--- a/backend/src/routes/oauth.repair.test.js
++++ b/backend/src/routes/oauth.repair.test.js
+@@ -108,6 +108,38 @@ describe('repairing an account by signing in again', () => {
+   });
+   const poll = async () => (await realFetch(`${base}/oauth/microsoft/device/poll`)).json();
+
++  it.each([
++    ['google', 'XeGS7D4cVzxM4ziBbhdMMv94J8tRuRSTrHsKS0gXnOU'],
++    ['microsoft', 'gzlgWpsm3HFv5mHY802ijLKgVilInT2BEQHNODSRrvU'],
++  ])('binds the Android %s redirect and callback to the existing browser user', async (provider, hint) => {
++    process.env.GOOGLE_CLIENT_ID = 'g-client';
++    process.env.GOOGLE_REDIRECT_URI = 'https://mail.example/oauth/google/callback';
++    process.env.MS_CLIENT_ID = 'own-app-id';
++    process.env.MS_TENANT_ID = 'common';
++    process.env.MS_REDIRECT_URI = 'https://mail.example/oauth/microsoft/callback';
++    const start = (query) => realFetch(`${base}/oauth/android/${provider}?${query}`, { redirect: 'manual' });
++    delete session.userId;
++    expect((await start('owner=' + hint)).status).toBe(401);
++    session.userId = 'user-2';
++    expect((await start('owner=' + hint)).status).toBe(409);
++    session.userId = 'user-1';
++    expect((await start('')).status).toBe(409);
++    expect((await start('owner=' + hint + '&accountId=11111111-1111-4111-8111-111111111111')).status).toBe(409);
++    expect(session.oauthNonce).toBeUndefined();
++
++    const response = await start('owner=' + hint);
++    expect(response.status).toBe(302);
++    expect(response.headers.get('cache-control')).toBe('no-store');
++    expect(response.headers.get('location')).not.toContain(hint);
++    expect(session.oauthUserId).toBe('user-1');
++
++    session.userId = 'user-2';
++    const callback = await realFetch(`${base}/oauth/${provider}/callback?code=c&state=${session.oauthNonce}`, { redirect: 'manual' });
++    expect(callback.headers.get('location')).toMatch(/^\/\?oauth_error=/);
++    expect(writes()).toEqual([]);
++    expect(globalThis.fetch).not.toHaveBeenCalled();
++  });
++
+   it('reports a different address and stores nothing', async () => {
+     signedInAs = 'someone.else@hotmail.com';
+     expect((await startDevice({ accountId: '11111111-1111-4111-8111-111111111111' })).status).toBe(200);
+diff --git a/backend/src/services/imapManager.js b/backend/src/services/imapManager.js
+index 8fe8f79..46b8b38 100644
+--- a/backend/src/services/imapManager.js
++++ b/backend/src/services/imapManager.js
+@@ -5283,7 +5283,7 @@ export class ImapManager {
+                 newInboxIds.push(result.rows[0].id);
+               }
+               if (!parsed.isRead) {
+-                newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder });
++                newMessages.push({ ...parsed, id: result.rows[0].id, accountId: account.id, folder, category: msgCategory || 'primary' });
+               }
+               this.maybeClassifyNewMessage(account, result.rows[0].id, parsed);
+             }
+@@ -5570,7 +5570,7 @@ export class ImapManager {
+           // for them or for mark_read-silenced messages would be misleading.
+           // Fire-and-forget: push errors are non-fatal.
+           if (folder === 'INBOX' && alertMessages.length > 0) {
+-            notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount });
++            notifyNewMail({ userId: account.user_id, accountName: account.name, alertMessages, alertCount, notifyIds });
+           }
+           // Pre-warm the body cache for newly arrived messages so clicking one
+           // immediately after receipt doesn't require a live IMAP fetch.
+diff --git a/backend/src/services/notifyNewMail.js b/backend/src/services/notifyNewMail.js
+index ca14028..102f441 100644
+--- a/backend/src/services/notifyNewMail.js
++++ b/backend/src/services/notifyNewMail.js
+@@ -2,9 +2,10 @@ import { newMailPushPayload } from './inboxRules.js';
+ import { inboxUnreadTotal } from './notificationReconcile.js';
+ import { sendPushToUser } from './pushNotifications.js';
+ import { notifyWebhook } from './webhooks.js';
++import { rememberAndroidAlerts } from './androidAlerts.js';
+
+ // Called only for alert-eligible INBOX arrivals. Delivery never blocks mail sync.
+-export function notifyNewMail({ userId, accountName, alertMessages, alertCount }) {
++export function notifyNewMail({ userId, accountName, alertMessages, alertCount, notifyIds }) {
+   const latest = alertMessages[alertMessages.length - 1];
+   // Each channel starts independently; webhook failures must never delay Web Push.
+   notifyWebhook({ userId, accountName, count: alertCount, latest })
+@@ -20,4 +21,6 @@ export function notifyNewMail({ userId, accountName, alertMessages, alertCount }
+     sendPushToUser(userId, basePayload)
+       .catch(err => console.warn('Push notification error:', err.message));
+   });
++  rememberAndroidAlerts(userId, alertMessages, notifyIds)
++    .catch(() => console.warn('Could not retain Android notification references'));
+ }
+diff --git a/backend/src/services/websocket.js b/backend/src/services/websocket.js
+index fc99296..627a3ad 100644
+--- a/backend/src/services/websocket.js
++++ b/backend/src/services/websocket.js
+@@ -1,5 +1,7 @@
+ import { WebSocketServer } from 'ws';
+ import { recordWsConnect, recordWsDisconnect } from './diagnosticsRing.js';
++import { forgetAndroidAlerts, resumeAndroidAlerts } from './androidAlerts.js';
++import { isUuid } from '../utils/uuid.js';
+
+ // Derive the expected origin from APP_URL once at startup.
+ // If APP_URL is not set, origin validation is skipped outside production; log a warning so operators know.
+@@ -51,7 +53,7 @@ function logRefusedOrigin(origin, host, now = Date.now()) {
+   );
+ }
+
+-// Clients only ever send a small ping, in a single frame. ws otherwise buffers
++// Clients send a small ping or one Android resume request in a single frame. ws otherwise buffers
+ // messages of up to 100 MiB for the handler to parse, and holds each fragment
+ // of an unfinished message as a view that keeps its whole socket read alive.
+ export function createWebSocketServer(server) {
+@@ -115,12 +117,26 @@ export function setupWebSocket(wss, sessionMiddleware, imapManager) {
+       ws._diagCounted = true;
+       console.log(`WebSocket connected for user ${userId}`);
+       ws.send(JSON.stringify({ type: 'connected' }));
++      let resumed = false;
+       // Attached only after authentication, so a socket still waiting on the
+       // session lookup, or already refused, never has its frames parsed.
+       ws.on('message', async (data) => {
+         try {
+           const msg = JSON.parse(data);
+           if (msg.type === 'ping') ws.send(JSON.stringify({ type: 'pong' }));
++          if (msg.type === 'android_alerts' && !resumed && isUuid(msg.optIn)) {
++            resumed = true;
++            ws.once('close', (code, reason) => {
++              if (code === 1000 && reason?.toString() === 'android_alerts_stop') {
++                forgetAndroidAlerts(ws.sessionId, msg.optIn).catch(() => console.warn('Android notification cleanup deferred'));
++              }
++            });
++            const snapshot = await resumeAndroidAlerts(userId, ws.sessionId, msg.optIn)
++              .catch(() => ({ type: 'android_alerts_unavailable' }));
++            if (ws.readyState !== 1 || ws.userId !== userId) return;
++            if (!snapshot) ws.close(1008, 'Session ended');
++            else ws.send(JSON.stringify(snapshot));
++          }
+         } catch { /* ignore malformed client message */ }
+       });
+       // Re-establish IMAP connections if the server restarted (skips already-connected accounts)
+diff --git a/backend/src/services/websocket.test.js b/backend/src/services/websocket.test.js
+index 157e5d9..d5cb86d 100644
+--- a/backend/src/services/websocket.test.js
++++ b/backend/src/services/websocket.test.js
+@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
+ import { describe, it, expect, vi, afterEach } from 'vitest';
+ import WebSocket from 'ws';
+ vi.mock('./diagnosticsRing.js', () => ({ recordWsConnect: vi.fn(), recordWsDisconnect: vi.fn() }));
++vi.mock('./androidAlerts.js', () => ({ resumeAndroidAlerts: vi.fn(), forgetAndroidAlerts: vi.fn() }));
++import { forgetAndroidAlerts, resumeAndroidAlerts } from './androidAlerts.js';
+ import { closeWebSocketClients, createWebSocketServer, setupWebSocket } from './websocket.js';
+
+ function setup(sessionMiddleware, manager = { connectAllForUser: vi.fn().mockResolvedValue() }) {
+@@ -50,6 +52,36 @@ describe('WebSocket session binding', () => {
+     const { ws } = setup((_req, _res, next) => next());
+     expect(ws).toMatchObject({ userId: 'u1', sessionId: 'sess-1' });
+   });
++  it('allows one valid Android resume per connection, scoped to the authenticated socket only', async () => {
++    const { ws } = setup((_req, _res, next) => next());
++    const optIn = '7a9eb544-a3c0-4805-b33a-b7c628697e04';
++    const snapshot = { type: 'android_alerts', messages: [], tracked: [] };
++    resumeAndroidAlerts.mockResolvedValue(snapshot);
++    ws.emit('message', JSON.stringify({ type: 'android_alerts', optIn: 'bad' }));
++    expect(resumeAndroidAlerts).not.toHaveBeenCalled();
++    const frame = JSON.stringify({ type: 'android_alerts', userId: 'other', sessionId: 'other', optIn });
++    ws.emit('message', frame);
++    ws.emit('message', frame);
++    await new Promise(resolve => setImmediate(resolve));
++    expect(resumeAndroidAlerts).toHaveBeenCalledTimes(1);
++    expect(resumeAndroidAlerts).toHaveBeenCalledWith('u1', 'sess-1', optIn);
++    expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify(snapshot));
++    forgetAndroidAlerts.mockResolvedValue();
++    ws.emit('close', 1000, Buffer.from('android_alerts_stop'));
++    expect(forgetAndroidAlerts).toHaveBeenCalledWith('sess-1', optIn);
++  });
++  it('refuses a revoked session and drops snapshots that finish after disconnect', async () => {
++    const frame = JSON.stringify({ type: 'android_alerts', optIn: '7a9eb544-a3c0-4805-b33a-b7c628697e04' });
++    for (const revoked of [true, false]) {
++      const { ws } = setup((_req, _res, next) => next());
++      resumeAndroidAlerts.mockResolvedValue(revoked ? null : { type: 'android_alerts' });
++      ws.emit('message', frame);
++      if (!revoked) ws.readyState = 3;
++      await new Promise(resolve => setImmediate(resolve));
++      expect(ws.send).toHaveBeenCalledTimes(1);
++      if (revoked) expect(ws.close).toHaveBeenCalledWith(1008, 'Session ended');
++    }
++  });
+ });
+
+ const PING = JSON.stringify({ type: 'ping' });
+diff --git a/frontend-material/src/App.jsx b/frontend-material/src/App.jsx
+index e81ca4e..f30f679 100644
+--- a/frontend-material/src/App.jsx
++++ b/frontend-material/src/App.jsx
+@@ -10,12 +10,21 @@ import { applyLayout } from './layouts.js';
+ import LoginPage from './components/LoginPage.jsx';
+ import MailApp from './components/MailApp.jsx';
+ import LockScreen from './components/LockScreen.jsx';
++import AndroidAuthorization from './components/AndroidAuthorization.jsx';
++import { pendingAndroidLogin, takeSecurityRequest } from './utils/androidLogin.js';
+
+ export default function App() {
+   const { t } = useTranslation();
+   const { user, setUser, loadPreferences, isLocked, setLocked, lockScreen } = useStore();
+   const [checking, setChecking] = useState(true);
++  const [android, setAndroid] = useState(pendingAndroidLogin);
+   const appDisplayName = useStore(state => state.appDisplayName);
++  useEffect(() => {
++    if (checking || android || isLocked || !user?.id || !takeSecurityRequest(user.id)) return;
++    const store = useStore.getState();
++    store.setAdminTab('security');
++    store.setShowAdmin(true);
++  }, [checking, android, user?.id, isLocked]);
+   useEffect(() => {
+     let active = true;
+     api.getRegistrationStatus().then(data => {
+@@ -183,6 +192,10 @@ export default function App() {
+     );
+   }
+
++  if (android && user && !isLocked) {
++    return <AndroidAuthorization user={user} request={android} close={() => setAndroid(null)} />;
++  }
++
+   return (
+     <Routes>
+       <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
+diff --git a/frontend-material/src/components/LoginPage.jsx b/frontend-material/src/components/LoginPage.jsx
+index e15e81d..5115e4c 100644
+--- a/frontend-material/src/components/LoginPage.jsx
++++ b/frontend-material/src/components/LoginPage.jsx
+@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
+ import { useTranslation } from 'react-i18next';
+ import { useStore } from '../store/index.js';
+ import { api } from '../utils/api.js';
++import { takeAndroidProvider } from '../utils/androidLogin.js';
+ import LogoMark from './LogoMark.jsx';
+ import PasswordInput from './PasswordInput.jsx';
+ import { MaterialIcon } from '../material/controls.jsx';
+@@ -69,7 +70,11 @@ export default function LoginPage() {
+
+     // Load SSO providers
+     api.oidc.getProviders()
+-      .then(data => setOidcProviders(data.providers || []))
++      .then(data => {
++        setOidcProviders(data.providers || []);
++        const androidStart = takeAndroidProvider(data.providers);
++        if (androidStart) window.location.replace(androidStart);
++      })
+       .catch(() => {});
+
+     // Show any SSO error from a redirect callback
+diff --git a/frontend-material/src/locales/cs.json b/frontend-material/src/locales/cs.json
+index 07a3216..610b7d8 100644
+--- a/frontend-material/src/locales/cs.json
++++ b/frontend-material/src/locales/cs.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Přihlásit se do MailFlow pro Android?",
++    "notice": "Potvrďte pouze přihlášení, které jste sami zahájili na tomto zařízení. Aplikace získá přístup k poště a nastavení účtu.",
++    "open": "Otevřít aplikaci"
++  },
+   "common": {
+     "cancel": "Zrušit",
+     "save": "Uložit",
+diff --git a/frontend-material/src/locales/de.json b/frontend-material/src/locales/de.json
+index cd06d1f..9cdb584 100644
+--- a/frontend-material/src/locales/de.json
++++ b/frontend-material/src/locales/de.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Bei MailFlow für Android anmelden?",
++    "notice": "Bestätigen Sie die Anmeldung nur, wenn Sie sie selbst auf diesem Gerät gestartet haben. Die App erhält Zugriff auf Ihre E-Mails und Kontoeinstellungen.",
++    "open": "App öffnen"
++  },
+   "common": {
+     "cancel": "Abbrechen",
+     "save": "Speichern",
+diff --git a/frontend-material/src/locales/en.json b/frontend-material/src/locales/en.json
+index 928370d..99cedd7 100644
+--- a/frontend-material/src/locales/en.json
++++ b/frontend-material/src/locales/en.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Sign in to MailFlow for Android?",
++    "notice": "Approve only if you started this sign-in on this device. The app will have access to your mail and account settings.",
++    "open": "Open app"
++  },
+   "common": {
+     "cancel": "Cancel",
+     "save": "Save",
+diff --git a/frontend-material/src/locales/es.json b/frontend-material/src/locales/es.json
+index c9b49cf..da40f6f 100644
+--- a/frontend-material/src/locales/es.json
++++ b/frontend-material/src/locales/es.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "¿Iniciar sesión en MailFlow para Android?",
++    "notice": "Acepta solo si has solicitado el inicio de sesión en este dispositivo. La aplicación podrá acceder a tu correo y a los ajustes de tu cuenta.",
++    "open": "Abrir aplicación"
++  },
+   "common": {
+     "cancel": "Cancelar",
+     "save": "Guardar",
+diff --git a/frontend-material/src/locales/fr.json b/frontend-material/src/locales/fr.json
+index 6879d77..96e894a 100644
+--- a/frontend-material/src/locales/fr.json
++++ b/frontend-material/src/locales/fr.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Se connecter à MailFlow pour Android ?",
++    "notice": "Acceptez uniquement si vous avez demandé la connexion sur cet appareil. L’application aura accès à vos messages et aux paramètres du compte.",
++    "open": "Ouvrir l’application"
++  },
+   "common": {
+     "cancel": "Annuler",
+     "save": "Enregistrer",
+diff --git a/frontend-material/src/locales/it.json b/frontend-material/src/locales/it.json
+index d0b910a..202607f 100644
+--- a/frontend-material/src/locales/it.json
++++ b/frontend-material/src/locales/it.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Accedere a MailFlow per Android?",
++    "notice": "Conferma solo se hai avviato tu l’accesso su questo dispositivo. L’app avrà accesso alla posta e alle impostazioni del tuo account.",
++    "open": "Apri app"
++  },
+   "common": {
+     "cancel": "Annulla",
+     "save": "Salva",
+diff --git a/frontend-material/src/locales/ko.json b/frontend-material/src/locales/ko.json
+index fbae304..5ee77cb 100644
+--- a/frontend-material/src/locales/ko.json
++++ b/frontend-material/src/locales/ko.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Android 앱에 로그인할까요?",
++    "notice": "이 기기에서 직접 로그인을 요청한 경우에만 승인하세요. 앱에서 메일과 계정 설정에 접근할 수 있습니다.",
++    "open": "앱 열기"
++  },
+   "common": {
+     "edit": "편집",
+     "delete": "삭제",
+diff --git a/frontend-material/src/locales/pl.json b/frontend-material/src/locales/pl.json
+index 5221976..cf145b1 100644
+--- a/frontend-material/src/locales/pl.json
++++ b/frontend-material/src/locales/pl.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Zalogować się do MailFlow na Androida?",
++    "notice": "Zatwierdź tylko własną próbę logowania na tym urządzeniu. Aplikacja uzyska dostęp do poczty i ustawień konta.",
++    "open": "Otwórz aplikację"
++  },
+   "common": {
+     "cancel": "Anuluj",
+     "save": "Zapisz",
+diff --git a/frontend-material/src/locales/ptBR.json b/frontend-material/src/locales/ptBR.json
+index 530ea66..ce0de67 100644
+--- a/frontend-material/src/locales/ptBR.json
++++ b/frontend-material/src/locales/ptBR.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Entrar no MailFlow para Android?",
++    "notice": "Só aprove se você iniciou o login neste dispositivo. O app terá acesso aos seus e-mails e às configurações da conta.",
++    "open": "Abrir app"
++  },
+   "common": {
+     "cancel": "Cancelar",
+     "save": "Salvar",
+diff --git a/frontend-material/src/locales/ru.json b/frontend-material/src/locales/ru.json
+index 5c70543..3ba119d 100644
+--- a/frontend-material/src/locales/ru.json
++++ b/frontend-material/src/locales/ru.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "Войти в MailFlow для Android?",
++    "notice": "Подтверждайте вход, только если вы сами запросили его на этом устройстве. Приложение получит доступ к вашей почте и настройкам аккаунта.",
++    "open": "Открыть приложение"
++  },
+   "common": {
+     "cancel": "Отмена",
+     "save": "Сохранить",
+diff --git a/frontend-material/src/locales/zhCN.json b/frontend-material/src/locales/zhCN.json
+index 841c963..33e097c 100644
+--- a/frontend-material/src/locales/zhCN.json
++++ b/frontend-material/src/locales/zhCN.json
+@@ -1,4 +1,9 @@
+ {
++  "androidSignIn": {
++    "title": "登录 Android 版 MailFlow？",
++    "notice": "只有当你本人在此设备上发起登录时才可批准。应用将能够访问你的邮件和账户设置。",
++    "open": "打开应用"
++  },
+   "common": {
+     "cancel": "取消",
+     "save": "保存",
+diff --git a/frontend-material/src/main.jsx b/frontend-material/src/main.jsx
+index 472f0e1..3622c40 100644
+--- a/frontend-material/src/main.jsx
++++ b/frontend-material/src/main.jsx
+@@ -2,6 +2,7 @@ import React from 'react';
+ import ReactDOM from 'react-dom/client';
+ import { BrowserRouter } from 'react-router-dom';
+ import App from './App.jsx';
++import { captureAndroidLogin } from './utils/androidLogin.js';
+ import ErrorBoundary from './components/ErrorBoundary.jsx';
+ import './index.css';
+ import '@fontsource/roboto/400.css';
+@@ -15,6 +16,8 @@ import './material/auth.css';
+ import { i18nReady } from './i18n.js';
+ import './plugins/index.js'; // register bundled plugins' UI slots before first paint
+
++captureAndroidLogin();
++
+ // Compatibility mouse events after a tap must not restore hover feedback.
+ const trackPointer = event => {
+   document.documentElement.toggleAttribute('data-touch-input', event.pointerType === 'touch');
+diff --git a/backend/src/routes/auth.androidExchange.test.js b/backend/src/routes/auth.androidExchange.test.js
+new file mode 100644
+index 0000000..694438d
+--- /dev/null
++++ b/backend/src/routes/auth.androidExchange.test.js
+@@ -0,0 +1,123 @@
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
++
++vi.mock('../services/db.js', () => ({ query: vi.fn(), pool: {} }));
++vi.mock('../index.js', () => ({
++  imapManager: { connectAllForUser: vi.fn(), disconnectUser: vi.fn(), closeSockets: vi.fn() },
++}));
++vi.mock('../services/encryption.js', () => ({ decrypt: value => value, encrypt: value => value }));
++vi.mock('../services/pushNotifications.js', () => ({ pushConfigured: false }));
++vi.mock('../services/hostValidation.js', () => ({ validateHost: vi.fn(), resolveForConnection: vi.fn() }));
++vi.mock('../services/smtpTransport.js', () => ({ createSmtpTransport: vi.fn() }));
++vi.mock('../services/connectionPolicy.js', () => ({ getConnectionPolicy: vi.fn() }));
++vi.mock('../services/authLimiter.js', () => ({ authLimiterConfig: { maxRequests: 10, windowMs: 900000 } }));
++vi.mock('../services/authEvents.js', () => ({ logAuthEvent: vi.fn() }));
++vi.mock('../services/mailer.js', () => ({
++  sendSystemEmail: vi.fn(),
++  SystemEmailNotConfigured: class SystemEmailNotConfigured extends Error {},
++}));
++vi.mock('./oidc.js', () => ({ buildEndSessionUrl: vi.fn(async () => null) }));
++vi.mock('../services/categorizer.js', () => ({ invalidateGlobalCategorizationCache: vi.fn() }));
++vi.mock('../services/kvStore.js', () => ({ kv: { set: vi.fn() } }));
++vi.mock('../services/rateLimiter.js', () => ({ consume: vi.fn(async () => ({ limited: false })), reset: vi.fn() }));
++vi.mock('../services/androidLogin.js', () => ({
++  issueAndroidGrant: vi.fn(),
++  redeemAndroidGrant: vi.fn(),
++}));
++
++import express from 'express';
++import authRoutes from './auth.js';
++import { redeemAndroidGrant } from '../services/androidLogin.js';
++import { imapManager } from '../index.js';
++
++describe('POST /api/auth/android/exchange provider session handoff', () => {
++  let srv, base, current, saved, regenerated;
++
++  function makeSession(initial = {}) {
++    const session = { ...initial };
++    session.save = cb => { saved = true; cb(); };
++    session.regenerate = cb => {
++      regenerated = true;
++      const next = makeSession();
++      for (const key of Object.keys(session)) delete session[key];
++      Object.assign(session, next);
++      cb();
++    };
++    return session;
++  }
++
++  beforeAll(async () => {
++    const app = express();
++    app.use(express.json());
++    app.use((req, _res, next) => { req.session = current; next(); });
++    app.use('/api/auth', authRoutes);
++    await new Promise(resolve => { srv = app.listen(0, resolve); });
++    base = `http://127.0.0.1:${srv.address().port}`;
++  });
++  afterAll(async () => { await new Promise(resolve => srv.close(resolve)); });
++  beforeEach(() => {
++    current = makeSession();
++    saved = false;
++    regenerated = false;
++    redeemAndroidGrant.mockReset();
++    imapManager.connectAllForUser.mockReset();
++  });
++
++  const exchange = async body => {
++    const res = await fetch(`${base}/api/auth/android/exchange`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify(body),
++    });
++    return { status: res.status, json: await res.json() };
++  };
++
++  it('carries only the provider logout link into the regenerated app session', async () => {
++    redeemAndroidGrant.mockResolvedValueOnce({
++      id: 'user-7', username: 'maria', is_admin: false,
++      oidc_provider_id: 'provider-1', oidc_id_token: 'id-token-1',
++      locked: true, reauthPassword: 'must-not-copy', oidcPending: { state: 'x' },
++    });
++
++    const res = await exchange({ code: 'c'.repeat(43), verifier: 'v'.repeat(43) });
++
++    expect(res).toEqual({ status: 200, json: { ok: true } });
++    expect(regenerated).toBe(true);
++    expect(saved).toBe(true);
++    expect(current.userId).toBe('user-7');
++    expect(current.username).toBe('maria');
++    expect(current.isAdmin).toBe(false);
++    expect(current.oidcProviderId).toBe('provider-1');
++    expect(current.oidcIdToken).toBe('id-token-1');
++    expect(current.locked).toBeUndefined();
++    expect(current.reauthPassword).toBeUndefined();
++    expect(current.oidcPending).toBeUndefined();
++    expect(imapManager.connectAllForUser).toHaveBeenCalledWith('user-7');
++    expect(redeemAndroidGrant).toHaveBeenCalledWith('c'.repeat(43), 'v'.repeat(43));
++  });
++
++  it('leaves provider fields absent for a password session and ignores non-string values', async () => {
++    redeemAndroidGrant.mockResolvedValueOnce({
++      id: 'user-8', username: 'sam', is_admin: true,
++      oidc_provider_id: '', oidc_id_token: { token: 'not-a-string' },
++    });
++
++    const res = await exchange({ code: 'c'.repeat(43), verifier: 'v'.repeat(43) });
++
++    expect(res).toEqual({ status: 200, json: { ok: true } });
++    expect(current.userId).toBe('user-8');
++    expect(current.isAdmin).toBe(true);
++    expect(current).not.toHaveProperty('oidcProviderId');
++    expect(current).not.toHaveProperty('oidcIdToken');
++  });
++
++  it('refuses an already signed-in session and an expired grant', async () => {
++    current = makeSession({ userId: 'existing' });
++    expect((await exchange({ code: 'c'.repeat(43), verifier: 'v'.repeat(43) })).status).toBe(403);
++    expect(redeemAndroidGrant).not.toHaveBeenCalled();
++
++    current = makeSession();
++    redeemAndroidGrant.mockResolvedValueOnce(null);
++    expect((await exchange({ code: 'c'.repeat(43), verifier: 'v'.repeat(43) })).status).toBe(401);
++    expect(regenerated).toBe(false);
++  });
++});
+diff --git a/backend/src/routes/oauth.androidResult.test.js b/backend/src/routes/oauth.androidResult.test.js
+new file mode 100644
+index 0000000..25d7a4d
+--- /dev/null
++++ b/backend/src/routes/oauth.androidResult.test.js
+@@ -0,0 +1,304 @@
++import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
++import { createHash } from 'node:crypto';
++
++const mocks = vi.hoisted(() => ({
++  imapManager: { clearConnectCooldown: vi.fn(), connectAccount: vi.fn() },
++  query: vi.fn(),
++  withTransaction: vi.fn(),
++  jwtVerify: vi.fn(),
++}));
++
++vi.mock('../index.js', () => ({ imapManager: mocks.imapManager }));
++vi.mock('../services/db.js', () => ({ query: mocks.query, withTransaction: mocks.withTransaction }));
++vi.mock('../services/encryption.js', () => ({ encrypt: (v) => v, decrypt: (v) => v }));
++vi.mock('jose', () => ({ createRemoteJWKSet: vi.fn(() => ({})), jwtVerify: mocks.jwtVerify }));
++vi.mock('../services/microsoftBuiltinApp.js', () => ({ MAILFLOW_MS_CLIENT_ID: 'builtin-app-id' }));
++
++import express from 'express';
++import oauthRoutes from './oauth.js';
++import { androidOAuthResults, isAndroidOAuthReference } from '../services/androidOAuthResult.js';
++
++const realFetch = globalThis.fetch;
++const ENV_KEYS = ['MS_CLIENT_ID', 'MS_CLIENT_SECRET', 'MS_TENANT_ID', 'MS_REDIRECT_URI', 'MS_BUILTIN_APP',
++  'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI'];
++
++const GOOGLE_ID = '22222222-2222-4222-8222-222222222222';
++const GOOGLE_ADD_ID = '33333333-3333-4333-8333-333333333333';
++const MICROSOFT_ID = '11111111-1111-4111-8111-111111111111';
++const ACCOUNTS = {
++  [GOOGLE_ID]: {
++    id: GOOGLE_ID, user_id: 'user-1', email_address: 'maria@gmail.com',
++    oauth_provider: 'google', imap_host: 'imap.gmail.com',
++  },
++  [GOOGLE_ADD_ID]: {
++    id: GOOGLE_ADD_ID, user_id: 'user-1', email_address: 'maria.alt@gmail.com',
++    oauth_provider: 'google', imap_host: 'imap.gmail.com',
++  },
++  [MICROSOFT_ID]: {
++    id: MICROSOFT_ID, user_id: 'user-1', email_address: 'maria@outlook.com',
++    oauth_provider: 'microsoft', imap_host: 'outlook.office365.com',
++  },
++};
++
++function newSession(userId) {
++  const session = { save: (cb) => cb() };
++  if (userId) session.userId = userId;
++  return session;
++}
++
++function ownerHint(provider, target, owner) {
++  return createHash('sha256').update(`${provider}:${target}:${owner}`).digest('base64url');
++}
++
++function pick(sql, params) {
++  const m = sql.match(/SELECT ([\w\s,*]+?) FROM email_accounts WHERE id = \$1 AND user_id = \$2/);
++  if (!m) return null;
++  const row = ACCOUNTS[params[0]];
++  if (!row || row.user_id !== params[1]) return { rows: [] };
++  const cols = m[1].split(',').map(c => c.trim());
++  return { rows: [cols.includes('*') ? row : Object.fromEntries(cols.map(c => [c, row[c]]))] };
++}
++
++describe('Android browser OAuth one-time outcomes', () => {
++  let server;
++  let base;
++  let sessions;
++  let signedInAs;
++  let statements;
++  const savedEnv = {};
++
++  beforeAll(async () => {
++    for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
++    const app = express();
++    app.use(express.json());
++    app.use((req, _res, next) => {
++      const key = req.headers['x-test-session'] || 'app';
++      req.session = sessions[key] || (sessions[key] = newSession());
++      req.sessionID = key;
++      req.apiToken = req.headers['x-api-token'] ? { id: 'token' } : null;
++      next();
++    });
++    app.use('/oauth', oauthRoutes);
++    await new Promise(resolve => { server = app.listen(0, resolve); });
++    base = `http://127.0.0.1:${server.address().port}`;
++  });
++
++  afterAll(async () => {
++    await new Promise(resolve => server.close(resolve));
++    for (const k of ENV_KEYS) {
++      if (savedEnv[k] === undefined) delete process.env[k];
++      else process.env[k] = savedEnv[k];
++    }
++  });
++
++  beforeEach(() => {
++    for (const k of ENV_KEYS) delete process.env[k];
++    ENV_KEYS.forEach((k, i) => {
++      if (k.startsWith('GOOGLE_')) process.env[k] = `google-${i}`;
++    });
++    process.env.GOOGLE_REDIRECT_URI = 'https://mail.example/oauth/google/callback';
++    androidOAuthResults.clear();
++    sessions = {
++      app: newSession('user-1'),
++      appOther: newSession('user-1'),
++      app2: newSession('user-2'),
++      browser: newSession('user-1'),
++      browser2: newSession('user-2'),
++      locked: { ...newSession('user-1'), locked: true },
++      anon: newSession(),
++    };
++    signedInAs = 'maria@gmail.com';
++    statements = [];
++    mocks.query.mockReset().mockImplementation(async (sql, params) => pick(sql, params) || { rows: [] });
++    const client = {
++      query: vi.fn(async (sql, params) => {
++        statements.push(sql);
++        if (/pg_advisory_xact_lock/.test(sql)) return { rows: [] };
++        if (/UPDATE email_accounts/.test(sql)) return { rows: [], rowCount: 1 };
++        if (/^SELECT \* FROM email_accounts WHERE id = \$1$/.test(sql)) {
++          return { rows: ACCOUNTS[params[0]] ? [ACCOUNTS[params[0]]] : [] };
++        }
++        return pick(sql, params) || { rows: [] };
++      }),
++    };
++    mocks.withTransaction.mockReset().mockImplementation(fn => fn(client));
++    mocks.jwtVerify.mockReset().mockImplementation(async () => ({
++      payload: { email: signedInAs, name: 'Maria', email_verified: true },
++    }));
++    mocks.imapManager.clearConnectCooldown.mockReset();
++    mocks.imapManager.connectAccount.mockReset().mockResolvedValue(true);
++    vi.stubGlobal('fetch', vi.fn(async () => ({
++      ok: true,
++      json: async () => ({ access_token: 'at', refresh_token: 'rt', expires_in: 3600, id_token: 'idt' }),
++    })));
++  });
++
++  afterEach(() => {
++    vi.unstubAllGlobals();
++    vi.restoreAllMocks();
++  });
++
++  const post = (path, body, options = {}) => realFetch(`${base}${path}`, {
++    method: 'POST',
++    redirect: 'manual',
++    headers: {
++      'Content-Type': 'application/json',
++      'x-test-session': options.session || 'app',
++      ...(options.apiToken ? { 'x-api-token': '1' } : {}),
++    },
++    body: JSON.stringify(body),
++  });
++  const get = (path, options = {}) => realFetch(`${base}${path}`, {
++    redirect: 'manual',
++    headers: { 'x-test-session': options.session || 'browser' },
++  });
++  const startFlow = async (provider, accountId = undefined, session = 'app') => {
++    const res = await post('/oauth/android/result/start', accountId ? { provider, accountId } : { provider }, { session });
++    return { res, body: await res.json() };
++  };
++  const consume = async (reference, provider, accountId = undefined, session = 'app') =>
++    (await post('/oauth/android/result/consume',
++      accountId ? { reference, provider, accountId } : { reference, provider }, { session })).json();
++
++  it('requires an authenticated, unlocked, non-token app session and validates the repair target', async () => {
++    expect((await post('/oauth/android/result/start', { provider: 'google' }, { session: 'anon' })).status).toBe(401);
++    expect((await post('/oauth/android/result/start', { provider: 'google' }, { session: 'locked' })).status).toBe(423);
++    expect((await post('/oauth/android/result/start', { provider: 'google' }, { apiToken: true })).status).toBe(403);
++    expect((await post('/oauth/android/result/start', { provider: 'yahoo' })).status).toBe(400);
++    expect((await post('/oauth/android/result/start', { provider: 'google', accountId: 'nope' })).status).toBe(404);
++    // user-2's session cannot name user-1's account (and learns nothing but 404).
++    expect((await post('/oauth/android/result/start', { provider: 'google', accountId: GOOGLE_ID }, { session: 'app2' })).status).toBe(404);
++    expect((await post('/oauth/android/result/start', { provider: 'microsoft', accountId: GOOGLE_ID })).status).toBe(404);
++    expect(androidOAuthResults.size()).toBe(0);
++
++    const { res, body } = await startFlow('google', GOOGLE_ID);
++    expect(res.status).toBe(200);
++    expect(res.headers.get('cache-control')).toBe('no-store');
++    expect(isAndroidOAuthReference(body.reference)).toBe(true);
++    expect(Object.keys(body).sort()).toEqual(['expiresIn', 'reference']);
++    expect(JSON.stringify(body)).not.toMatch(/maria|@|gmail|user-1/);
++    expect(await consume(body.reference, 'google', GOOGLE_ID)).toEqual({ status: 'pending' });
++
++    // Wrong session, user, provider or repair target cannot read or delete the pending flow.
++    expect(await consume(body.reference, 'google', GOOGLE_ID, 'appOther')).toEqual({ status: 'missing' });
++    expect(await consume(body.reference, 'google', GOOGLE_ID, 'app2')).toEqual({ status: 'missing' });
++    expect(await consume(body.reference, 'microsoft', GOOGLE_ID)).toEqual({ status: 'missing' });
++    expect(await consume(body.reference, 'google')).toEqual({ status: 'missing' });
++    expect(await consume(body.reference, 'google', GOOGLE_ADD_ID)).toEqual({ status: 'missing' });
++    expect(await consume(body.reference, 'google', GOOGLE_ID)).toEqual({ status: 'pending' });
++
++    // Consume has the same session/unlocked/token gates.
++    expect((await post('/oauth/android/result/consume', { reference: body.reference, provider: 'google' }, { session: 'anon' })).status).toBe(401);
++    expect((await post('/oauth/android/result/consume', { reference: body.reference, provider: 'google' }, { session: 'locked' })).status).toBe(423);
++    expect((await post('/oauth/android/result/consume', { reference: body.reference, provider: 'google' }, { apiToken: true })).status).toBe(403);
++  });
++
++  it('binds the browser flow only for the matching browser user, provider and repair target', async () => {
++    const { body } = await startFlow('google', GOOGLE_ID);
++    const ref = body.reference;
++    const query = (provider, accountId, owner, flow = ref) =>
++      `provider=x&owner=${ownerHint(provider, accountId, owner)}&accountId=${accountId}&flow=${flow}`;
++
++    expect((await get(`/oauth/android/google?${query('google', GOOGLE_ID, 'user-1', 'ref_000000000000000000000000')}`)).status).toBe(409);
++    expect((await get(`/oauth/android/google?${query('google', GOOGLE_ID, 'user-2')}`, { session: 'browser2' })).status).toBe(409);
++    expect((await get(`/oauth/android/microsoft?${query('microsoft', GOOGLE_ID, 'user-1')}`)).status).toBe(409);
++    expect((await get(`/oauth/android/google?${query('google', GOOGLE_ADD_ID, 'user-1')}`)).status).toBe(409);
++    expect(sessions.browser.oauthNonce).toBeUndefined();
++    expect(globalThis.fetch).not.toHaveBeenCalled();
++    expect(androidOAuthResults.size()).toBe(1);
++
++    const start = await get(`/oauth/android/google?${query('google', GOOGLE_ID, 'user-1')}`);
++    expect(start.status).toBe(302);
++    const location = start.headers.get('location');
++    expect(location).toMatch(/^https:\/\/accounts\.google\.com\//);
++    expect(location).not.toContain(ref);
++    expect(location).not.toContain('maria');
++    expect(new URL(location).searchParams.has('flow')).toBe(false);
++    expect(sessions.browser.androidFlow).toBe(ref);
++    expect(sessions.browser.oauthNonce).toBeTruthy();
++  });
++
++  it('records wrong-account only after the browser state nonce succeeds and consumes it once for the app session', async () => {
++    const { body } = await startFlow('google', GOOGLE_ID);
++    const ref = body.reference;
++    const start = await get(`/oauth/android/google?owner=${ownerHint('google', GOOGLE_ID, 'user-1')}&accountId=${GOOGLE_ID}&flow=${ref}`);
++    expect(start.status).toBe(302);
++    const nonce = sessions.browser.oauthNonce;
++
++    // A callback without the matching state nonce is rejected and records nothing.
++    signedInAs = 'other@gmail.com';
++    const forged = await get(`/oauth/google/callback?code=c&state=wrong`, { session: 'browser' });
++    expect(forged.headers.get('location')).toMatch(/^\/\?oauth_error=/);
++    expect(await consume(ref, 'google', GOOGLE_ID)).toEqual({ status: 'pending' });
++    expect(globalThis.fetch).not.toHaveBeenCalled();
++
++    const callback = await get(`/oauth/google/callback?code=c&state=${nonce}`, { session: 'browser' });
++    expect(callback.status).toBe(302);
++    expect(callback.headers.get('location')).toBe('/?oauth_error=wrong_account&oauth_result=1');
++    expect(statements.some(sql => /UPDATE email_accounts|INSERT INTO email_accounts/.test(sql))).toBe(false);
++
++    // The web-only /oauth/result still sees its own browser-session outcome exactly once.
++    const web = await get('/oauth/result', { session: 'browser' });
++    expect(await web.json()).toEqual({
++      result: { error: 'wrong_account', signedInAs: 'other@gmail.com', expected: 'maria@gmail.com' },
++    });
++    expect(await (await get('/oauth/result', { session: 'browser' })).json()).toEqual({ result: null });
++
++    // Another app session cannot consume or delete the outcome; the starting app session gets it once.
++    expect(await consume(ref, 'google', GOOGLE_ID, 'app2')).toEqual({ status: 'missing' });
++    expect(await consume(ref, 'google', GOOGLE_ID, 'appOther')).toEqual({ status: 'missing' });
++    expect(await consume(ref, 'google', GOOGLE_ID)).toEqual({
++      status: 'done',
++      result: { error: 'wrong_account', signedInAs: 'other@gmail.com', expected: 'maria@gmail.com' },
++    });
++    expect(await consume(ref, 'google', GOOGLE_ID)).toEqual({ status: 'missing' });
++    expect(String(callback.headers.get('location'))).not.toContain('other@gmail.com');
++  });
++
++  it('records a successful repair outcome and consumes it once from the starting app session', async () => {
++    const { body } = await startFlow('google', GOOGLE_ID);
++    const ref = body.reference;
++    const start = await get(`/oauth/android/google?owner=${ownerHint('google', GOOGLE_ID, 'user-1')}&accountId=${GOOGLE_ID}&flow=${ref}`);
++    expect(start.status).toBe(302);
++    const nonce = sessions.browser.oauthNonce;
++
++    const callback = await get(`/oauth/google/callback?code=c&state=${nonce}`, { session: 'browser' });
++    expect(callback.status).toBe(302);
++    expect(callback.headers.get('location')).toBe('/?oauth_success=google&oauth_result=1');
++    expect(String(callback.headers.get('location'))).not.toContain('maria@gmail.com');
++    expect(sessions.browser.androidFlow).toBeUndefined();
++
++    // Web-only /oauth/result still has its browser-session outcome.
++    const web = await (await get('/oauth/result', { session: 'browser' })).json();
++    expect(web.result).toMatchObject({
++      provider: 'google', accountId: GOOGLE_ID, email: 'maria@gmail.com', connection: 'connected',
++    });
++
++    expect(await consume(ref, 'google', GOOGLE_ID, 'app2')).toEqual({ status: 'missing' });
++    const outcome = await consume(ref, 'google', GOOGLE_ID);
++    expect(outcome).toMatchObject({
++      status: 'done',
++      result: { provider: 'google', accountId: GOOGLE_ID, email: 'maria@gmail.com', connection: 'connected' },
++    });
++    expect(await consume(ref, 'google', GOOGLE_ID)).toEqual({ status: 'missing' });
++  });
++
++  it('records a provider error callback only when the browser state nonce matches', async () => {
++    const { body } = await startFlow('google');
++    const ref = body.reference;
++    const start = await get(`/oauth/android/google?owner=${ownerHint('google', '', 'user-1')}&flow=${ref}`);
++    expect(start.status).toBe(302);
++    const nonce = sessions.browser.oauthNonce;
++
++    const unsigned = await get('/oauth/google/callback?error=access_denied', { session: 'browser' });
++    expect(unsigned.status).toBe(302);
++    expect(await consume(ref, 'google')).toEqual({ status: 'pending' });
++
++    const signed = await get(`/oauth/google/callback?error=access_denied&state=${nonce}`, { session: 'browser' });
++    expect(signed.status).toBe(302);
++    expect(await consume(ref, 'google')).toEqual({
++      status: 'done', result: { provider: 'google', error: 'oauth_failed' },
++    });
++    expect(await consume(ref, 'google')).toEqual({ status: 'missing' });
++  });
++});
+diff --git a/backend/src/services/androidAlerts.js b/backend/src/services/androidAlerts.js
+new file mode 100644
+index 0000000..1086044
+--- /dev/null
++++ b/backend/src/services/androidAlerts.js
+@@ -0,0 +1,85 @@
++import { query } from './db.js';
++import { isUuid } from '../utils/uuid.js';
++import { MAX_RECONCILE_MESSAGES, reconcileRequest } from './notificationReconcile.js';
++
++// A bounded mailbox of references for each Android session that opted in. The key
++// is derived from the session id without retaining that id outside sessions.
++// Read the current owner, lock and expiry from the database even for an open socket.
++// Both operations run in one statement and never touch the session's lifetime.
++const key = sid => `'android-alerts:' || encode(sha256(convert_to(${sid}, 'UTF8')), 'hex')`;
++const live = `s.user_id = $1 AND s.sess->>'userId' = s.user_id AND s.expires_at > now()
++              AND COALESCE(s.sess->>'locked', 'false') = 'false'`;
++const cutoff = "extract(epoch FROM now() - interval '24 hours')";
++
++// Only notifyNewMail calls this, after inbox rules, spam filtering and account
++// muting. One atomic append keeps concurrent deliveries from replacing each other.
++// Store no subject, sender, message body, account credentials or device tokens.
++export async function rememberAndroidAlerts(userId, alerts, notifyIds = new Set()) {
++  const { ids, folders } = reconcileRequest(alerts.slice(-MAX_RECONCILE_MESSAGES));
++  if (!ids.length) return;
++  const items = ids.map((id, i) => ({ id, folder: folders[i], forced: notifyIds.has(id) }));
++  await query(
++    `UPDATE kv_store k SET value = jsonb_set(k.value::jsonb, '{items}', (
++       SELECT COALESCE(jsonb_agg(entry ORDER BY pos), '[]'::jsonb) FROM (
++         SELECT entry, pos
++         FROM jsonb_array_elements((k.value::jsonb->'items') || (
++           SELECT COALESCE(jsonb_agg(item || jsonb_build_object('at', extract(epoch FROM now()))
++                                     ORDER BY n), '[]'::jsonb)
++           FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS batch(item, n)
++           JOIN messages m ON m.id = (item->>'id')::uuid AND m.folder = item->>'folder'
++           JOIN email_accounts a ON a.id = m.account_id AND a.enabled AND a.user_id = $1::text::uuid
++         )) WITH ORDINALITY AS q(entry, pos)
++         WHERE (entry->>'at')::numeric > ${cutoff}
++         ORDER BY pos DESC LIMIT ${MAX_RECONCILE_MESSAGES}
++       ) recent
++     ))::text
++     FROM sessions s WHERE ${live} AND k.key = ${key('s.sid')} AND k.expires_at > now()`,
++    [userId, JSON.stringify(items)]
++  );
++}
++
++// An opt-in id is generated locally each time notifications are enabled. A first
++// connection, re-enable or expired lease starts empty. Serializing this statement
++// with appends avoids gaps between a snapshot and the already-open live stream.
++export async function resumeAndroidAlerts(userId, sessionId, optIn) {
++  if (!userId || !sessionId || !isUuid(optIn)) return null;
++  const result = await query(
++    `WITH lease AS (
++       INSERT INTO kv_store AS k (key, value, expires_at)
++       SELECT ${key('s.sid')}, jsonb_build_object('optIn', $3::text, 'items', '[]'::jsonb)::text, now() + interval '24 hours'
++       FROM sessions s WHERE ${live} AND s.sid = $2
++       ON CONFLICT (key) DO UPDATE SET expires_at = EXCLUDED.expires_at,
++         value = CASE WHEN k.expires_at > now() AND k.value::jsonb->>'optIn' = $3
++                      THEN k.value ELSE EXCLUDED.value END
++       RETURNING value::jsonb->'items' AS items
++     )
++     SELECT p.id AS tracked, m.id, m.folder, m.category,
++            left(m.from_name, 160) AS "fromName", left(m.from_email, 320) AS "fromEmail",
++            left(m.subject, 320) AS subject
++     FROM lease
++     LEFT JOIN LATERAL jsonb_array_elements(lease.items) WITH ORDINALITY AS q(entry, pos) ON true
++     LEFT JOIN LATERAL jsonb_to_record(q.entry)
++         AS p(id uuid, folder text, forced boolean, "at" numeric) ON p."at" > ${cutoff}
++     LEFT JOIN messages m ON m.id = p.id AND m.folder = p.folder AND NOT m.is_read AND NOT m.is_deleted
++       AND EXISTS (
++         SELECT 1 FROM email_accounts a WHERE a.id = m.account_id AND a.enabled AND a.user_id = $1::text::uuid
++           AND (a.notifications_enabled OR p.forced)
++       )
++     ORDER BY q.pos`,
++    [userId, sessionId, optIn]
++  );
++  if (!result.rows.length) return null;
++  const tracked = [];
++  const messages = [];
++  for (const { tracked: id, ...message } of result.rows) {
++    if (id) tracked.push(id);
++    if (message.id) messages.push(message);
++  }
++  return { type: 'android_alerts', tracked, messages };
++}
++
++// A late disconnect from an old service cannot remove a later opt-in.
++export async function forgetAndroidAlerts(sessionId, optIn) {
++  if (!sessionId || !isUuid(optIn)) return;
++  await query(`DELETE FROM kv_store WHERE key = ${key('$1')} AND value::jsonb->>'optIn' = $2`, [sessionId, optIn]);
++}
+diff --git a/backend/src/services/androidAlerts.postgres.test.js b/backend/src/services/androidAlerts.postgres.test.js
+new file mode 100644
+index 0000000..f3a016d
+--- /dev/null
++++ b/backend/src/services/androidAlerts.postgres.test.js
+@@ -0,0 +1,175 @@
++import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
++import pg from 'pg';
++import { randomUUID } from 'node:crypto';
++import { createServer } from 'node:http';
++import { once } from 'node:events';
++import WebSocket from 'ws';
++import sharp from 'sharp';
++vi.mock('./db.js', () => ({ query: vi.fn() }));
++import { query } from './db.js';
++import { rememberAndroidAlerts, resumeAndroidAlerts, forgetAndroidAlerts } from './androidAlerts.js';
++import { createWebSocketServer, setupWebSocket } from './websocket.js';
++import { createNotificationAvatarHandler } from '../routes/notificationAvatar.js';
++
++describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Android notification lease on PostgreSQL', () => {
++  let db;
++  const owner = randomUUID(), other = randomUUID(), account = randomUUID(), theirs = randomUUID();
++  const optIn = randomUUID(), session = 'one';
++  const resume = (id = session, opt = optIn) => resumeAndroidAlerts(owner, id, opt);
++  async function arrive(folder = 'INBOX', accountId = account) {
++    const id = randomUUID();
++    await db.query("INSERT INTO messages(id,account_id,folder,subject) VALUES($1,$2,$3,'private subject')", [id, accountId, folder]);
++    return { id, folder, subject: 'private subject', fromEmail: 'tester@demo.invalid' };
++  }
++  beforeAll(async () => {
++    db = new pg.Client({ connectionString: process.env.MAILFLOW_TEST_DATABASE_URL });
++    await db.connect();
++    await db.query(`
++      CREATE TEMP TABLE sessions(sid text PRIMARY KEY, user_id text, sess jsonb, expires_at timestamptz);
++      CREATE TEMP TABLE kv_store(key text PRIMARY KEY, value text, expires_at timestamptz);
++      CREATE TEMP TABLE users(id uuid PRIMARY KEY, preferences jsonb DEFAULT '{}');
++      CREATE TEMP TABLE contacts(user_id uuid, primary_email text, photo_data text);
++      CREATE TEMP TABLE email_accounts(id uuid PRIMARY KEY, user_id uuid, enabled boolean DEFAULT true,
++        notifications_enabled boolean DEFAULT true);
++      CREATE TEMP TABLE messages(id uuid PRIMARY KEY, account_id uuid, folder text, is_read boolean DEFAULT false,
++        is_deleted boolean DEFAULT false, category text DEFAULT 'primary', from_name text, from_email text, subject text)`);
++    query.mockImplementation((sql, params) => db.query(sql, params));
++  });
++  afterAll(async () => { await db?.end(); });
++  beforeEach(async () => {
++    await db.query('TRUNCATE sessions, kv_store, email_accounts, messages, users, contacts');
++    await db.query(`INSERT INTO sessions(sid,user_id,sess,expires_at)
++      SELECT sid, uid, jsonb_build_object('userId', uid), now() + interval '2 days' FROM
++        (VALUES('one',$1::text),('two',$1::text),('other',$2::text)) AS t(sid,uid)`, [owner, other]);
++    await db.query('INSERT INTO email_accounts(id,user_id) VALUES($1,$2),($3,$4)', [account, owner, theirs, other]);
++  });
++
++  it('starts empty per device and stores only short-lived alert references', async () => {
++    const before = await arrive();
++    await rememberAndroidAlerts(owner, [before]);
++    expect((await db.query('SELECT * FROM kv_store')).rows).toEqual([]);
++    expect((await resume()).messages).toEqual([]);
++    const mail = await arrive();
++    await rememberAndroidAlerts(owner, [mail]);
++    const { rows } = await db.query('SELECT key, value FROM kv_store');
++    expect(rows).toHaveLength(1);
++    expect(rows[0].value).not.toMatch(/private subject|tester@/);
++    expect((await resume()).messages).toMatchObject([{ id: mail.id, subject: 'private subject', category: 'primary' }]);
++    expect((await resume('two')).messages).toEqual([]);
++    expect((await resume('one', randomUUID())).messages).toEqual([]);
++  });
++
++  it('omits read, deleted, moved, disabled, foreign and muted arrivals, preserving explicit notify rules', async () => {
++    await resume();
++    const [read, moved, deleted, muted] = [await arrive(), await arrive(), await arrive(), await arrive()];
++    const filed = await arrive('Project'), foreign = await arrive('INBOX', theirs);
++    await rememberAndroidAlerts(owner, [read, moved, deleted, muted, filed, foreign], new Set([filed.id]));
++    await db.query('UPDATE messages SET is_read = true WHERE id=$1', [read.id]);
++    await db.query("UPDATE messages SET folder='Archive' WHERE id=$1", [moved.id]);
++    await db.query('UPDATE messages SET is_deleted=true WHERE id=$1', [deleted.id]);
++    await db.query('UPDATE email_accounts SET notifications_enabled=false WHERE id=$1', [account]);
++    const snapshot = await resume();
++    expect(snapshot.messages).toMatchObject([{ id: filed.id, folder: 'Project' }]);
++    expect(snapshot.tracked).toContain(read.id);
++    expect(snapshot.tracked).not.toContain(foreign.id);
++    await db.query('UPDATE email_accounts SET enabled=false WHERE id=$1', [account]);
++    expect((await resume()).messages).toEqual([]);
++  });
++
++  it('blocks mismatched, locked, expired and revoked sessions even on an open socket', async () => {
++    expect(await resume('other')).toBeNull();
++    await resume();
++    await db.query(`UPDATE sessions SET sess=sess || '{"locked":true}'::jsonb WHERE sid='one'`);
++    await rememberAndroidAlerts(owner, [await arrive()]);
++    expect(await resume()).toBeNull();
++    await db.query(`UPDATE sessions SET sess=sess-'locked' WHERE sid='one'`);
++    expect((await resume()).messages).toEqual([]);
++    await rememberAndroidAlerts(owner, [await arrive()]);
++    await db.query(`UPDATE sessions SET expires_at=now() WHERE sid='one'`);
++    expect(await resume()).toBeNull();
++    await db.query("DELETE FROM sessions WHERE sid='one'");
++    expect(await resume()).toBeNull();
++  });
++
++  it('does not let an old opt-out erase a newer opt-in and expires the lease', async () => {
++    const newer = randomUUID();
++    await resume();
++    await resume('one', newer);
++    await rememberAndroidAlerts(owner, [await arrive()]);
++    await forgetAndroidAlerts('one', optIn);
++    expect((await resume('one', newer)).messages).toHaveLength(1);
++    await forgetAndroidAlerts('one', newer);
++    expect((await resume('one', newer)).messages).toHaveLength(0);
++    await rememberAndroidAlerts(owner, [await arrive()]);
++    await db.query("UPDATE kv_store SET expires_at=now() - interval '1 second'");
++    expect((await resume('one', newer)).messages).toHaveLength(0);
++  });
++
++  it('retains at most the latest 100 records and drops old arrivals on active leases', async () => {
++    await resume();
++    const batch = Array.from({ length: 110 }, () => ({ id: randomUUID(), folder: 'INBOX' }));
++    await db.query("INSERT INTO messages(id, account_id, folder) SELECT unnest($1::uuid[]), $2, 'INBOX'",
++      [batch.map(row => row.id), account]);
++    await rememberAndroidAlerts(owner, batch.slice(0, 50));
++    await rememberAndroidAlerts(owner, batch.slice(50));
++    expect((await resume()).tracked).toEqual(batch.slice(-100).map(row => row.id));
++    expect((await resume()).tracked).not.toContain(batch[0].id);
++    await db.query(`UPDATE kv_store SET value=jsonb_set(value::jsonb,'{items,0,at}','0')::text`);
++    expect((await resume()).tracked).toHaveLength(99);
++  });
++
++  it('recovers offline arrivals through a reconnected authenticated WebSocket without extending the session', async () => {
++    const server = createServer();
++    const wss = createWebSocketServer(server);
++    setupWebSocket(wss, (req, _res, next) => {
++      req.session = { userId: owner };
++      req.sessionID = session;
++      next();
++    }, { connectAllForUser: async () => {} });
++    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
++    const expiry = async () => (await db.query('SELECT expires_at FROM sessions WHERE sid=$1', [session])).rows[0].expires_at;
++    async function connect() {
++      const client = new WebSocket('ws://127.0.0.1:' + server.address().port);
++      try {
++        const next = async () => JSON.parse((await once(client, 'message'))[0]);
++        expect(await next()).toEqual({ type: 'connected' });
++        client.send(JSON.stringify({ type: 'android_alerts', optIn }));
++        return await next();
++      } finally {
++        client.terminate();
++      }
++    }
++    try {
++      const before = await expiry();
++      expect((await connect()).messages).toEqual([]);
++      const first = await arrive(), second = await arrive();
++      await rememberAndroidAlerts(owner, [first, second]);
++      await db.query('UPDATE messages SET is_read=true WHERE id=$1', [second.id]);
++      expect((await connect()).messages).toMatchObject([{ id: first.id }]);
++      expect(await expiry()).toEqual(before);
++    } finally {
++      await new Promise(resolve => wss.close(resolve));
++      await new Promise(resolve => server.close(resolve));
++    }
++  });
++
++  it('returns a cached native contact avatar only for an owned message with an active session', async () => {
++    const image = await sharp({ create: { width: 24, height: 24, channels: 3, background: '#6750a4' } }).png().toBuffer();
++    await db.query('INSERT INTO users(id) VALUES($1),($2)', [owner, other]);
++    await db.query("INSERT INTO contacts VALUES($1, 'tester@example.invalid', $2)", [owner, image.toString('base64')]);
++    const ownMail = await arrive(), foreign = await arrive('INBOX', theirs);
++    await db.query("UPDATE messages SET from_email='tester@example.invalid'");
++    const handler = createNotificationAvatarHandler({ native: true });
++    async function avatar(id) {
++      let result = null;
++      const res = { set: () => {}, type() { return this; }, status() { return this; },
++        send: data => { result = data; }, end: () => {} };
++      await handler({ params: { id }, session: { userId: owner }, sessionID: session }, res);
++      return result;
++    }
++    expect((await sharp(await avatar(ownMail.id)).metadata()).format).toBe('png');
++    expect(await avatar(foreign.id)).toBeNull();
++    await db.query('DELETE FROM sessions WHERE sid=$1', [session]);
++    expect(await avatar(ownMail.id)).toBeNull();
++  });
++});
+diff --git a/backend/src/services/androidLogin.js b/backend/src/services/androidLogin.js
+new file mode 100644
+index 0000000..1847250
+--- /dev/null
++++ b/backend/src/services/androidLogin.js
+@@ -0,0 +1,45 @@
++import { createHash, randomBytes } from 'node:crypto';
++import { query } from './db.js';
++import { kv } from './kvStore.js';
++
++const valid = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
++const digest = input => createHash('sha256').update(input).digest('base64url');
++const key = code => 'android_grant:' + digest(code);
++
++// The browser's signed-in session stays in the browser. The callback contains only a
++// short-lived code that can be redeemed by the client holding the original PKCE verifier.
++export async function issueAndroidGrant(req, res) {
++  res.set('Cache-Control', 'no-store');
++  const { challenge, ownerId } = req.body || {};
++  if (!req.session?.userId || req.apiToken || req.session.locked ||
++      String(req.session.userId) !== ownerId) {
++    return res.status(403).json({ error: 'Sign in again before approving the app.' });
++  }
++  if (!valid(challenge)) return res.status(400).json({ error: 'Invalid app request' });
++  const code = randomBytes(32).toString('base64url');
++  const grant = JSON.stringify({ challenge, ownerId, sid: req.sessionID });
++  const stored = await kv.set(key(code), grant, { EX: 60, NX: true });
++  if (!stored) return res.status(503).json({ error: 'Please retry' });
++  return res.json({ code });
++}
++
++export async function redeemAndroidGrant(code, verifier) {
++  if (!valid(code) || !valid(verifier)) return null;
++  // Only one concurrent exchange wins. Locked, expired or revoked source sessions
++  // cannot grant access. The provider link is read for RP-initiated logout only;
++  // browser reauthentication and pending sign-in state are never copied.
++  const result = await query(
++    `WITH consumed AS (
++       DELETE FROM kv_store WHERE key = $1 AND expires_at > now() AND value::jsonb->>'challenge' = $2
++       RETURNING value::jsonb AS grant_data
++     ) SELECT u.id, u.username, u.is_admin,
++              s.sess->>'oidcProviderId' AS oidc_provider_id,
++              s.sess->>'oidcIdToken' AS oidc_id_token
++       FROM consumed c JOIN sessions s ON s.sid = c.grant_data->>'sid' AND s.user_id = c.grant_data->>'ownerId'
++       JOIN users u ON u.id::text = s.user_id
++       WHERE s.expires_at > now() AND s.sess->>'userId' = s.user_id
++         AND COALESCE(s.sess->>'locked','false') = 'false'`,
++    [key(code), digest(verifier)]
++  );
++  return result.rows[0] || null;
++}
+diff --git a/backend/src/services/androidLogin.providerLogout.test.js b/backend/src/services/androidLogin.providerLogout.test.js
+new file mode 100644
+index 0000000..2844e47
+--- /dev/null
++++ b/backend/src/services/androidLogin.providerLogout.test.js
+@@ -0,0 +1,42 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { createHash, randomBytes } from 'node:crypto';
++
++vi.mock('./db.js', () => ({ query: vi.fn() }));
++vi.mock('./kvStore.js', () => ({ kv: { set: vi.fn() } }));
++import { query } from './db.js';
++import { redeemAndroidGrant } from './androidLogin.js';
++
++const digest = s => createHash('sha256').update(s).digest('base64url');
++const verifier = randomBytes(32).toString('base64url');
++beforeEach(() => vi.clearAllMocks());
++
++describe('Android exchange source session provider link', () => {
++  it('reads the OIDC provider and id token from the same validated browser session', async () => {
++    const row = {
++      id: '7', username: 'maria', is_admin: false,
++      oidc_provider_id: 'provider-1', oidc_id_token: 'id-token-1',
++    };
++    query.mockResolvedValueOnce({ rows: [row] });
++
++    const result = await redeemAndroidGrant(verifier, verifier);
++
++    expect(result).toEqual(row);
++    const [sql, params] = query.mock.calls[0];
++    expect(params).toEqual([
++      'android_grant:' + digest(verifier),
++      digest(verifier),
++    ]);
++    expect(sql).toContain("s.sess->>'oidcProviderId' AS oidc_provider_id");
++    expect(sql).toContain("s.sess->>'oidcIdToken' AS oidc_id_token");
++    // The source session must still belong to the same, unlocked, unexpired owner.
++    expect(sql).toContain("s.sid = c.grant_data->>'sid' AND s.user_id = c.grant_data->>'ownerId'");
++    expect(sql).toContain("s.expires_at > now() AND s.sess->>'userId' = s.user_id");
++    expect(sql).toContain("COALESCE(s.sess->>'locked','false') = 'false'");
++    expect(sql).not.toMatch(/oidcPending|reauth|linkConfirmation/);
++  });
++
++  it('returns null for a malformed grant before reading the database', async () => {
++    expect(await redeemAndroidGrant('bad', verifier)).toBeNull();
++    expect(query).not.toHaveBeenCalled();
++  });
++});
+diff --git a/backend/src/services/androidLogin.test.js b/backend/src/services/androidLogin.test.js
+new file mode 100644
+index 0000000..9692833
+--- /dev/null
++++ b/backend/src/services/androidLogin.test.js
+@@ -0,0 +1,46 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import { createHash, randomBytes } from 'node:crypto';
++
++vi.mock('./db.js', () => ({ query: vi.fn() }));
++vi.mock('./kvStore.js', () => ({ kv: { set: vi.fn() } }));
++import { query } from './db.js';
++import { kv } from './kvStore.js';
++import { issueAndroidGrant, redeemAndroidGrant } from './androidLogin.js';
++
++const digest = s => createHash('sha256').update(s).digest('base64url');
++const verifier = randomBytes(32).toString('base64url');
++const challenge = digest(verifier);
++const request = () => ({ sessionID: 'web-session', session: { userId: '7' }, body: { ownerId: '7', challenge } });
++const reply = () => ({ set: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() });
++beforeEach(() => vi.clearAllMocks());
++
++describe('Android app login', () => {
++  it('binds a short-lived, single-use code to the active browser session and verifier', async () => {
++    kv.set.mockResolvedValueOnce('OK');
++    const res = reply();
++    await issueAndroidGrant(request(), res);
++    expect(res.set).toHaveBeenCalledWith('Cache-Control', 'no-store');
++    const { code } = res.json.mock.calls[0][0];
++    expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
++    const [key, value, options] = kv.set.mock.calls[0];
++    expect(key).toBe('android_grant:' + digest(code));
++    expect(JSON.parse(value)).toEqual({ sid: 'web-session', ownerId: '7', challenge });
++    expect(options).toEqual({ EX: 60, NX: true });
++    query.mockResolvedValueOnce({ rows: [{ id: '7' }] }).mockResolvedValueOnce({ rows: [] });
++    expect(await redeemAndroidGrant(code, verifier)).toEqual({ id: '7' });
++    expect(query.mock.calls[0][1]).toEqual([key, challenge]);
++    expect(await redeemAndroidGrant(code, verifier)).toBeNull();
++  });
++  it('refuses a token, a locked or signed-out browser, another account and malformed challenges', async () => {
++    for (const patch of [{ apiToken: {} }, { session: {} }, { session: { userId: '7', locked: true } },
++      { session: { userId: '8' } }, { body: { ownerId: '7', challenge: ['bogus'] } }]) {
++      const res = reply();
++      await issueAndroidGrant({ ...request(), ...patch }, res);
++      expect(res.status).toHaveBeenCalled();
++    }
++    expect(kv.set).not.toHaveBeenCalled();
++    expect(await redeemAndroidGrant(null, verifier)).toBeNull();
++    expect(await redeemAndroidGrant(verifier, 'wrong')).toBeNull();
++    expect(query).not.toHaveBeenCalled();
++  });
++});
+diff --git a/backend/src/services/androidOAuthResult.js b/backend/src/services/androidOAuthResult.js
+new file mode 100644
+index 0000000..4bc4920
+--- /dev/null
++++ b/backend/src/services/androidOAuthResult.js
+@@ -0,0 +1,121 @@
++import { randomBytes } from 'node:crypto';
++
++// A browser OAuth sign-in started from Android completes in the system browser's
++// MailFlow session, while the app polls/consumes with its own session. This store
++// carries only the final, bounded outcome between those two sessions:
++//   - started and consumed under an authenticated, unlocked app session
++//   - browser start/callback must validate owner, state nonce and flow binding
++//   - the reference is a random opaque token (never e-mail or credentials)
++//   - one-time consumption and short TTL keep stale results from piling up
++export const ANDROID_OAUTH_RESULT_TTL_MS = 10 * 60 * 1000;
++export const ANDROID_OAUTH_RESULT_MAX = 1000;
++const REFERENCE_PATTERN = /^[A-Za-z0-9_-]{20,128}$/;
++const PROVIDERS = new Set(['google', 'microsoft']);
++
++export function isAndroidOAuthReference(value) {
++  return typeof value === 'string' && REFERENCE_PATTERN.test(value);
++}
++
++export function createAndroidOAuthResults({
++  ttlMs = ANDROID_OAUTH_RESULT_TTL_MS,
++  maxEntries = ANDROID_OAUTH_RESULT_MAX,
++  now = () => Date.now(),
++  randomReference = () => randomBytes(32).toString('base64url'),
++} = {}) {
++  const flows = new Map();
++
++  function pruneExpired(at) {
++    for (const [reference, flow] of flows) {
++      if (flow.expiresAt <= at) flows.delete(reference);
++    }
++  }
++
++  function makeRoom() {
++    // Map preserves insertion order; bound outstanding flows even under repeated starts.
++    while (flows.size >= Math.max(1, maxEntries)) {
++      const oldest = flows.keys().next().value;
++      if (oldest === undefined) break;
++      flows.delete(oldest);
++    }
++  }
++
++  function active(reference, at) {
++    pruneExpired(at);
++    if (!isAndroidOAuthReference(reference)) return null;
++    return flows.get(reference) || null;
++  }
++
++  function matches(flow, { userId, provider, repairAccountId = null }) {
++    return flow.userId === userId &&
++      flow.provider === provider &&
++      (flow.repairAccountId ?? null) === (repairAccountId ?? null);
++  }
++
++  return {
++    start({ userId, sessionId, provider, repairAccountId = null }) {
++      if (typeof userId !== 'string' || !userId || typeof sessionId !== 'string' || !sessionId) {
++        throw new TypeError('An authenticated user session is required');
++      }
++      if (!PROVIDERS.has(provider)) throw new TypeError('Unsupported provider');
++      if (repairAccountId !== null && typeof repairAccountId !== 'string') {
++        throw new TypeError('Invalid repair account');
++      }
++      const at = now();
++      pruneExpired(at);
++      makeRoom();
++      let reference = randomReference();
++      // Extremely unlikely collision: never overwrite a live flow.
++      while (flows.has(reference)) reference = randomReference();
++      flows.set(reference, {
++        userId,
++        sessionId,
++        provider,
++        repairAccountId: repairAccountId ?? null,
++        createdAt: at,
++        expiresAt: at + ttlMs,
++        result: null,
++      });
++      return { reference, expiresIn: Math.ceil(ttlMs / 1000) };
++    },
++
++    // The browser start route calls this after checkAndroidOwner. It must match the
++    // user signed into the browser, the provider and the repair target exactly.
++    bind(reference, { userId, provider, repairAccountId = null }) {
++      const flow = active(reference, now());
++      if (!flow || !matches(flow, { userId, provider, repairAccountId })) return null;
++      return { expiresAt: flow.expiresAt };
++    },
++
++    // Called only after the browser callback has verified its OAuth state nonce and user.
++    complete(reference, result, { userId, provider, repairAccountId = null }) {
++      if (!result || typeof result !== 'object') return false;
++      const flow = active(reference, now());
++      if (!flow || !matches(flow, { userId, provider, repairAccountId })) return false;
++      if (flow.result !== null) return false; // first completed outcome wins
++      flow.result = result;
++      return true;
++    },
++
++    // Consume from the app session that started the flow. A mismatched session/user,
++    // provider or repair target gets "missing" without leaking or deleting the flow.
++    consume(reference, { userId, sessionId, provider, repairAccountId = null }) {
++      const at = now();
++      pruneExpired(at);
++      if (!isAndroidOAuthReference(reference)) return { status: 'missing' };
++      const flow = flows.get(reference);
++      if (!flow) return { status: 'missing' };
++      if (flow.sessionId !== sessionId || !matches(flow, { userId, provider, repairAccountId })) {
++        return { status: 'missing' };
++      }
++      if (flow.result === null) return { status: 'pending' };
++      flows.delete(reference); // one-time consumption
++      return { status: 'done', result: flow.result };
++    },
++
++    // Test/diagnostic helpers; not exposed over HTTP.
++    size() { return flows.size; },
++    clear() { flows.clear(); },
++  };
++}
++
++export const androidOAuthResults = createAndroidOAuthResults();
+diff --git a/backend/src/services/androidOAuthResult.test.js b/backend/src/services/androidOAuthResult.test.js
+new file mode 100644
+index 0000000..df41dd2
+--- /dev/null
++++ b/backend/src/services/androidOAuthResult.test.js
+@@ -0,0 +1,110 @@
++import { describe, expect, it } from 'vitest';
++import { createAndroidOAuthResults, isAndroidOAuthReference } from './androidOAuthResult.js';
++
++function setup(options = {}) {
++  let clock = 1_000_000;
++  let counter = 0;
++  const store = createAndroidOAuthResults({
++    ttlMs: 60_000,
++    maxEntries: 2,
++    now: () => clock,
++    randomReference: () => `ref_${String(++counter).padStart(24, 'a')}`,
++    ...options,
++  });
++  return {
++    store,
++    advance(ms) { clock += ms; },
++  };
++}
++
++const base = {
++  userId: 'user-1',
++  sessionId: 'sid-1',
++  provider: 'google',
++  repairAccountId: '11111111-1111-4111-8111-111111111111',
++};
++
++describe('androidOAuthResults bounded one-time outcome store', () => {
++  it('creates an opaque bounded reference bound to the app session, provider and repair target', () => {
++    const { store } = setup();
++    const first = store.start(base);
++    expect(isAndroidOAuthReference(first.reference)).toBe(true);
++    expect(first.reference).not.toContain('user-1');
++    expect(first.reference).not.toMatch(/@/);
++    expect(first.expiresIn).toBe(60);
++    expect(JSON.stringify(first)).not.toMatch(/user-1|session|google|11111111/);
++    expect(store.size()).toBe(1);
++    expect(store.bind(first.reference, { userId: 'user-1', provider: 'google', repairAccountId: base.repairAccountId }))
++      .toEqual({ expiresAt: 1_060_000 });
++    expect(store.bind(first.reference, { userId: 'user-2', provider: 'google', repairAccountId: base.repairAccountId })).toBeNull();
++    expect(store.bind(first.reference, { userId: 'user-1', provider: 'microsoft', repairAccountId: base.repairAccountId })).toBeNull();
++    expect(store.bind(first.reference, { userId: 'user-1', provider: 'google', repairAccountId: null })).toBeNull();
++  });
++
++  it('stays pending until the browser callback completes, then consumes exactly once', () => {
++    const { store } = setup();
++    const { reference } = store.start(base);
++    expect(store.consume(reference, { ...base })).toEqual({ status: 'pending' });
++
++    const outcome = { error: 'wrong_account', signedInAs: 'other@gmail.com', expected: 'me@gmail.com' };
++    expect(store.complete(reference, outcome, { ...base })).toBe(true);
++    expect(store.complete(reference, { error: 'oauth_failed' }, { ...base })).toBe(false);
++    expect(store.consume(reference, { ...base })).toEqual({ status: 'done', result: outcome });
++    expect(store.consume(reference, { ...base })).toEqual({ status: 'missing' });
++    expect(store.size()).toBe(0);
++  });
++
++  it('never lets another session, user, provider or repair target consume or delete a flow', () => {
++    const { store } = setup();
++    const { reference } = store.start(base);
++    expect(store.consume(reference, { ...base, sessionId: 'sid-2' })).toEqual({ status: 'missing' });
++    expect(store.consume(reference, { ...base, userId: 'user-2' })).toEqual({ status: 'missing' });
++    expect(store.consume(reference, { ...base, provider: 'microsoft' })).toEqual({ status: 'missing' });
++    expect(store.consume(reference, { ...base, repairAccountId: null })).toEqual({ status: 'missing' });
++    expect(store.size()).toBe(1);
++    expect(store.complete(reference, { error: 'oauth_failed' }, { ...base, sessionId: 'sid-2' })).toBe(true);
++    expect(store.consume(reference, { ...base })).toEqual({
++      status: 'done', result: { error: 'oauth_failed' },
++    });
++  });
++
++  it('expires stale flows and never completes or consumes them', () => {
++    const { store, advance } = setup();
++    const { reference } = store.start(base);
++    advance(60_000);
++    expect(store.bind(reference, { ...base })).toBeNull();
++    const second = store.start(base);
++    expect(store.complete(second.reference, { error: 'oauth_failed' }, { ...base })).toBe(true);
++    advance(60_001);
++    expect(store.consume(second.reference, { ...base })).toEqual({ status: 'missing' });
++    expect(store.size()).toBe(0);
++  });
++
++  it('bounds the map by evicting the oldest flow and ignoring expired ones', () => {
++    const { store, advance } = setup();
++    const a = store.start({ ...base, repairAccountId: null }).reference;
++    const b = store.start({ ...base, repairAccountId: null }).reference;
++    expect(store.size()).toBe(2);
++    const c = store.start({ ...base, repairAccountId: null }).reference;
++    expect(store.size()).toBe(2);
++    expect(store.consume(a, { ...base, repairAccountId: null })).toEqual({ status: 'missing' });
++    expect(store.consume(b, { ...base, repairAccountId: null })).toEqual({ status: 'pending' });
++    expect(store.consume(c, { ...base, repairAccountId: null })).toEqual({ status: 'pending' });
++    advance(60_000);
++    const d = store.start({ ...base, repairAccountId: null });
++    expect(store.size()).toBe(1);
++    expect(store.consume(d.reference, { ...base, repairAccountId: null })).toEqual({ status: 'pending' });
++  });
++
++  it('rejects invalid starts and malformed references without storing anything', () => {
++    const { store } = setup();
++    expect(() => store.start({ ...base, userId: '' })).toThrow(TypeError);
++    expect(() => store.start({ ...base, sessionId: '' })).toThrow(TypeError);
++    expect(() => store.start({ ...base, provider: 'yahoo' })).toThrow(TypeError);
++    expect(() => store.start({ ...base, repairAccountId: 42 })).toThrow(TypeError);
++    expect(store.bind('short', base)).toBeNull();
++    expect(store.complete('bad ref', {}, base)).toBe(false);
++    expect(store.consume('bad ref', base)).toEqual({ status: 'missing' });
++    expect(store.size()).toBe(0);
++  });
++});
+diff --git a/frontend-material/src/components/AndroidAuthorization.jsx b/frontend-material/src/components/AndroidAuthorization.jsx
+new file mode 100644
+index 0000000..21ea7e3
+--- /dev/null
++++ b/frontend-material/src/components/AndroidAuthorization.jsx
+@@ -0,0 +1,44 @@
++import { useState } from 'react';
++import { useTranslation } from 'react-i18next';
++import { MaterialButton, MaterialIcon } from '../material/controls.jsx';
++import { api } from '../utils/api.js';
++import { androidCallback, clearAndroidLogin, pendingAndroidLogin } from '../utils/androidLogin.js';
++
++export default function AndroidAuthorization({ user, request, close }) {
++  const [busy, setBusy] = useState(false);
++  const [error, setError] = useState('');
++  const { t } = useTranslation();
++  const cancel = () => { clearAndroidLogin(); close(); };
++  async function approve() {
++    if (busy) return;
++    if (pendingAndroidLogin()?.state !== request.state) return cancel();
++    setBusy(true);
++    try {
++      const { code } = await api.post('/auth/android/authorize', {
++        challenge: request.challenge, ownerId: String(user.id),
++      });
++      const url = androidCallback(code, request.state);
++      cancel();
++      window.location.assign(url);
++    } catch (err) {
++      setError(err.message);
++      setBusy(false);
++    }
++  }
++
++  return (
++    <main style={{ minHeight: '100svh', display: 'grid', placeItems: 'center', padding: 24 }}>
++      <section style={{ maxWidth: 440, display: 'grid', gap: 20, padding: 24, borderRadius: 28, background: 'var(--md-sys-color-surface-container)' }}>
++        <MaterialIcon name="android" size={36} />
++        <h1>{t('androidSignIn.title')}</h1>
++        <strong>{user.username}</strong>
++        <p>{t('androidSignIn.notice')}</p>
++        {error && <p role="alert">{error}</p>}
++        <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 12 }}>
++          <MaterialButton disabled={busy} onClick={cancel}>{t('common.cancel')}</MaterialButton>
++          <MaterialButton variant="filled" disabled={busy} onClick={approve}>{t('androidSignIn.open')}</MaterialButton>
++        </div>
++      </section>
++    </main>
++  );
++}
+diff --git a/frontend-material/src/utils/androidLogin.js b/frontend-material/src/utils/androidLogin.js
+new file mode 100644
+index 0000000..94239a2
+--- /dev/null
++++ b/frontend-material/src/utils/androidLogin.js
+@@ -0,0 +1,75 @@
++const storageKey = 'mailflow_android_request';
++const valid = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
++let requestedProvider = null;
++const securityKey = 'mailflow_android_security';
++
++// Navigation only. The browser must complete its own login, reauthentication
++// and any provider confirmation required by the existing Security settings.
++export function takeSecurityRequest(userId) {
++  try {
++    const raw = window.sessionStorage.getItem(securityKey);
++    if (!raw) return false;
++    window.sessionStorage.removeItem(securityKey);
++    const request = JSON.parse(raw);
++    return request.expires > Date.now() && request.owner === String(userId);
++  } catch { return false; }
++}
++
++export function captureAndroidLogin() {
++  const hash = window.location.hash;
++  if (hash.startsWith('#android-security?')) {
++    const owner = new URLSearchParams(hash.slice('#android-security?'.length)).get('owner');
++    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
++    clearAndroidLogin();
++    try {
++      window.sessionStorage.removeItem(securityKey);
++      if (/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(owner)) {
++        window.sessionStorage.setItem(securityKey, JSON.stringify({ owner, expires: Date.now() + 600000 }));
++      }
++    } catch { /* The user can still open Security manually. */ }
++    return;
++  }
++  if (!hash.startsWith('#android-signin?')) return;
++  try { window.sessionStorage.removeItem(securityKey); } catch { /* Tab storage unavailable. */ }
++  const params = new URLSearchParams(hash.slice('#android-signin?'.length));
++  const challenge = params.get('challenge');
++  const state = params.get('state');
++  window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
++  clearAndroidLogin();
++  if (valid(challenge) && valid(state)) {
++    try {
++      window.sessionStorage.setItem(storageKey, JSON.stringify({ challenge, state, expires: Date.now() + 600000 }));
++    } catch { return; }
++    // Keep the optional provider choice for this page load only. Never replay a
++    // failed or cancelled redirect on a later visit, even in the same tab.
++    const provider = params.get('provider');
++    if (provider && /^[a-z0-9-]{1,128}$/.test(provider)) requestedProvider = { state, provider };
++  }
++}
++
++export function takeAndroidProvider(providers) {
++  const request = requestedProvider;
++  requestedProvider = null;
++  if (!request || request.state !== pendingAndroidLogin()?.state) return null;
++  if (window.location.search || !Array.isArray(providers) ||
++      !providers.some(provider => provider.slug === request.provider)) return null;
++  return '/auth/oidc/' + request.provider + '/start';
++}
++
++export function pendingAndroidLogin() {
++  try {
++    const data = JSON.parse(window.sessionStorage.getItem(storageKey));
++    if (valid(data?.challenge) && valid(data?.state) && data.expires > Date.now()) return data;
++  } catch { /* No access to tab storage. */ }
++  return null;
++}
++
++export function clearAndroidLogin() {
++  requestedProvider = null;
++  try { window.sessionStorage.removeItem(storageKey); } catch { /* No access to tab storage. */ }
++}
++
++export function androidCallback(code, state) {
++  if (!valid(code) || !valid(state)) throw new Error('Invalid app response');
++  return 'dev.mailflow.m3:/signin#' + new URLSearchParams({ code, state });
++}
+diff --git a/frontend-material/src/utils/androidLogin.test.js b/frontend-material/src/utils/androidLogin.test.js
+new file mode 100644
+index 0000000..5d79eb4
+--- /dev/null
++++ b/frontend-material/src/utils/androidLogin.test.js
+@@ -0,0 +1,82 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import { JSDOM } from 'jsdom';
++import { androidCallback, captureAndroidLogin, clearAndroidLogin, pendingAndroidLogin, takeAndroidProvider, takeSecurityRequest } from './androidLogin.js';
++
++test('security links only open settings for the matching signed-in account once', () => {
++  const owner = '00000000-0000-4000-8000-000000000009';
++  const dom = new JSDOM('', { url: 'https://example.invalid/' });
++  globalThis.window = dom.window;
++  try {
++    const navigate = () => {
++      window.history.replaceState(null, '', '/#android-security?owner=' + owner);
++      captureAndroidLogin();
++      assert.equal(window.location.hash, '');
++      assert.equal(pendingAndroidLogin(), null);
++    };
++    navigate();
++    assert.equal(takeSecurityRequest('another-user'), false);
++    assert.equal(takeSecurityRequest(owner), false);
++    navigate();
++    assert.equal(takeSecurityRequest(owner), true);
++    assert.equal(takeSecurityRequest(owner), false);
++  } finally {
++    delete globalThis.window;
++    dom.window.close();
++  }
++});
++
++test('a requested Android provider must be enabled and can start only once per app request', () => {
++  const hash = '#android-signin?challenge=' + 'a'.repeat(43) + '&state=' + 'b'.repeat(43) + '&provider=';
++  const dom = new JSDOM('', { url: 'https://example.invalid/' });
++  globalThis.window = dom.window;
++  const request = (name, path = '/login') => {
++    window.history.replaceState(null, '', path + hash + encodeURIComponent(name));
++    captureAndroidLogin();
++  };
++  const enabled = [{ slug: 'work-sso' }];
++  try {
++    request('work-sso');
++    assert.equal(takeAndroidProvider(enabled), '/auth/oidc/work-sso/start');
++    assert.equal(takeAndroidProvider(enabled), null);
++    assert.equal(pendingAndroidLogin().state, 'b'.repeat(43));
++    request('unknown');
++    assert.equal(takeAndroidProvider(enabled), null);
++    assert.equal(takeAndroidProvider([{ slug: 'unknown' }]), null);
++    for (const slug of ['../logout', 'https://example.invalid', 'a/b', 'x?redirect=y']) {
++      request(slug);
++      assert.equal(takeAndroidProvider([{ slug }]), null);
++    }
++    request('work-sso', '/login?oidc_mfa=1');
++    assert.equal(takeAndroidProvider(enabled), null);
++    request('work-sso');
++    clearAndroidLogin();
++    assert.equal(takeAndroidProvider(enabled), null);
++  } finally {
++    delete globalThis.window;
++    dom.window.close();
++  }
++});
++
++test('Android grant survives a login redirect in the same tab and has only a fixed callback', () => {
++  const challenge = 'a'.repeat(43), state = 'b'.repeat(43);
++  const dom = new JSDOM('', { url: 'https://example.invalid/#android-signin?challenge=' + challenge + '&state=' + state });
++  globalThis.window = dom.window;
++  try {
++    captureAndroidLogin();
++    assert.equal(window.location.hash, '');
++    window.history.replaceState(null, '', '/login');
++    assert.equal(pendingAndroidLogin().state, state);
++    assert.equal(pendingAndroidLogin().challenge, challenge);
++    assert.equal(androidCallback(challenge, state), 'dev.mailflow.m3:/signin#code=' + challenge + '&state=' + state);
++    assert.throws(() => androidCallback('https://example.org/', state));
++    clearAndroidLogin();
++    assert.equal(pendingAndroidLogin(), null);
++    window.location.hash = '#android-signin?challenge=bad&state=' + state;
++    captureAndroidLogin();
++    assert.equal(pendingAndroidLogin(), null);
++  } finally {
++    delete globalThis.window;
++    dom.window.close();
++  }
++});
