@@ -121,7 +121,8 @@ fun ComposerScreen(
             val bodyData = if (working.restore != null) working.body
                 else withContext(Dispatchers.IO) { working.forwardBodyForCompose(api) }
             source.session = ComposerSession(withContext(Dispatchers.Default) {
-                working.initialForm(options, bcc, bodyData, mail?.folders.orEmpty())
+                working.initialForm(options, bcc, bodyData, mail?.folders.orEmpty(),
+                    plaintext = mail?.prefs?.optBoolean("plaintextEmail") == true)
             }).also {
                 it.deferredNames = needsDeferredNames(it.form)
                 if (source.mode == "scheduled") it.schedule(Instant.parse(source.message!!.str("sendAt")))
@@ -156,6 +157,17 @@ fun ComposerScreen(
     val resolver = appContext.contentResolver
     val form = state.form
     val plaintext = mail?.prefs?.optBoolean("plaintextEmail") == true
+    val sourceState = remember(state) { mutableStateOf(false) }
+    val composeAccess by produceState<JSONObject?>(null, api, plaintext) {
+        value = null
+        if (mail != null && !api.demo && !plaintext) {
+            try {
+                value = api.request("GET", "/ai/status") as? JSONObject
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { value = null }
+        }
+    }
+    val offerWriting = canOfferWriting(composeAccess, plaintext, sourceState.value)
     val reserveWindowResize = LocalComposeWindowResizeClearance.current
     val scheduled = source.message?.takeIf { source.mode == "scheduled" }
     val enabled = !state.busy && state.completed.isEmpty()
@@ -390,12 +402,11 @@ fun ComposerScreen(
         // explicitly saved.
         val job = workScope.launch {
             try {
-                state.saveDraft(source, api, resolver, snapshot, includeAttachments = false)
-                state.autosaveError = ""
+                state.saveDraft(source, api, resolver, snapshot, includeAttachments = false, plaintext = plaintext)
+                state.noteAutosaveSuccess()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                state.autosaveError = tr("자동 저장 실패 · ") + e.userMessage()
-                state.lastSaveAt = System.nanoTime()
+                state.noteAutosaveFailure(tr("자동 저장 실패 · ") + e.userMessage())
                 if (minimizing) mail?.show(state.autosaveError)
             } finally { state.autosaving = false }
         }
@@ -557,6 +568,26 @@ fun ComposerScreen(
         val original = runCatching { Instant.parse(scheduled.str("sendAt")) }.getOrNull()
         if (original != null && state.sendAt != original) state.schedule(original)
     }
+    fun hasSavedDraftPointer(): Boolean {
+        if (scheduled != null) return false
+        val pointer = state.savedCopy ?: source.message?.takeIf {
+            source.mode == "draft" && it.str("account_id").isNotBlank() &&
+                it.optLong("uid") > 0 && it.str("folder").isNotBlank()
+        }
+        return pointer != null
+    }
+    fun requestDiscard() {
+        if (scheduled != null || scheduledNoticeBusy || scheduledNotice != null) return
+        if (!enabled || state.busy || state.discarding) return
+        val restored = source.restore != null && (
+            form.to.isNotBlank() || form.cc.isNotBlank() || form.bcc.isNotBlank() ||
+            form.subject.isNotBlank() || form.text.isNotBlank() || form.files.isNotEmpty())
+        if (!state.dirty && !hasSavedDraftPointer() && !restored) {
+            leave()
+            return
+        }
+        deleteDraftConfirm = true
+    }
     fun discardAndClose() {
         discard = false
         if (scheduled != null) {
@@ -572,27 +603,32 @@ fun ComposerScreen(
             } else leave()
             return
         }
-        val pointer = state.savedCopy ?: source.message?.takeIf {
-            source.mode == "draft" && it.str("account_id").isNotBlank() &&
-                it.optLong("uid") > 0 && it.str("folder").isNotBlank()
-        }?.let {
-            json("uid" to it.optLong("uid"), "folder" to it.str("folder"), "account_id" to it.str("account_id"))
-        }
-        if (pointer == null) {
-            leave()
-            return
-        }
-        if (state.busy) return
+        if (state.busy || state.discarding) return
         state.busy = true
+        state.discarding = true
         workScope.launch {
             try {
-                deleteSavedDraft(api, pointer)
-                state.savedCopy = null
+                // A running autosave would recreate or replace the draft after the delete.
+                state.autosaveJob?.join()
+                val pointer = state.savedCopy ?: source.message?.takeIf {
+                    source.mode == "draft" && it.str("account_id").isNotBlank() &&
+                        it.optLong("uid") > 0 && it.str("folder").isNotBlank()
+                }?.let {
+                    json("uid" to it.optLong("uid"), "folder" to it.str("folder"), "account_id" to it.str("account_id"))
+                }
+                if (pointer != null) {
+                    deleteSavedDraft(api, pointer)
+                    state.savedCopy = null
+                }
+                state.discarding = false
                 state.busy = false
                 leave()
             } catch (e: CancellationException) {
+                state.discarding = false
+                state.busy = false
                 throw e
             } catch (_: Exception) {
+                state.discarding = false
                 state.busy = false
                 state.error = tr("임시 메일을 삭제하지 못했습니다. 다시 시도하세요.")
             }
@@ -689,14 +725,14 @@ fun ComposerScreen(
                         hold.exclusive {
                             val saved = if (state.savedCopy != null && !state.dirty && !state.uncertainSave && includeAttachments)
                                 state.savedCopy!!
-                            else state.saveDraft(source, api, resolver, sendForm, includeAttachments, token)
+                            else state.saveDraft(source, api, resolver, sendForm, includeAttachments, token, plaintext)
                             hold.settle()
                             saved
                         }
                     } else {
                         val saved = if (state.savedCopy != null && !state.dirty && !state.uncertainSave && includeAttachments)
                             state.savedCopy!!
-                        else state.saveDraft(source, api, resolver, sendForm, includeAttachments, token)
+                        else state.saveDraft(source, api, resolver, sendForm, includeAttachments, token, plaintext)
                         if (scheduled != null) hold?.settle()
                         saved
                     }
@@ -709,7 +745,7 @@ fun ComposerScreen(
                     }
                     return@launch
                 }
-                val payload = withContext(Dispatchers.Default) { sendForm.payload(source, false, state.savedCopy) }
+                val payload = withContext(Dispatchers.Default) { sendForm.payload(source, false, state.savedCopy, plaintext) }
                 sendForm.attach(payload, false, api, resolver, source, state.draftParts)
                 if (scheduled != null) {
                     val row = JSONObject(scheduled.toString())
@@ -875,8 +911,7 @@ fun ComposerScreen(
             val result = sentResult
             val accountId = state.form.sender?.id.orEmpty()
             onComplete(message)
-            if (mail != null && result != null && result.str("sentFolder").isNotBlank() &&
-                result.str("messageId").isNotBlank() && accountId.isNotBlank()) {
+            if (mail != null && result != null && sentCopyOpenable(result) && accountId.isNotBlank()) {
                 mail.scope.launch {
                     delay(150)
                     mail.snackbar.currentSnackbarData?.dismiss()
@@ -914,8 +949,9 @@ fun ComposerScreen(
     }
     fun applyAi(text: String) {
         cursor.record(form.document)
-        cursor.place(text.length)
-        state.edit(form.copy(document = MailDocument(text)))
+        val next = applyAiResult(text, plaintext)
+        cursor.place(next.text.length)
+        state.edit(form.copy(document = next))
         aiReplacement = null
     }
     if (writing && mail != null) {
@@ -960,7 +996,7 @@ fun ComposerScreen(
     }
     if (quoteEditor) form.quote?.let { quote ->
         RegionEditor(tr("인용문 편집"), quote.html, { quoteEditor = false }) {
-            state.edit(form.copy(quote = if (it.text.isBlank()) null else MailQuote("\n\n" + it.text, it.toHtml())))
+            state.edit(form.copy(quote = if (it.text.isBlank()) null else MailQuote(editedQuoteText(it.text), it.toHtml())))
             quoteEditor = false
         }
     }
@@ -1050,7 +1086,7 @@ fun ComposerScreen(
             onClick = { templateSelection = cursor.selection }) {
             Icon(Icons.Outlined.Description, null, Modifier.size(24.dp))
         }
-        if (mail != null && !api.demo) {
+        if (offerWriting) {
             M3ComposeToolButton(tr("AI 작성 도우미"), enabled = enabled, onClick = { writing = true }) {
                 Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(24.dp))
             }
@@ -1145,10 +1181,8 @@ fun ComposerScreen(
                             }
                             if (scheduled == null) {
                                 IconButton(
-                                    onClick = {
-                                        if (hasDraft) deleteDraftConfirm = true else close()
-                                    },
-                                    enabled = ((enabled && !state.autosaving) || hasDraft)
+                                    onClick = { requestDiscard() },
+                                    enabled = enabled && !state.discarding
                                 ) { Icon(Icons.Outlined.Delete, tr("삭제"), tint = colors.onSurfaceVariant) }
                             }
                             IconButton({ prioritySheet = true }, enabled = enabled) {
@@ -1347,6 +1381,7 @@ fun ComposerScreen(
                         compactHeader = true,
                         onAttach = { picker.launch(arrayOf("*/*")) },
                         signatureControl = signatureToggle,
+                        sourceState = sourceState,
                         composeMoreActions = compactMoreActions
                     )
                 } else {
@@ -1512,15 +1547,15 @@ fun ComposerScreen(
             overflow = false
             templateSelection = cursor.selection
         }
-        if (mail != null && !api.demo) M3ComposeSheetAction(Icons.Outlined.AutoAwesome, tr("AI 작성 도우미"), enabled = enabled) {
+        if (offerWriting) M3ComposeSheetAction(Icons.Outlined.AutoAwesome, tr("AI 작성 도우미"), enabled = enabled) {
             overflow = false
             writing = true
         }
-        if (scheduled == null && (source.mode == "draft" || state.savedCopy != null)) {
+        if (scheduled == null) {
             M3ComposeSheetAction(Icons.Outlined.Delete, tr("임시 메일 삭제"),
-                enabled = enabled && !state.autosaving, danger = true) {
+                enabled = enabled && !state.discarding, danger = true) {
                 overflow = false
-                deleteDraftConfirm = true
+                requestDiscard()
             }
         }
         M3ComposeSheetAction(Icons.Outlined.Save, tr("임시 저장"), enabled = canSave) {
@@ -1558,16 +1593,22 @@ fun ComposerScreen(
             }
         }
     )
-    if (deleteDraftConfirm) AlertDialog(
-        onDismissRequest = { deleteDraftConfirm = false },
-        title = { Text(tr("임시 메일을 삭제할까요?")) },
-        text = { Text(tr("저장한 임시 메일과 작성 중인 내용이 삭제됩니다.")) },
-        confirmButton = { TextButton({
-            deleteDraftConfirm = false
-            discardAndClose()
-        }) { Text(tr("삭제"), color = MaterialTheme.colorScheme.error) } },
-        dismissButton = { TextButton({ deleteDraftConfirm = false }) { Text(tr("취소")) } }
-    )
+    if (deleteDraftConfirm) {
+        val savedPointer = hasSavedDraftPointer()
+        AlertDialog(
+            onDismissRequest = { deleteDraftConfirm = false },
+            title = { Text(if (savedPointer) tr("임시 메일을 삭제할까요?") else tr("작성 중인 메일을 삭제할까요?")) },
+            text = {
+                Text(if (savedPointer) tr("저장한 임시 메일과 작성 중인 내용이 삭제됩니다.")
+                    else tr("작성 중인 내용을 버리고 닫습니다."))
+            },
+            confirmButton = { TextButton({
+                deleteDraftConfirm = false
+                discardAndClose()
+            }) { Text(if (savedPointer) tr("삭제") else tr("변경 버리기"), color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ deleteDraftConfirm = false }) { Text(tr("계속 작성")) } }
+        )
+    }
     if (draftAttachConfirm) {
         val preserveAttachments = draftOverwriteBlocked(source, form) ||
             (scheduled == null && state.saved.files.isNotEmpty() && form.files.isNotEmpty())
@@ -2115,3 +2156,7 @@ private fun RegionEditor(title: String, initial: String, close: () -> Unit, save
         confirmButton = { TextButton({ body?.let(save) }, enabled = body != null) { Text(tr("적용")) } },
         dismissButton = { TextButton(close) { Text(tr("취소")) } })
 }
+
+
+internal fun canOfferWriting(access: JSONObject?, plain: Boolean, sourceEditor: Boolean): Boolean =
+    !plain && !sourceEditor && access?.permitsAi("compose") == true

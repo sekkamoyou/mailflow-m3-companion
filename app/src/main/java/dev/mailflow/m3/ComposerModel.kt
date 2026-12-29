@@ -135,6 +135,7 @@ internal class ComposerSession(val initial: MailForm) {
     var deferredNames by mutableStateOf(false)
     val dirty get() = form != saved
     var busy by mutableStateOf(false)
+    var discarding by mutableStateOf(false)
     var error by mutableStateOf("")
     var completed by mutableStateOf("")
     var deliveryWarning by mutableStateOf("")
@@ -673,7 +674,9 @@ internal data class MailForm(
         return final
     }
 
-    fun payload(seed: ComposeSeed, save: Boolean, savedCopy: JSONObject? = null): JSONObject {
+    fun payload(
+        seed: ComposeSeed, save: Boolean, savedCopy: JSONObject? = null, plaintext: Boolean = false
+    ): JSONObject {
         requireNotNull(sender) { tr("보내는 계정을 선택하세요.") }
         val final = resolvedRecipients(save)
         val recipients = final.to
@@ -683,12 +686,18 @@ internal data class MailForm(
         val data = json(
             "accountId" to sender.id, "to" to JSONArray(recipients), "cc" to JSONArray(copies),
             "bcc" to JSONArray(hidden), "subject" to subject,
-            "body" to if (document.rich) document.toHtml() else text, "bodyIsHtml" to document.rich
+            "body" to if (!plaintext && document.rich) document.toHtml() else text,
+            "bodyIsHtml" to (!plaintext && document.rich)
         )
-        quote?.let { data.put("quotedBody", it.text).put("quotedBodyHtml", it.html) }
+        quote?.let {
+            data.put("quotedBody", it.text)
+            if (!plaintext) data.put("quotedBodyHtml", it.html)
+        }
         if (sender.aliasId.isNotBlank()) data.put("aliasId", sender.aliasId)
         if (!signature) data.put("editedSignature", "")
-        else if (editedSignature != null) data.put("editedSignature", editedSignature)
+        else if (editedSignature != null) data.put(
+            "editedSignature", if (plaintext) plainTextFromHtml(editedSignature) else editedSignature
+        )
         if (!save) data.put("undoSeconds", 0).put("priority", priority)
         val pointer = savedCopy ?: seed.message?.takeIf { seed.mode == "draft" }
         if (pointer != null) {
@@ -728,7 +737,8 @@ internal fun ComposeSeed.initialForm(
     options: List<Sender>,
     blindCopies: JSONArray,
     bodyData: JSONObject? = null,
-    folders: Map<String, List<JSONObject>> = emptyMap()
+    folders: Map<String, List<JSONObject>> = emptyMap(),
+    plaintext: Boolean = false
 ): MailForm {
     restore?.let { return it.form }
     val m = ownMessageRow(message ?: JSONObject())
@@ -778,6 +788,9 @@ internal fun ComposeSeed.initialForm(
     val draftSignature = draftParts.signature
     val content = when {
         draft && raw.isNotBlank() -> MailDocument.fromHtml(draftParts.html)
+        // Mirror ComposeModal's aiTextToHtml load of a plain-text draft in the rich editor;
+        // plain-text mode keeps the raw textarea content as it was.
+        draft && view != null -> applyAiResult(original, plaintext)
         draft -> MailDocument(original)
         else -> MailDocument(text)
     }
@@ -957,7 +970,7 @@ private val attachmentWords = Regex(
 internal fun mentionsAttachment(text: String) = attachmentWords.containsMatchIn(text)
 
 internal fun ComposerSession.autosaveDue(now: Long = System.nanoTime(), minimizing: Boolean = false): Boolean {
-    if (busy || autosaving || uncertainSave || !dirty || form.sender == null || completed.isNotEmpty()) return false
+    if (busy || discarding || autosaving || uncertainSave || !dirty || form.sender == null || completed.isNotEmpty()) return false
     if (form.document.needsReview) return false
     val sinceSave = (now - lastSaveAt) / 1_000_000
     val sinceEdit = (now - lastEditAt) / 1_000_000
@@ -967,13 +980,14 @@ internal fun ComposerSession.autosaveDue(now: Long = System.nanoTime(), minimizi
 internal suspend fun ComposerSession.saveDraft(
     seed: ComposeSeed, api: MailApi, resolver: ContentResolver, snapshot: MailForm,
     includeAttachments: Boolean = false,
-    scheduledToken: String = seed.message?.takeIf { seed.mode == "scheduled" }?.str("editToken").orEmpty()
+    scheduledToken: String = seed.message?.takeIf { seed.mode == "scheduled" }?.str("editToken").orEmpty(),
+    plaintext: Boolean = false
 ): JSONObject {
     if (!includeAttachments && (draftOverwriteBlocked(seed, snapshot) ||
             (seed.mode != "scheduled" && saved.files.isNotEmpty() && snapshot.files.isNotEmpty()))) {
         error(tr("첨부파일이 있는 기존 임시 메일은 본문만 저장할 수 없습니다. 첨부를 포함해 저장하거나 첨부를 해제하세요."))
     }
-    val data = withContext(Dispatchers.Default) { snapshot.payload(seed, true, savedCopy) }
+    val data = withContext(Dispatchers.Default) { snapshot.payload(seed, true, savedCopy, plaintext) }
     if (includeAttachments) snapshot.attach(data, true, api, resolver, seed, draftParts)
     val scheduled = seed.message?.takeIf { seed.mode == "scheduled" }
     if (scheduled != null) data.put("fromScheduled", json("id" to scheduled.id, "editToken" to scheduledToken))

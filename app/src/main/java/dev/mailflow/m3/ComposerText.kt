@@ -41,6 +41,17 @@ internal fun safeMailLink(value: String): Boolean {
     }
 }
 
+// Reopening the quote editor must not add another leading blank line on every save.
+internal fun editedQuoteText(text: String): String {
+    val body = text.trimStart('\n')
+    return if (body.isBlank()) "" else "\n\n$body"
+}
+
+// Rich compose applies the web aiTextToHtml conversion; plain-text mode keeps the existing
+// plain document (its line structure is still lost, as before).
+internal fun applyAiResult(text: String, plaintext: Boolean): MailDocument =
+    if (plaintext) MailDocument(text) else MailDocument.fromHtml(aiTextToHtml(text))
+
 // Web behavior: a link without a scheme gets https://, while unsafe or malformed links fail.
 internal fun normalizeMailLink(raw: String): String? {
     val value = raw.trim()

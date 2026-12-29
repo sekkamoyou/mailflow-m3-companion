@@ -34,6 +34,22 @@ internal data class SendOutcome(
 internal val ComposerSession.isDeliveryPending: Boolean
     get() = sendPhase == SendPhase.PENDING || sendPhase == SendPhase.DELIVERING
 
+// A failed autosave stays retryable: the timer rule keeps using the last successful save time,
+// so the next due tick retries instead of waiting a full interval after the failure.
+internal fun ComposerSession.noteAutosaveFailure(message: String) {
+    autosaveError = message
+}
+
+internal fun ComposerSession.noteAutosaveSuccess(now: Long = System.nanoTime()) {
+    autosaveError = ""
+    lastSaveAt = now
+}
+
+// A missing Sent copy has no message to open, so the completion snackbar must not offer View.
+internal fun sentCopyOpenable(result: JSONObject?): Boolean =
+    result != null && result.optBoolean("sentCopySaved", true) &&
+        result.str("sentFolder").isNotBlank() && result.str("messageId").isNotBlank()
+
 internal fun ComposerSession.deliveryStatusText(): String? = when {
     !isDeliveryPending -> null
     undoRemaining > 0 -> tr("{1}초 후 전송", undoRemaining)
@@ -231,7 +247,7 @@ internal fun notifyMinimizedSendResult(
     mail.scope.launch {
         if (mail.composing != null) return@launch
         mail.snackbar.currentSnackbarData?.dismiss()
-        val canView = result != null && result.str("sentFolder").isNotBlank() && result.str("messageId").isNotBlank()
+        val canView = sentCopyOpenable(result)
         val action = mail.snackbar.showSnackbar(
             message,
             actionLabel = if (canView) tr("보기") else null,
