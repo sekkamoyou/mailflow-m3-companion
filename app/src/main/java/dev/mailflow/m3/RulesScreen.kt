@@ -1,18 +1,28 @@
 package dev.mailflow.m3
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -35,17 +45,86 @@ internal fun ruleConditionForField(condition: RuleCondition, field: String): Rul
     return RuleCondition(field = field, operator = operator, value = value, header = header)
 }
 
+internal fun reorderedRules(rules: List<JSONObject>, from: Int, to: Int): List<JSONObject> {
+    if (from !in rules.indices || to !in rules.indices || from == to) return rules
+    return rules.toMutableList().apply { add(to, removeAt(from)) }
+}
+
+/** Final id order after dropping [dragged] before or after [target]; null when no move applies. */
+internal fun ruleReorderIds(ids: List<String>, dragged: String, target: String, after: Boolean): List<String>? {
+    if (dragged == target || dragged !in ids || target !in ids) return null
+    val rest = ids.filterNot { it == dragged }
+    val pivot = rest.indexOf(target)
+    if (pivot < 0) return null
+    return rest.toMutableList().apply { add(pivot + if (after) 1 else 0, dragged) }
+}
+
+internal fun ruleMovedByIds(rules: List<JSONObject>, ids: List<String>): List<JSONObject> {
+    val byId = rules.associateBy { it.id }
+    return ids.mapNotNull { byId[it] }
+}
+
+internal class RuleDragState {
+    var dragId by mutableStateOf<String?>(null)
+        private set
+    var dragY by mutableFloatStateOf(0f)
+        private set
+    var dropTarget by mutableStateOf<Pair<String, Boolean>?>(null)
+        private set
+    val bounds = mutableStateMapOf<String, Rect>()
+    var order: List<String> = emptyList()
+
+    fun start(id: String, y: Float) {
+        dragId = id
+        dragY = y
+        dropTarget = null
+    }
+
+    fun move(deltaY: Float) {
+        val dragged = dragId ?: return
+        dragY += deltaY
+        val target = order.firstOrNull { id ->
+            id != dragged && bounds[id]?.let { rect -> dragY >= rect.top && dragY <= rect.bottom } == true
+        }
+        dropTarget = target?.let { id ->
+            val rect = bounds.getValue(id)
+            id to (dragY > rect.center.y)
+        }
+    }
+
+    fun clear() {
+        dragId = null
+        dragY = 0f
+        dropTarget = null
+    }
+}
+
 @Composable
 fun RulesScreen(mail: Mailbox, back: () -> Unit, sender: String = "") {
     val work = rememberRuleWork(mail)
     val run = remember(mail) { RuleRun.tracker(mail) }
     LaunchedEffect(mail) { RuleRun.bind(mail) }
+    val initialEntry = LocalSettingsEntry.current
     var rules by remember { mutableStateOf(emptyList<JSONObject>()) }
     var draft by remember { mutableStateOf(ruleFormForSender(sender, GtdRulePrefill.nameFor(sender)).takeIf { sender.isNotBlank() }) }
-    var sieve by remember { mutableStateOf(false) }
+    var sieve by rememberSaveable { mutableStateOf(initialEntry == "rules-sieve") }
+    var runFocus by rememberSaveable { mutableStateOf(initialEntry == "rules-run") }
     var scope by remember { mutableStateOf("") }
+    val scroll = rememberScrollState()
+    val drag = remember { RuleDragState() }
     suspend fun load() { rules = (mail.api.request("GET", "/rules") as JSONArray).objects() }
-    LaunchedEffect(mail) { work.attempt { load() } }
+    LaunchedEffect(mail, sieve) { if (!sieve) work.attempt { load() } }
+    SideEffect { drag.order = rules.map { it.id } }
+    LaunchedEffect(runFocus, rules.size, work.busy) {
+        if (!runFocus || work.busy) return@LaunchedEffect
+        var frames = 0
+        while (scroll.maxValue == Int.MAX_VALUE && frames < 20) {
+            withFrameNanos { }
+            frames++
+        }
+        if (scroll.maxValue != Int.MAX_VALUE) scroll.scrollTo(scroll.maxValue)
+        runFocus = false
+    }
 
     if (sieve) {
         SieveScreen(mail) { sieve = false }
@@ -59,13 +138,33 @@ fun RulesScreen(mail: Mailbox, back: () -> Unit, sender: String = "") {
         return
     }
 
-    fun reorder(from: Int, to: Int) = work.run {
-        val next = rules.toMutableList().apply { add(to, removeAt(from)) }
-        mail.api.request("PATCH", "/rules/reorder", json("ids" to JSONArray(next.map { it.id })))
+    fun applyOrder(next: List<JSONObject>) {
+        if (work.busy || next == rules) return
+        val before = rules
         rules = next
+        work.run {
+            try {
+                mail.api.request("PATCH", "/rules/reorder", json("ids" to JSONArray(next.map { it.id })))
+            } catch (e: CancellationException) {
+                rules = before
+                throw e
+            } catch (e: Exception) {
+                rules = before
+                throw e
+            }
+        }
+    }
+    fun reorder(from: Int, to: Int) = applyOrder(reorderedRules(rules, from, to))
+    fun finishRuleDrag() {
+        val dragged = drag.dragId
+        val target = drag.dropTarget
+        drag.clear()
+        if (dragged == null || target == null || work.busy) return
+        val nextIds = ruleReorderIds(rules.map { it.id }, dragged, target.first, target.second) ?: return
+        applyOrder(ruleMovedByIds(rules, nextIds))
     }
 
-    RulePanel(tr("메일 규칙"), work, back, actions = {
+    RulePanel(tr("메일 규칙"), work, back, scrollState = scroll, actions = {
         IconButton({ work.run { load() } }, enabled = !work.busy) { Icon(Icons.Outlined.Refresh, tr("새로고침")) }
         IconButton({ draft = RuleForm() }, enabled = !work.busy) { Icon(Icons.Outlined.Add, tr("규칙 추가")) }
     }) {
@@ -84,16 +183,48 @@ fun RulesScreen(mail: Mailbox, back: () -> Unit, sender: String = "") {
         rules.forEachIndexed { index, row ->
             key(row.id) {
                 val rule = remember(row) { RuleForm(row) }
-                OutlinedCard(onClick = { draft = rule }, modifier = Modifier.fillMaxWidth(), enabled = !work.busy) {
+                val dropHere = drag.dropTarget?.takeIf { it.first == rule.id }
+                Column(Modifier.fillMaxWidth().onGloballyPositioned { drag.bounds[rule.id] = it.boundsInRoot() }) {
+                    if (dropHere?.second == false) {
+                        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.primary, thickness = 2.dp)
+                    }
+                    OutlinedCard(onClick = { draft = rule }, modifier = Modifier.fillMaxWidth(), enabled = !work.busy) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        DirectorySwitch(rule.name, rule.enabled, !work.busy) { enable ->
-                            val next = rule.copy(enabled = enable)
-                            val update: suspend () -> Unit = {
-                                val saved = mail.api.request("PUT", "/rules/${encode(rule.id)}", next.payload()) as JSONObject
-                                rules = rules.map { if (it.id == rule.id) saved else it }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (rules.size > 1) {
+                                Box(
+                                    Modifier.size(32.dp)
+                                        .pointerInput(rule.id) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    drag.start(rule.id, drag.bounds[rule.id]?.center?.y ?: 0f)
+                                                },
+                                                onDrag = { change, amount ->
+                                                    change.consume()
+                                                    drag.move(amount.y)
+                                                },
+                                                onDragEnd = { finishRuleDrag() },
+                                                onDragCancel = { finishRuleDrag() }
+                                            )
+                                        }
+                                        .semantics { contentDescription = tr("끌어서 규칙 순서 변경") },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Outlined.DragIndicator, null, Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .4f))
+                                }
                             }
-                            if (next.warning.isEmpty()) work.run(update)
-                            else work.ask(tr("규칙을 사용할까요?"), next.warning, tr("사용"), update)
+                            Box(Modifier.weight(1f)) {
+                                DirectorySwitch(rule.name, rule.enabled, !work.busy) { enable ->
+                                    val next = rule.copy(enabled = enable)
+                                    val update: suspend () -> Unit = {
+                                        val saved = mail.api.request("PUT", "/rules/${encode(rule.id)}", next.payload()) as JSONObject
+                                        rules = rules.map { if (it.id == rule.id) saved else it }
+                                    }
+                                    if (next.warning.isEmpty()) work.run(update)
+                                    else work.ask(tr("규칙을 사용할까요?"), next.warning, tr("사용"), update)
+                                }
+                            }
                         }
                         Text(mail.ruleAccounts()[rule.account].orEmpty(), style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary)
@@ -141,6 +272,10 @@ fun RulesScreen(mail: Mailbox, back: () -> Unit, sender: String = "") {
                             }, enabled = !work.busy) { Icon(Icons.Outlined.Delete, tr("규칙 삭제")) }
                         }
                     }
+                    }
+                    if (dropHere?.second == true) {
+                        HorizontalDivider(Modifier.padding(vertical = 2.dp), color = MaterialTheme.colorScheme.primary, thickness = 2.dp)
+                    }
                 }
             }
         }
@@ -153,15 +288,13 @@ fun RulesScreen(mail: Mailbox, back: () -> Unit, sender: String = "") {
                     tr("{1}의 받은편지함에 적용됩니다. 메일이 이동, 삭제 또는 전달될 수 있습니다.", mail.ruleAccounts()[scope]), tr("실행")) {
                     RuleRun.bind(mail)
                     RuleRun.start(mail)
-                    work.run {
-                        try {
-                            mail.api.request("POST", "/rules/run", if (scope.isEmpty()) JSONObject() else json("accountId" to scope))
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            run.failed("")
-                            throw e
-                        } catch (e: Exception) {
-                            run.failed(ruleRunFailure(e))
-                        }
+                    try {
+                        mail.api.request("POST", "/rules/run", if (scope.isEmpty()) JSONObject() else json("accountId" to scope))
+                    } catch (e: CancellationException) {
+                        run.failed("")
+                        throw e
+                    } catch (e: Exception) {
+                        run.failed(ruleRunFailure(e))
                     }
                 }
             }, enabled = !work.busy && !run.running && rules.any { it.optBoolean("enabled") }) {

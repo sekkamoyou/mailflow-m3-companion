@@ -34,8 +34,11 @@ internal data class RuleCondition(
             return out
         }
         require(operator in ruleOperators) { tr("비교 방식을 선택하세요.") }
-        if (operator == "regex" && dangerousRuleRegex(value)) {
-            throw IllegalArgumentException(tr("정규식이 올바르지 않거나 너무 복잡합니다."))
+        if (operator == "regex") {
+            require(field == "header") { tr("정규식은 헤더 조건에서만 사용할 수 있습니다.") }
+            if (dangerousRuleRegex(value)) {
+                throw IllegalArgumentException(tr("정규식이 올바르지 않거나 너무 복잡합니다."))
+            }
         }
         out.put("operator", operator)
         if (field == "header") {
@@ -102,6 +105,23 @@ internal fun ruleFolderOptions(folders: List<JSONObject>?): Map<String, String> 
     folders.orEmpty().filter { it.str("path").isNotBlank() && !it.str("path").equals("INBOX", true) }
         .associate { it.str("path") to ruleFolderLabel(it) }
 
+// The editor mirrors the web openEdit step: keep the first destination action only and drop
+// a stored Move when the rule no longer has an account to resolve its folder path.
+internal fun storedRuleActions(account: String, rows: List<JSONObject>): Map<String, String> {
+    var destinationSeen = false
+    val actions = linkedMapOf<String, String>()
+    for (row in rows) {
+        val type = row.str("type")
+        if (type in destinations) {
+            if (destinationSeen) continue
+            destinationSeen = true
+        }
+        if (type == "move" && account.isBlank()) continue
+        actions[type] = row.str("value")
+    }
+    return actions
+}
+
 internal data class RuleForm(
     val id: String = "",
     val name: String = "",
@@ -117,7 +137,7 @@ internal data class RuleForm(
         row.optJSONArray("conditions")?.objects().orEmpty().map {
             RuleCondition(it.str("field"), it.str("operator").ifBlank { "contains" }, it.str("value"), it.str("headerName"))
         },
-        row.optJSONArray("actions")?.objects().orEmpty().associate { it.str("type") to it.str("value") },
+        storedRuleActions(row.str("account_id"), row.optJSONArray("actions")?.objects().orEmpty()),
         row.optBoolean("enabled", true), row.optBoolean("stop_processing")
     )
 

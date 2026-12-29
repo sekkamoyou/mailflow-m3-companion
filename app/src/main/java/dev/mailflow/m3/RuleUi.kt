@@ -1,5 +1,6 @@
 package dev.mailflow.m3
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -260,6 +261,7 @@ internal fun rememberRuleWork(mail: Mailbox): RuleWork {
 internal fun RulePanel(
     title: String, work: RuleWork, back: () -> Unit,
     dirty: Boolean = false,
+    scrollState: ScrollState = rememberScrollState(),
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -282,7 +284,7 @@ internal fun RulePanel(
             }
             Column(
                 Modifier.widthIn(max = 720.dp).fillMaxWidth().weight(1f)
-                    .verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                    .verticalScroll(scrollState).padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 content = content
             )
