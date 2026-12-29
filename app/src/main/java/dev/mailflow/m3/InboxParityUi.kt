@@ -849,6 +849,225 @@ internal fun InboxAccountSection(
     if (creating) InboxCreateFolderDialog(mail, id) { creating = false }
 }
 
+// ── Sidebar favorites with drag order and inline rename (IN-030/031) ────────
+
+@Stable
+private class InboxFavoriteDragState {
+    var dragKey by mutableStateOf<String?>(null)
+        private set
+    var dragY by mutableFloatStateOf(0f)
+        private set
+    var startY = 0f
+        private set
+    val bounds = mutableStateMapOf<String, Rect>()
+
+    fun start(key: String, y: Float) {
+        dragKey = key
+        dragY = y
+        startY = y
+    }
+
+    fun move(delta: Float) {
+        if (dragKey != null) dragY += delta
+    }
+
+    fun clear() {
+        dragKey = null
+        dragY = 0f
+        startY = 0f
+    }
+
+    fun insertionIndex(keys: List<String>, draggedKey: String, rowHeight: Float): Int {
+        val others = keys.filter { it != draggedKey }
+        if (others.isNotEmpty() && others.all { bounds[it] != null }) {
+            return others.count { key -> dragY > bounds.getValue(key).center.y }
+        }
+        val original = keys.indexOf(draggedKey).coerceAtLeast(0)
+        val rows = ((dragY - startY) / rowHeight.coerceAtLeast(1f)).roundToInt()
+        return (original + rows).coerceIn(0, others.size)
+    }
+}
+
+@Composable
+internal fun InboxFavoriteRows(
+    mail: Mailbox,
+    favorites: List<JSONObject>,
+    activeAccounts: List<JSONObject>,
+    view: MailQuery,
+    close: () -> Unit
+) {
+    if (favorites.isEmpty()) return
+    val colors = MaterialTheme.colorScheme
+    val keys = favorites.map(::inboxFavoriteKey)
+    val drag = remember(mail) { InboxFavoriteDragState() }
+    var renamingKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var renameValue by rememberSaveable { mutableStateOf("") }
+    val renameFocus = remember { FocusRequester() }
+    LaunchedEffect(renamingKey) {
+        if (renamingKey != null) runCatching { renameFocus.requestFocus() }
+    }
+    LaunchedEffect(keys) {
+        if (drag.dragKey != null && drag.dragKey !in keys) drag.clear()
+    }
+    fun saveLabel(favorite: JSONObject) {
+        val target = inboxFavoriteKey(favorite)
+        val next = favorites.map {
+            if (inboxFavoriteKey(it) == target) inboxFavoriteWithLabel(it, renameValue) else it
+        }
+        mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
+        renamingKey = null
+    }
+    fun moveFavorite(key: String, delta: Int) {
+        val from = keys.indexOf(key)
+        if (from < 0) return
+        val target = (from + delta).coerceIn(0, keys.lastIndex)
+        if (target == from) return
+        val next = inboxReorderFavorites(favorites, key, target) ?: return
+        mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
+    }
+    favorites.forEach { favorite ->
+        val key = inboxFavoriteKey(favorite)
+        val accountId = favorite.str("accountId")
+        val path = favorite.str("path")
+        val owner = activeAccounts.find { it.id == accountId }
+        val folderRow = mail.folders[accountId].orEmpty().firstOrNull { it.str("path") == path }
+        val title = favorite.str("label").ifBlank { inboxFolderDisplayName(folderRow, owner, path) }
+        val badge = folderRow?.let { inboxFolderBadgeFor(it, owner) }
+        val selected = view.account == accountId && view.folder == path
+        val renaming = renamingKey == key
+        val showHandle = favorites.size >= 2
+        val index = keys.indexOf(key)
+        val handleCoordinates = remember(key) { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+        val rowHeightPx = with(LocalDensity.current) { 48.dp.toPx() }
+        Column(Modifier.fillMaxWidth().onGloballyPositioned { drag.bounds[key] = it.boundsInRoot() }) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(if (selected) colors.secondaryContainer else Color.Transparent)
+                    .then(if (renaming) Modifier else Modifier.clickable {
+                        close()
+                        mail.navigate(MailQuery(accountId, path))
+                    })
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (showHandle && !renaming) {
+                    Box(
+                        Modifier.size(48.dp).pointerInput(key) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                var dragging = false
+                                var accumulated = 0f
+                                var lastY = down.position.y
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (dragging) {
+                                            change.consume()
+                                            val dragged = drag.dragKey
+                                            if (dragged != null) {
+                                                val index = drag.insertionIndex(keys, dragged, rowHeightPx)
+                                                val next = inboxReorderFavorites(favorites, dragged, index)
+                                                if (next != null) {
+                                                    mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
+                                                }
+                                            }
+                                            drag.clear()
+                                        }
+                                        break
+                                    }
+                                    val dy = change.position.y - lastY
+                                    lastY = change.position.y
+                                    if (!dragging) {
+                                        accumulated += dy
+                                        if (kotlin.math.abs(accumulated) >= viewConfiguration.touchSlop) {
+                                            dragging = true
+                                            val rootY = handleCoordinates[0]?.localToRoot(down.position)?.y
+                                                ?: drag.bounds[key]?.center?.y ?: 0f
+                                            drag.start(key, rootY)
+                                            drag.move(accumulated)
+                                            change.consume()
+                                        }
+                                    } else {
+                                        drag.move(dy)
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        }.onGloballyPositioned { handleCoordinates[0] = it }.semantics {
+                            contentDescription = tr("{1} 즐겨찾기 순서 변경", title)
+                            customActions = buildList {
+                                if (index > 0) add(CustomAccessibilityAction(tr("위로 이동")) {
+                                    moveFavorite(key, -1)
+                                    true
+                                })
+                                if (index >= 0 && index < favorites.lastIndex) add(CustomAccessibilityAction(tr("아래로 이동")) {
+                                    moveFavorite(key, 1)
+                                    true
+                                })
+                            }
+                        },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.DragIndicator, null, Modifier.size(16.dp),
+                            tint = colors.onSurfaceVariant.copy(alpha = .6f))
+                    }
+                } else if (showHandle) {
+                    Spacer(Modifier.width(48.dp))
+                }
+                Icon(Icons.Outlined.BookmarkBorder, null, Modifier.size(20.dp),
+                    tint = if (selected) colors.primary else colors.onSurfaceVariant)
+                Spacer(Modifier.width(8.dp))
+                if (renaming) {
+                    OutlinedTextField(
+                        value = renameValue,
+                        onValueChange = { renameValue = it },
+                        modifier = Modifier.weight(1f).focusRequester(renameFocus),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        placeholder = { Text(tr("즐겨찾기 이름")) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { saveLabel(favorite) })
+                    )
+                    IconButton({ saveLabel(favorite) }, Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Check, tr("저장"), Modifier.size(18.dp))
+                    }
+                    IconButton({ renamingKey = null }, Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Close, tr("취소"), Modifier.size(18.dp))
+                    }
+                } else {
+                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (selected) colors.onSecondaryContainer else colors.onSurface)
+                    if (badge != null && badge.text.isNotBlank()) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = Color.Transparent,
+                            contentColor = colors.onSurfaceVariant,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                            modifier = Modifier.semantics {
+                                contentDescription = badge.description.ifBlank { badge.text }
+                            }
+                        ) {
+                            Text(badge.text, Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                style = MaterialTheme.typography.labelSmall)
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    IconButton({
+                        renamingKey = key
+                        renameValue = favorite.str("label").ifBlank { title }
+                    }, Modifier.size(32.dp)) {
+                        Icon(Icons.Outlined.Edit, tr("{1} 즐겨찾기 이름 변경", title), Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ── Sidebar content shared by the drawer and fixed left pane ────────────────
 
 @Composable
@@ -960,12 +1179,7 @@ internal fun InboxSidebarContent(
                 mail.page = Page.SCHEDULED
             }
         )
-        favoriteFolders(mail).forEach { favorite ->
-            val accountId = favorite.str("accountId")
-            val path = favorite.str("path")
-            item(favorite.str("label").ifBlank { folderName(path) }, Icons.Outlined.BookmarkBorder,
-                view.account == accountId && view.folder == path) { mail.navigate(MailQuery(accountId, path)) }
-        }
+        InboxFavoriteRows(mail, favoriteFolders(mail), activeAccounts, view, close)
         activeAccounts.forEach { account ->
             key(account.id) { InboxAccountSection(mail, account, controller, close) }
         }
