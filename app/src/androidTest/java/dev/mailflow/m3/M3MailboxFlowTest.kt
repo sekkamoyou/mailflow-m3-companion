@@ -1,5 +1,6 @@
 package dev.mailflow.m3
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import org.junit.Before
@@ -14,7 +15,9 @@ class M3MailboxFlowTest {
 
     @Before fun sample() {
         ui.waitUntil(10000) { ui.onAllNodesWithText("샘플 편지함 둘러보기").fetchSemanticsNodes().isNotEmpty() }
-        text("샘플 편지함 둘러보기").performScrollTo().assertIsDisplayed().performClick()
+        // Keep the visibility check, but avoid a coordinate tap during activity/IME transitions.
+        text("샘플 편지함 둘러보기").performScrollTo().assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.OnClick)
         ui.waitUntil(10000) { text("디자인 검토 일정").isDisplayed() }
     }
 
