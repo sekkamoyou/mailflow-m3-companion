@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -608,16 +609,16 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= SETTINGS_WIDE_BREAKPOINT_DP.dp
         if (wide) {
-            Box(
+            BoxWithConstraints(
                 Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
                     .systemBarsPadding().padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth()
-                        .widthIn(max = SETTINGS_PANEL_MAX_WIDTH_DP.dp)
-                        .fillMaxHeight(0.82f)
-                        .heightIn(max = SETTINGS_PANEL_MAX_HEIGHT_DP.dp),
+                    modifier = Modifier.widthIn(max = SETTINGS_PANEL_MAX_WIDTH_DP.dp)
+                        .fillMaxWidth()
+                        .height(minOf(maxHeight * 0.82f, SETTINGS_PANEL_MAX_HEIGHT_DP.dp))
+                        .semantics { paneTitle = tr("설정") },
                     shape = RoundedCornerShape(28.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
