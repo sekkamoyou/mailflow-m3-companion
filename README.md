@@ -27,6 +27,14 @@ You can explore the sample inbox offline. For live mail, enter the HTTPS address
 
 This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and real-time delivery depends on the server and the chosen notification provider.
 
+## Local changes for 0.5.0-alpha.4
+
+With at least two enabled accounts, open the menu beside **All Inboxes** in the navigation drawer or pinned sidebar. Choose a combined view for inboxes, sent mail, drafts or archives. The same row opens the selected view. The unread badge belongs to All Inboxes. A single account opens its folder list by default unless you previously collapsed it.
+
+Enable global categorization in **Settings → Categories** to show category tabs in All Inboxes. An individual account can also enable categories for its own inbox. The small number is the total and the filled badge counts unread messages. With GTD enabled, its sections follow the categories in the same strip. Swipe horizontally or use the arrows on larger screens. Search hides the strip until you return to the inbox.
+
+On phones, the profile menu at the bottom of the drawer includes settings and external image controls. The sample mailbox has one account, so it shows individual folders. The combined view menu requires two enabled accounts.
+
 ## Local changes for 0.5.0-alpha.3
 
 The reader now preserves nested tables, responsive styles, inline pictures and styled links. You can zoom in and scroll wide messages. Use the plain text option to switch views. Searching inside a message temporarily uses the native text layout, then restores the formatted body when you clear the query.
