@@ -20,6 +20,10 @@ internal fun ssoOnlyMfaLocked(settings: JSONObject, providers: JSONArray?): Bool
     settingBool(settings, "internal_auth_disabled") &&
         providers?.objects()?.any { it.optBoolean("enabled") } == true
 
+internal fun mfaDeviceTrustNote(): String = tr(
+    "2단계 인증을 다시 요구하기 전까지 인증된 기기를 신뢰할 기간입니다. 2단계 인증이 필수인지와 관계없이 모든 2단계 인증 로그인에 적용됩니다."
+)
+
 // Never return the full settings object to the server or expose its unrelated credentials.
 internal fun loginRatePatch(attempts: String, minutes: String): JSONObject {
     val max = attempts.toIntOrNull()
@@ -116,6 +120,7 @@ internal fun AdminPolicy(mail: Mailbox, back: () -> Unit) {
                 AdminChoice(tr("기기 신뢰 기간"), period,
                     mapOf("never" to tr("신뢰 안 함"), "7d" to tr("7일"), "30d" to tr("30일"), "permanent" to tr("영구")),
                     ready) { period = it }
+                AdminNote(mfaDeviceTrustNote())
                 FilledTonalButton({
                     save(tr("인증 정책 저장"), tr("필수 인증을 켜면 새 정책을 충족하지 않는 API 토큰이 폐기될 수 있습니다.")) {
                         JSONObject().apply {

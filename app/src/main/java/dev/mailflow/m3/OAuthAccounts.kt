@@ -33,7 +33,7 @@ private val accountIdFormat = Regex("""(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-
 internal fun providerLoginUrl(
     origin: String, owner: String, provider: String, repair: String?, reference: String? = null
 ): String {
-    require(provider == "google" || provider == "microsoft")
+    requireBrowserOAuthProvider(provider)
     require(owner.isNotBlank())
     require(repair == null || accountIdFormat.matches(repair))
     require(reference == null || oauthResultReferencePattern.matches(reference))
@@ -193,6 +193,7 @@ internal suspend fun settleBrowserSignIn(
     reference: String? = null, pollDelayMs: Long = 250, pollAttempts: Int = 12,
     canInferNewAccount: Boolean = true
 ): BrowserSignInOutcome {
+    requireBrowserOAuthProvider(provider)
     fun outcomeFor(value: JSONObject): BrowserSignInOutcome? {
         if (value.str("error").isNotEmpty()) {
             val wrong = trustedWrongAccount(value, repairId != null)
@@ -213,10 +214,11 @@ internal suspend fun settleBrowserSignIn(
     if (reference != null && oauthResultReferencePattern.matches(reference)) {
         var attempts = 0
         while (true) {
-            val reply = runCatching {
+            val reply = try {
                 api.request("POST", "/oauth/android/result/consume",
                     oauthResultConsumeBody(reference, provider, repairId)) as? JSONObject
-            }.getOrNull()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
             if (reply == null) break // endpoint unavailable -> legacy/account fallback
             when (reply.str("status")) {
                 "done" -> {
@@ -238,11 +240,14 @@ internal suspend fun settleBrowserSignIn(
         }
     }
 
-    val legacy = runCatching { api.request("GET", "/oauth/result") as? JSONObject }
-        .getOrNull()?.optJSONObject("result")
+    val legacy = (try { api.request("GET", "/oauth/result") as? JSONObject }
+    catch (e: CancellationException) { throw e }
+    catch (_: Exception) { null })?.optJSONObject("result")
     if (legacy != null) outcomeFor(legacy)?.let { return it }
 
-    val accounts = runCatching { (api.request("GET", "/accounts") as JSONArray).objects() }.getOrDefault(emptyList())
+    val accounts = try { (api.request("GET", "/accounts") as JSONArray).objects() }
+    catch (e: CancellationException) { throw e }
+    catch (_: Exception) { emptyList() }
     val target = if (repairId != null) accounts.find { it.str("id") == repairId }
     else if (canInferNewAccount) accounts.find { it.str("id") !in beforeIds && it.str("oauth_provider").equals(provider, true) }
     else null
@@ -299,6 +304,12 @@ internal fun OAuthBrowserLauncher(
             try {
                 val remote = api as? HttpMailApi
                     ?: error(tr("메일 서버에 로그인하면 계정을 연결할 수 있습니다."))
+                val origin = requireCompanionOrigin(remote.origin)
+                requireBrowserOAuthProvider(provider)
+                when (api.androidAuthSupport(origin)) {
+                    AndroidAuthSupport.SUPPORTED -> Unit
+                    AndroidAuthSupport.UNSUPPORTED -> error(androidBrowserOAuthUnsupportedMessage(provider))
+                }
                 val me = api.request("GET", "/auth/me") as JSONObject
                 val user = me.optJSONObject("user") ?: error(tr("로그인 정보를 확인할 수 없습니다."))
                 val owner = user.str("id")
@@ -308,10 +319,11 @@ internal fun OAuthBrowserLauncher(
                 snapshotTaken = true
                 // Optional one-time outcome reference; an older/unavailable server simply falls
                 // back to the legacy browser-open URL and account-list inspection.
-                val started = runCatching {
+                val started = try {
                     api.request("POST", "/oauth/android/result/start",
                         oauthResultStartBody(provider, repairId)) as? JSONObject
-                }.getOrNull()
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
                 val reference = oauthResultReference(started)
                 activeReference = reference
                 val url = providerLoginUrl(remote.origin, owner, provider, repairId, reference)

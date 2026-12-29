@@ -244,6 +244,10 @@ fun SignInScreen(vm: MailViewModel) {
             if (stage == SignIn.EMAIL) TextButton(vm::resend, enabled = !vm.busy) { Text(tr("인증 코드 다시 보내기")) }
             if (login || ssoOnly) {
                 Spacer(Modifier.height(10.dp))
+                if (login) policy?.ssoMatchGuidance()?.let { guidance ->
+                    Text(guidance, field, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 policy?.providers?.forEach { provider ->
                     Button({ browser(provider.slug) }, field.heightIn(min = 48.dp), enabled = !vm.busy) {
                         Text(tr("{1} 로그인", provider.name))

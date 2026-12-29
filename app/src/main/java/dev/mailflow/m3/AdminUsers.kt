@@ -430,6 +430,8 @@ internal val adminEventNames get() = mapOf(
     "identity_unlinked" to tr("통합 로그인 연결 해제"),
     "api_token_created" to tr("API 토큰 생성"), "api_token_revoked" to tr("API 토큰 폐기"),
     "api_token_auth_fail" to tr("API 토큰 인증 실패"), "admin_sign_in_code" to tr("로그인 코드 발급"),
+    "sso_match_refused" to tr("SSO 로그인 거부됨: 사용자 이름이 확인되지 않음"),
+    "admin_username_confirm" to tr("SSO용 사용자 이름 확인됨"),
     "android_login" to tr("Android 로그인"), "carddav_auth_fail" to tr("CardDAV 인증 실패")
 )
 

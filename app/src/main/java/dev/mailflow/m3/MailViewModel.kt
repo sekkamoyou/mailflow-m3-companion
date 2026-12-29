@@ -294,9 +294,16 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startBrowserLogin(provider: String? = null, open: (String) -> Unit) = attempt {
         val origin = serverOrigin(server)
-        require(provider == null || policy?.providers?.any { it.slug == provider } == true)
-        val check = HttpMailApi(origin).request("GET", "/auth/android") as JSONObject
-        check(check.str("pkce") == "S256") { tr("Android 로그인을 지원하는 MailFlow M3 서버로 업데이트하세요.") }
+        val current = policy?.takeIf { it.origin == origin }
+        require(provider == null || current?.providers?.any { it.slug == provider } == true) {
+            tr("지원하지 않는 통합 로그인 제공자입니다.")
+        }
+        val api = HttpMailApi(origin)
+        when (api.androidAuthSupport(origin)) {
+            AndroidAuthSupport.SUPPORTED -> Unit
+            AndroidAuthSupport.UNSUPPORTED ->
+                throw IllegalStateException(androidPkceUnsupportedMessage(current?.ssoOnly != true))
+        }
         val pending = BrowserLogin(origin, provider)
         browserLogin = pending
         server = origin

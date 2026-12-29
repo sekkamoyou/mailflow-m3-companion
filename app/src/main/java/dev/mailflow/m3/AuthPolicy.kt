@@ -77,6 +77,17 @@ internal fun newPasswordCheck(password: String, confirmation: String = password)
     require(password == confirmation) { tr("비밀번호가 일치하지 않습니다.") }
 }
 
+// First-time SSO matching can be refused until an administrator confirms the account
+// username. Tell the user the safe path instead of implying an automatic or bypass route.
+internal fun AuthPolicy.ssoMatchGuidance(): String? {
+    if (providers.isEmpty()) return null
+    return if (ssoOnly) {
+        tr("확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 비밀번호 로그인이 꺼져 있으므로 관리자에게 사용자 이름 확인을 요청하세요.")
+    } else {
+        tr("확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 먼저 비밀번호로 로그인한 뒤 설정의 보안 메뉴에서 통합 로그인을 연결하거나 관리자에게 사용자 이름 확인을 요청하세요.")
+    }
+}
+
 internal fun AuthPolicy.registrationBody(username: String, password: String, invite: String, verified: VerifiedInvite?): JSONObject {
     require(!ssoOnly) { tr("이 서버에서는 통합 로그인만 사용할 수 있습니다.") }
     val name = username.trim()

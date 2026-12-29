@@ -73,21 +73,71 @@ private fun InfoRow(label: String, value: String) {
     }
 }
 
+internal fun serverConnectionStatus(demo: Boolean, loading: Boolean, failed: Boolean): String = when {
+    demo -> tr("체험 모드 · 서버에 연결하지 않음")
+    loading -> tr("서버 연결 확인 중…")
+    failed -> tr("서버에 연결하지 못했습니다")
+    else -> tr("서버에 연결됨")
+}
+
 @Composable
 internal fun AppVersionInfo(mail: Mailbox) {
+    val demo = mail.api.demo
     var info by remember(mail.api) { mutableStateOf<JSONObject?>(null) }
-    LaunchedEffect(mail.api) {
+    var error by remember(mail.api) { mutableStateOf("") }
+    var loading by remember(mail.api) { mutableStateOf(!demo) }
+    var integration by remember(mail.api) { mutableStateOf<AndroidAuthSupport?>(null) }
+    var revision by remember(mail.api) { mutableIntStateOf(0) }
+    LaunchedEffect(mail.api, revision) {
+        if (demo) {
+            info = null
+            error = ""
+            loading = false
+            return@LaunchedEffect
+        }
         // /version is public and non-sensitive; never call admin-only endpoints from app info.
-        info = if (mail.api.demo) JSONObject() else try {
-            mail.api.request("GET", "/version") as? JSONObject ?: JSONObject()
+        loading = true
+        error = ""
+        try {
+            info = mail.api.request("GET", "/version") as? JSONObject ?: JSONObject()
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { JSONObject() }
+        catch (e: Exception) {
+            info = null
+            error = e.userMessage()
+        } finally { loading = false }
     }
+    // Optional probe: a failure reports unknown and must not change the /version result.
+    LaunchedEffect(mail.api, revision) {
+        integration = null
+        val remote = mail.api as? HttpMailApi ?: return@LaunchedEffect
+        integration = try { remote.androidAuthSupport(remote.origin) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+    InfoRow(tr("연결 상태"), serverConnectionStatus(demo, loading, error.isNotBlank()))
+    if (!demo) {
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+        if (error.isNotBlank()) {
+            AdminNote(error, danger = true)
+            TextButton({ revision++ }, enabled = !loading) { Text(tr("다시 확인")) }
+        }
+    }
+    if (!demo) InfoRow(tr("Android 브라우저 로그인"), androidIntegrationStatus(integration))
     InfoRow(tr("클라이언트 버전"), BuildConfig.VERSION_NAME)
     InfoRow(tr("클라이언트 빌드"), shortBuildId(BuildConfig.BUILD_SHA))
     val status = info
-    InfoRow(tr("서버 버전"), if (status == null) "…" else backendVersionLabel(status.str("version")))
-    InfoRow(tr("서버 빌드"), if (status == null) "…" else shortBuildId(status.str("sha")))
+    InfoRow(tr("서버 버전"), when {
+        loading -> "…"
+        demo -> "—"
+        status == null -> "—"
+        else -> backendVersionLabel(status.str("version"))
+    })
+    InfoRow(tr("서버 빌드"), when {
+        loading -> "…"
+        demo -> "—"
+        status == null -> "—"
+        else -> shortBuildId(status.str("sha"))
+    })
 }
 
 @Composable

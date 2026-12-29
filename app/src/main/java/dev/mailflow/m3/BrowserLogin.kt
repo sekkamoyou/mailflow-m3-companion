@@ -20,7 +20,8 @@ import java.util.Base64
 private fun randomUrlToken() = Base64.getUrlEncoder().withoutPadding()
     .encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
 
-internal class BrowserLogin(val origin: String, provider: String? = null) {
+internal class BrowserLogin(origin: String, provider: String? = null) {
+    val origin: String = requireCompanionOrigin(origin)
     val verifier = randomUrlToken()
     private val state = randomUrlToken()
     private val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -28,7 +29,7 @@ internal class BrowserLogin(val origin: String, provider: String? = null) {
     )
     val url = "$origin/#android-signin?challenge=$challenge&state=$state" +
         if (provider == null) "" else {
-            require(providerSlug.matches(provider))
+            require(providerSlug.matches(provider)) { tr("지원하지 않는 통합 로그인 제공자입니다.") }
             "&provider=$provider"
         }
 
