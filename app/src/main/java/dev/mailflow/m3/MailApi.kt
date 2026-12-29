@@ -124,7 +124,7 @@ class HttpMailApi(
                 val path = request.url.encodedPath
                 if (error.status == 423 || error.status == 401 && (
                         !path.startsWith("/api/auth/") || path == "/api/auth/me" ||
-                        path == "/api/auth/preferences" || details.optBoolean("signedOut") ||
+                        path == "/api/auth/preferences" || path.startsWith("/api/auth/push/") || details.optBoolean("signedOut") ||
                         path == "/api/auth/unlock" && details.str("error") == "Not authenticated"
                     )) onSessionError(error)
                 throw error

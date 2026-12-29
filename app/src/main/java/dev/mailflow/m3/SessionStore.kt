@@ -24,8 +24,7 @@ class SessionStore(context: Context) {
         if (value) putBoolean("locked", true) else remove("locked")
     }
 
-    private fun key(): SecretKey {
-        val alias = "mailflow.session"
+    private fun key(alias: String = "mailflow.session"): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(alias, null) as? SecretKey)?.let { return it }
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -35,6 +34,22 @@ class SessionStore(context: Context) {
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             .apply { init(spec) }.generateKey()
     }
+
+    // A push endpoint is a device capability. Never persist its URL or keys in plaintext.
+    internal fun sealPush(slot: String, value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key("mailflow.push"))
+        cipher.updateAAD(slot.toByteArray())
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray()), Base64.NO_WRAP)
+    }
+
+    internal fun openPush(slot: String, value: String): String? = runCatching {
+        val data = Base64.decode(value, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key("mailflow.push"), GCMParameterSpec(128, data, 0, 12))
+        cipher.updateAAD(slot.toByteArray())
+        String(cipher.doFinal(data, 12, data.size - 12), Charsets.UTF_8)
+    }.getOrNull()
 
     private fun encrypt(record: JSONObject): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }

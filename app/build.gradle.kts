@@ -36,8 +36,8 @@ android {
         applicationId = "dev.mailflow.m3"
         minSdk = 26
         targetSdk = 37
-        versionCode = 7
-        versionName = "0.5.0-alpha.1"
+        versionCode = 8
+        versionName = "0.5.0-alpha.2"
         buildConfigField("String", "BUILD_SHA", "\"$buildSha\"")
         testInstrumentationRunner = "dev.mailflow.m3.MailFlowTestRunner"
     }
@@ -82,6 +82,8 @@ dependencies {
     implementation("org.jsoup:jsoup:1.21.2")
     implementation("androidx.window:window:1.5.0")
     implementation("androidx.browser:browser:1.9.0")
+    implementation("org.unifiedpush.android:connector:3.3.6")
+    implementation("org.unifiedpush.android:embedded-fcm-distributor:3.1.0")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("com.materialkolor:material-kolor:3.0.1")
     implementation("androidx.compose.material:material-icons-extended:1.7.8")

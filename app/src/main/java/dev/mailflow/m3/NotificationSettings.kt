@@ -150,14 +150,24 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                 }
                 val connection = MailNotifications.connection
                 val startError = MailNotifications.startError
-                val statusText = m3NoticeLiveStatus(mail.api.demo, permitted, enabled, connection)
+                val pushState = PushTransport.state
+                val pushError = PushTransport.error
+                val directStatusVisible = m3PushShowsDirectConnection(pushState)
+                val statusText = m3NotificationStatusText(
+                    mail.api.demo, permitted, enabled, connection, pushState, pushError
+                )
+                val statusError = when {
+                    enabled && !mail.api.demo && !directStatusVisible -> pushState == PushState.ERROR
+                    else -> m3NoticeLiveError(connection, startError) && statusText == connection
+                }
                 Text(
                     statusText,
                     Modifier.padding(horizontal = 24.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium,
-                    color = if (m3NoticeLiveError(connection, startError) && statusText == connection)
-                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (statusError) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (startError.isNotBlank() && startError != statusText) {
+                if (startError.isNotBlank() && startError != statusText &&
+                    (!enabled || mail.api.demo || directStatusVisible)) {
                     Text(startError, Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
                         color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -217,6 +227,10 @@ fun NotificationSettings(mail: Mailbox, back: () -> Unit) {
                 if (enabled && recover && MailNotifications.recoveryStatus.isNotBlank()) {
                     Text(MailNotifications.recoveryStatus, Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+                if (!mail.api.demo) {
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+                    PushSettingsSection(mail)
                 }
                 if (!mail.api.demo) ListItem(
                     content = { Text(tr("Android 알림 설정")) },

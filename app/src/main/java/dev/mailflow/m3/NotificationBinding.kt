@@ -35,7 +35,7 @@ internal val Context.alerts: SharedPreferences
 internal val Context.notifications: NotificationManager
     get() = requireNotNull(getSystemService(NotificationManager::class.java))
 
-private val alertNotificationIds = setOf(MAIL_ALERT_ID, MAIL_SUMMARY_ID, ALERT_FAILED_ID)
+private val alertNotificationIds = setOf(MAIL_ALERT_ID, MAIL_SUMMARY_ID, ALERT_FAILED_ID, PUSH_INFO_ID)
 
 internal fun Context.clearMailAlerts() {
     notifications.activeNotifications.filter { it.id in alertNotificationIds }.forEach {
@@ -43,7 +43,7 @@ internal fun Context.clearMailAlerts() {
     }
 }
 
-internal data class AlertTap(val session: String, val id: String, val reply: Boolean = false)
+internal data class AlertTap(val session: String, val id: String, val reply: Boolean = false, val scheduled: Boolean = false)
 internal data class ForegroundAlert(val owner: String, val announcement: MailAnnouncement)
 
 object MailNotifications {
@@ -67,7 +67,7 @@ object MailNotifications {
         intent.removeExtra("session")
         intent.removeExtra("id")
         if (session == context.alerts.getString("session", null) && validNotificationId(id)) {
-            tapped = AlertTap(session, id, intent.getBooleanExtra("reply", false))
+            tapped = AlertTap(session, id, intent.getBooleanExtra("reply", false), intent.getBooleanExtra("scheduled", false))
         }
     }
 
@@ -85,6 +85,7 @@ object MailNotifications {
     fun disable(context: Context) = stopActive(context, clearOwner = true)
 
     private fun stopActive(context: Context, clearOwner: Boolean) {
+        PushTransport.stop(context, clearOwner)
         leaveForeground(null)
         tapped = null
         connection = ""
@@ -102,8 +103,8 @@ object MailNotifications {
     }
 
     fun clear(context: Context) {
+        disable(context)
         context.alerts.edit { clear() }
-        pause(context)
     }
 
     internal fun leaveForeground(owner: String?) {
@@ -116,7 +117,7 @@ object MailNotifications {
     internal fun isForeground(context: Context): Boolean {
         val owner = foregroundOwner ?: return false
         if (context.alerts.getString("owner", null) != owner) return false
-        return context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked != false
+        return context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
     }
 
     // Shared dedupe ring used by both the foreground socket and the background service.
@@ -151,25 +152,15 @@ object MailNotifications {
     internal fun requestReconcile(context: Context) {
         val session = context.alerts.getString("session", null) ?: return
         if (context.alerts.getString("owner", null) == null) return
+        if (PushTransport.active(context, session)) {
+            PushDelivery.reconcile(context, session)
+            return
+        }
+        if (!PushTransport.direct(context)) return
         runCatching {
             context.startService(
                 Intent(context, NotificationService::class.java)
                     .setAction(RECONCILE_ALERTS)
-                    .putExtra("session", session)
-            )
-        }
-    }
-
-    // Hook for a future boot receiver. Android 15+ may reject starting this foreground
-    // service from BOOT_COMPLETED; failures are ignored and the next app open retries.
-    internal fun resumeAfterBoot(context: Context) {
-        val session = context.alerts.getString("session", null) ?: return
-        if (context.alerts.getString("owner", null) == null) return
-        if (!context.notifications.areNotificationsEnabled()) return
-        runCatching {
-            context.startForegroundService(
-                Intent(context, NotificationService::class.java)
-                    .setAction(START_ALERTS)
                     .putExtra("session", session)
             )
         }
@@ -182,11 +173,11 @@ object MailNotifications {
         val previous = prefs.getString("owner", null)
         if (previous != null && previous != owner) clear(context)
         if (previous != owner && !enable) return
+        PushTransport.rememberChoice(context, previouslyEnabled = previous == owner)
         if (!context.notifications.areNotificationsEnabled()) {
             pause(context)
             return
         }
-        val hadSession = prefs.contains("session")
         prefs.edit {
             putString("owner", owner)
             if (!prefs.contains("session")) putString("session", UUID.randomUUID().toString())
@@ -199,7 +190,12 @@ object MailNotifications {
                 putString("priorities", normalizedPushPrioritiesObject(it).toString())
             }
         }
-        val slot = prefs.getString("session", null)
+        val slot = prefs.getString("session", null) ?: return
+        PushTransport.resume(context.applicationContext, mail, slot)
+    }
+
+    internal fun startDirect(context: Context, slot: String) {
+        if (!PushTransport.owns(context, slot) || !PushTransport.direct(context)) return
         try {
             context.startForegroundService(
                 Intent(context, NotificationService::class.java)
@@ -207,20 +203,10 @@ object MailNotifications {
                     .putExtra("session", slot)
             )
         } catch (_: IllegalStateException) {
-            if (!hadSession) prefs.edit {
-                remove("owner")
-                remove("session")
-                remove("replayId")
-            }
             val message = tr("앱을 다시 열어 알림을 연결하세요.")
             connection = message
             startError = message
         } catch (_: SecurityException) {
-            if (!hadSession) prefs.edit {
-                remove("owner")
-                remove("session")
-                remove("replayId")
-            }
             val message = tr("기기 설정에서 알림 권한을 확인하세요.")
             connection = message
             startError = message
@@ -251,7 +237,9 @@ fun NotificationBinding(mail: Mailbox) {
         MailNotifications.requestReconcile(context)
         onPauseOrDispose { }
     }
-    LaunchedEffect(mail, lifecycleOwner, owner) {
+    val pushReady = PushTransport.state == PushState.READY
+    val replay = if (pushReady) context.alerts.getString("replayId", null) else null
+    LaunchedEffect(mail, lifecycleOwner, owner, pushReady, replay) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             MailNotifications.enterForeground(owner)
             try {
@@ -259,10 +247,20 @@ fun NotificationBinding(mail: Mailbox) {
                 var backoff = 2000L
                 while (isActive) {
                     try {
-                        api.rawEvents().collect { event ->
+                        api.rawEvents(replay) { replay != context.alerts.getString("replayId", null) }.collect { event ->
                             when (event.str("type")) {
                                 "connected" -> backoff = 2000L
                                 "new_messages" -> handleForegroundEvent(context, owner, event)
+                                "android_alerts" -> if (replay != null && replay == context.alerts.getString("replayId", null)) {
+                                    val slot = context.alerts.getString("session", null) ?: return@collect
+                                    if (!PushTransport.active(context, slot)) return@collect
+                                    notificationReplay(event)?.let { recovered ->
+                                        PushDelivery.read(context, slot, recovered.outdated.toList())
+                                        val missed = MailNotifications.freshRows(context, recovered.current)
+                                        if (missed.isNotEmpty()) PushDelivery.show(context, api, slot,
+                                            missed.takeLast(MAX_ACTIVE_ALERTS), missed.size, null, missed.size > MAX_ACTIVE_ALERTS)
+                                    }
+                                }
                             }
                         }
                     } catch (e: CancellationException) { throw e }
@@ -318,6 +316,11 @@ fun NotificationBinding(mail: Mailbox) {
         }
         if (mail.accounts.isEmpty()) return@LaunchedEffect
         try {
+            if (tap.scheduled && isScheduledId(tap.id)) {
+                if (MailNotifications.tapped == tap) MailNotifications.tapped = null
+                openScheduledMessage(mail, tap.id)
+                return@LaunchedEffect
+            }
             val row = mail.api.request("GET", "/mail/messages/${encode(tap.id)}") as JSONObject
             val account = row.str("account_id")
             if (mail.accounts.any { it.id == account } && row.id == tap.id) {
