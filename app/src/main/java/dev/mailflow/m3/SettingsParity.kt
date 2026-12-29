@@ -1,11 +1,5 @@
 package dev.mailflow.m3
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Locale
 
@@ -69,54 +63,6 @@ internal fun settingsSessionDaysValue(prefs: JSONObject): String =
 
 internal fun settingsSessionDayOptions(prefs: JSONObject): Map<String, String> =
     sessionDayOptions(prefs.optInt("sessionDaysDefault", 0))
-
-internal enum class AppearanceSaveStatus { SAVED, SAVING, ERROR }
-
-// Dedicated appearance save queue so the settings screen can show the exact save state and
-// offer retry without changing Mailbox's shared preference saving contract.
-internal class AppearanceSaveController(
-    private val api: MailApi,
-    private val scope: CoroutineScope,
-    private val onSaved: () -> Unit
-) {
-    var status by mutableStateOf(AppearanceSaveStatus.SAVED)
-        private set
-    var error by mutableStateOf("")
-        private set
-    private var pending: JSONObject? = null
-
-    val hasPending: Boolean get() = pending != null
-
-    fun save(operation: JSONObject) {
-        if (status == AppearanceSaveStatus.SAVING) return
-        pending = JSONObject(operation.toString())
-        submit()
-    }
-
-    fun retry() {
-        if (status == AppearanceSaveStatus.SAVING || pending == null) return
-        submit()
-    }
-
-    private fun submit() {
-        val changes = pending ?: return
-        status = AppearanceSaveStatus.SAVING
-        error = ""
-        scope.launch {
-            try {
-                api.request("PATCH", "/auth/preferences", JSONObject(changes.toString()))
-                pending = null
-                status = AppearanceSaveStatus.SAVED
-                onSaved()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                status = AppearanceSaveStatus.ERROR
-                error = e.userMessage()
-            }
-        }
-    }
-}
 
 internal fun settingsIndex(
     isAdmin: Boolean,

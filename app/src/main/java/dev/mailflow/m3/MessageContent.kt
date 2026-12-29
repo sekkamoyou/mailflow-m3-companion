@@ -201,9 +201,10 @@ fun MessageContent(
     api: MailApi, message: JSONObject, body: JSONObject, onCompose: (String) -> Unit,
     modifier: Modifier = Modifier, thread: @Composable () -> Unit = {},
     onStar: (() -> Unit)? = null, search: String = "", mail: Mailbox? = null,
-    findCommand: Int = 0, onRetryBody: (() -> Unit)? = null, onSubjectResolved: (String) -> Unit = {}
+    findCommand: Int = 0, onRetryBody: (() -> Unit)? = null, onSubjectResolved: (String) -> Unit = {},
+    showHeaderTags: Boolean = true,
+    onAssistantAccess: ((JSONObject?) -> Unit)? = null
 ) = key(message.id) {
-    val primary = MaterialTheme.colorScheme.primary
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var resolvedSubject by remember(message.id) { mutableStateOf(message.str("subject")) }
@@ -267,6 +268,7 @@ fun MessageContent(
     val lightPaper = darkTheme && !wantDark
     val paper = if (lightPaper) remember { lightColorScheme() } else MaterialTheme.colorScheme
     val translation = rememberAiTranslation(api, message, shown, plain)
+    LaunchedEffect(translation.access) { onAssistantAccess?.invoke(translation.access) }
     val displayed = translation.body
     val proxyAllowed = remember(mail, mail?.prefs, message.id, message.str("from_email"), imageGrantRevision) {
         mail?.let { box ->
@@ -372,47 +374,25 @@ fun MessageContent(
         LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 48.dp)) {
             item {
                 DisableSelection {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    FlowRow(Modifier.weight(1f).padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SelectionContainer {
-                            Text(translation.subject ?: subject, style = MaterialTheme.typography.headlineSmall)
-                        }
-                        for (label in folders) {
-                            Surface(Modifier.align(Alignment.CenterVertically), shape = MaterialTheme.shapes.extraSmall,
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                                Text(label, Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        categoryLabel?.let { label ->
-                            Surface(Modifier.align(Alignment.CenterVertically), shape = MaterialTheme.shapes.extraSmall,
-                                color = MaterialTheme.colorScheme.secondaryContainer) {
-                                Text(label, Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer)
-                            }
-                        }
-                        if (mail != null) {
-                            GtdMessageHeader(mail, message, Modifier.padding(vertical = 4.dp))
-                        }
-                    }
-                    if (onStar != null) {
-                        IconButton(onClick = onStar) {
-                            Icon(if (message.starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                if (message.starred) tr("별표 삭제") else tr("별표 추가"),
-                                tint = if (message.starred) primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                thread()
-                SpamAutoBadge(message, onClick = mail?.let { { showSpamExplain = true } })
-                SenderInfo(mail, message, shown, onCompose, !saving, { headers = true }, plain, { plain = !plain },
-                    if (darkTheme) darkBody else null, { darkBody = !darkBody },
-                    { save("/mail/messages/${encode(message.id)}/raw.eml", "${subject.take(72)}.eml") },
+                SenderInfo(
+                    mail = mail, message = message, body = shown,
+                    subjectText = translation.subject ?: subject,
+                    folders = folders, categoryLabel = categoryLabel,
+                    tags = if (showHeaderTags) mail?.tags?.get(message.id) else null,
+                    onCompose = onCompose, canSave = !saving, onHeaders = { headers = true },
+                    plain = plain, togglePlain = { plain = !plain },
+                    darkBody = if (darkTheme) darkBody else null, toggleDark = { darkBody = !darkBody },
+                    onSaveRaw = { save("/mail/messages/${encode(message.id)}/raw.eml", "${subject.take(72)}.eml") },
                     canSelectAll = blocks != null && fullText.isNotBlank(),
                     onSelectAll = { selectAll = true },
-                    contrastFallback = contrastFallback)
+                    contrastFallback = contrastFallback,
+                    onSpamExplain = mail?.let { { showSpamExplain = true } },
+                    onStar = onStar, star = message.starred
+                )
+                thread()
+                if (mail != null && showHeaderTags && canClassifyMessage(translation.access, message, mail.prefs, folderAccount)) {
+                    AiClassifyNotice(mail, message)
+                }
                 TranslationControls(translation)
                 if (!plain) MessageImageControls(api, mail, message, shown) { shown = it }
                 if (files.isNotEmpty()) AttachmentList(api, message.id, files, !saving, save)
@@ -797,9 +777,12 @@ private fun SenderDate(
 
 @Composable
 private fun SenderInfo(
-    mail: Mailbox?, message: JSONObject, body: JSONObject, onCompose: (String) -> Unit, canSave: Boolean,
+    mail: Mailbox?, message: JSONObject, body: JSONObject, subjectText: String,
+    folders: List<String>, categoryLabel: String?, tags: List<JSONObject>?,
+    onCompose: (String) -> Unit, canSave: Boolean,
     onHeaders: () -> Unit, plain: Boolean, togglePlain: () -> Unit, darkBody: Boolean?, toggleDark: () -> Unit,
-    onSaveRaw: () -> Unit, canSelectAll: Boolean, onSelectAll: () -> Unit, contrastFallback: Boolean
+    onSaveRaw: () -> Unit, canSelectAll: Boolean, onSelectAll: () -> Unit, contrastFallback: Boolean,
+    onSpamExplain: (() -> Unit)?, onStar: (() -> Unit)?, star: Boolean
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val email = message.str("from_email")
@@ -818,88 +801,128 @@ private fun SenderInfo(
     val small = MaterialTheme.typography.bodySmall
     val clock = mail?.prefs?.str("timeFormat").orEmpty()
     val dateText = messageDate(message.str("date"), clock = clock)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compactSender = maxWidth <= 380.dp
-        Row(
-            Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 12.dp),
-            verticalAlignment = Alignment.Top
-        ) {
-            if (mail != null) MailAvatar(mail, message, sender)
-            else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(40.dp)) {
-                Box(contentAlignment = Alignment.Center) { Text(initial(sender), style = MaterialTheme.typography.titleMedium) }
-            }
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                if (compactSender) {
-                    SenderIdentity(sender, email)
-                    SenderDate(dateText, accountName, account, accountColor, compact = true)
-                } else {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Column(Modifier.weight(1f)) { SenderIdentity(sender, email) }
-                        SenderDate(dateText, accountName, account, accountColor, compact = false)
+    Surface(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(Modifier.weight(1f)) {
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SelectionContainer {
+                            Text(subjectText, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                        for (label in folders) M3ReaderChip(label)
+                        categoryLabel?.let {
+                            M3ReaderChip(it, containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                        SpamAutoBadge(message, onClick = onSpamExplain)
+                        if (mail != null) GtdMessageHeader(mail, message, Modifier.padding(vertical = 2.dp))
                     }
+                    tags?.takeIf { it.isNotEmpty() }?.let { TagLabels(it, Modifier.padding(top = 4.dp)) }
                 }
-                if (via.isNotBlank()) {
-                    Text("${tr("경유")}  $via", style = small, color = muted)
-                }
-                if (forwarded.isNotBlank()) {
-                    Text("${tr("원래 발신자")}  $forwarded" + forwardedVia.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
-                        style = small, color = muted)
-                }
-                Text(tr("받는 사람  {1}", addresses(to, compact = true).ifBlank { account }), style = small,
-                    color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val ccText = addresses(cc, compact = true)
-                if (ccText.isNotBlank()) {
-                    Text(tr("참조  {1}", ccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                val bccText = addresses(bcc, compact = true)
-                if (bccText.isNotBlank()) {
-                    Text(tr("숨은참조  {1}", bccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (contrastFallback) {
-                    Text(tr("텍스트를 읽기 어렵게 만들지 않고는 이 이메일을 어둡게 표시할 수 없습니다"),
-                        style = small, color = muted)
+                if (onStar != null) {
+                    IconButton(onClick = onStar, modifier = Modifier.size(48.dp)) {
+                        Icon(if (star) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                            if (star) tr("별표 삭제") else tr("별표 추가"),
+                            tint = if (star) MaterialTheme.colorScheme.primary else muted)
+                    }
                 }
             }
-            Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                if (expanded) tr("상세 정보 접기") else tr("상세 정보 펼치기"), tint = muted)
-        }
-    }
-    AnimatedVisibility(expanded) {
-        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            Column(Modifier.padding(16.dp)) {
-                SelectionContainer {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val details = buildList {
-                            add(tr("보낸 사람") to identity(sender, email).ifBlank { email })
-                            if (via.isNotBlank()) add(tr("경유") to via)
-                            if (forwarded.isNotBlank()) add(tr("원래 발신자") to
-                                forwarded + forwardedVia.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
-                            add(tr("답장 주소") to addresses(message.opt("reply_to")))
-                            add(tr("받는 사람") to addresses(to).ifBlank { account })
-                            add(tr("참조") to addresses(cc))
-                            add(tr("숨은참조") to addresses(bcc))
-                            add(tr("계정") to accountLabel)
-                            add(tr("날짜") to messageDate(message.str("date"), full = true, clock = clock))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compactSender = maxWidth <= 380.dp
+                Row(
+                    Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    if (mail != null) MailAvatar(mail, message, sender)
+                    else Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.size(40.dp)) {
+                        Box(contentAlignment = Alignment.Center) { Text(initial(sender), style = MaterialTheme.typography.titleMedium) }
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        if (compactSender) {
+                            SenderIdentity(sender, email)
+                            SenderDate(dateText, accountName, account, accountColor, compact = true)
+                        } else {
+                            Row(verticalAlignment = Alignment.Top) {
+                                Column(Modifier.weight(1f)) { SenderIdentity(sender, email) }
+                                SenderDate(dateText, accountName, account, accountColor, compact = false)
+                            }
                         }
-                        for ((label, detail) in details) if (detail.isNotBlank()) {
-                            Text("$label  $detail", style = MaterialTheme.typography.bodyMedium)
+                        if (via.isNotBlank()) {
+                            Text("${tr("경유")}  $via", style = small, color = muted)
+                        }
+                        if (forwarded.isNotBlank()) {
+                            Text("${tr("원래 발신자")}  $forwarded" + forwardedVia.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
+                                style = small, color = muted)
+                        }
+                        Text(tr("받는 사람  {1}", addresses(to, compact = true).ifBlank { account }), style = small,
+                            color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val ccText = addresses(cc, compact = true)
+                        if (ccText.isNotBlank()) {
+                            Text(tr("참조  {1}", ccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        val bccText = addresses(bcc, compact = true)
+                        if (bccText.isNotBlank()) {
+                            Text(tr("숨은참조  {1}", bccText), style = small, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (contrastFallback) {
+                            Text(tr("텍스트를 읽기 어렵게 만들지 않고는 이 이메일을 어둡게 표시할 수 없습니다"),
+                                style = small, color = muted)
                         }
                     }
+                    Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        if (expanded) tr("상세 정보 접기") else tr("상세 정보 펼치기"), tint = muted)
                 }
-                FlowRow {
-                    if (email.isNotBlank()) TextButton({ onCompose(email) }) { Text(tr("새 메일 쓰기")) }
-                    TextButton(onHeaders) { Text(tr("메일 헤더")) }
-                    TextButton(onClick = onSaveRaw, enabled = canSave) { Text(tr("원본 저장 (.eml)")) }
-                    if (darkBody != null) TextButton(toggleDark) {
-                        Icon(if (darkBody) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (darkBody) tr("밝은 본문") else tr("어두운 본문"))
+            }
+            AnimatedVisibility(expanded) {
+                Surface(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Column(Modifier.padding(16.dp)) {
+                        SelectionContainer {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val details = buildList {
+                                    add(tr("보낸 사람") to identity(sender, email).ifBlank { email })
+                                    if (via.isNotBlank()) add(tr("경유") to via)
+                                    if (forwarded.isNotBlank()) add(tr("원래 발신자") to
+                                        forwarded + forwardedVia.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
+                                    add(tr("답장 주소") to addresses(message.opt("reply_to")))
+                                    add(tr("받는 사람") to addresses(to).ifBlank { account })
+                                    add(tr("참조") to addresses(cc))
+                                    add(tr("숨은참조") to addresses(bcc))
+                                    add(tr("계정") to accountLabel)
+                                    add(tr("날짜") to messageDate(message.str("date"), full = true, clock = clock))
+                                }
+                                for ((label, detail) in details) if (detail.isNotBlank()) {
+                                    Text("$label  $detail", style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                        FlowRow {
+                            if (email.isNotBlank()) TextButton({ onCompose(email) }) { Text(tr("새 메일 쓰기")) }
+                            TextButton(onHeaders) { Text(tr("메일 헤더")) }
+                            TextButton(onClick = onSaveRaw, enabled = canSave) { Text(tr("원본 저장 (.eml)")) }
+                            if (darkBody != null) TextButton(toggleDark) {
+                                Icon(if (darkBody) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (darkBody) tr("밝은 본문") else tr("어두운 본문"))
+                            }
+                            if (body.str("text").isNotBlank() && body.str("html").isNotBlank()) {
+                                TextButton(togglePlain) { Text(if (plain) tr("서식 있는 본문") else tr("일반 텍스트")) }
+                            }
+                            TextButton(onClick = onSelectAll, enabled = canSelectAll) { Text(tr("본문 전체 선택")) }
+                        }
                     }
-                    if (body.str("text").isNotBlank() && body.str("html").isNotBlank()) {
-                        TextButton(togglePlain) { Text(if (plain) tr("서식 있는 본문") else tr("일반 텍스트")) }
-                    }
-                    TextButton(onClick = onSelectAll, enabled = canSelectAll) { Text(tr("본문 전체 선택")) }
                 }
             }
         }

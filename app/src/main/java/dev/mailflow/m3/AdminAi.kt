@@ -218,6 +218,8 @@ private fun CodexConnection(api: MailApi, actions: AdminActions, onConnected: su
     var error by remember { mutableStateOf("") }
     var polling by remember { mutableStateOf(false) }
     var phase by remember { mutableStateOf("") }
+    // Polling runs in a long-lived coroutine while the user may still edit model and permissions.
+    val latestOnConnected by rememberUpdatedState(onConnected)
     LaunchedEffect(revision) {
         error = ""
         polling = true
@@ -235,7 +237,7 @@ private fun CodexConnection(api: MailApi, actions: AdminActions, onConnected: su
                     "connected" -> {
                         status = api.getAdmin("$base/status")
                         phase = ""
-                        try { onConnected() }
+                        try { latestOnConnected() }
                         catch (e: CancellationException) { throw e }
                         catch (e: Exception) { actions.error = tr("ChatGPT 계정은 연결됐지만 설정을 저장하지 못했습니다. {1}", e.userMessage()) }
                         return@LaunchedEffect

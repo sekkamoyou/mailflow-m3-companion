@@ -104,7 +104,15 @@ class MainActivity : ComponentActivity() {
                 if (mail == null && lastMailbox != null) DeviceLinkQueue.clear()
                 if (mail != null) lastMailbox = mail
             }
-            val profile = mail?.appearance ?: Appearance()
+            val appearance = remember(mail, mail?.user?.id) {
+                mail?.let { it.appearanceForSession(appContext) }
+            }
+            LaunchedEffect(appearance, mail?.prefs, model.stage) {
+                if (mail != null && model.stage != SignIn.LOCKED) {
+                    appearance?.resume()
+                }
+            }
+            val profile = appearance?.appearance ?: Appearance()
             val dark = profile.theme == "dark" || profile.theme == "system" && isSystemInDarkTheme()
             val view = LocalView.current
             val local = remember { getSharedPreferences("appearance", MODE_PRIVATE) }
@@ -116,7 +124,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val seed = paletteSeedColor(profile.palette)?.let { Color(it) }
                         ?: Color(accents[profile.palette]?.light ?: 0xff6750a4)
-                    dynamicColorScheme(seedColor = seed, isDark = dark)
+                    if (profile.palette == "purple") mailFlowPurple(dark)
+                    else dynamicColorScheme(seedColor = seed, isDark = dark)
                 }
             }
             SideEffect {

@@ -2,7 +2,7 @@
 
 MailFlow M3 Companion is the native Android client for [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3). Read, search, organize and compose mail on phones and tablets. The reader and editor use Kotlin, Jetpack Compose and Material 3 Expressive.
 
-**Android 8.0+** · **0.4.0-alpha.3** · **AGPL-3.0**
+**Android 8.0+** · **0.5.0-alpha.2 preview** · **AGPL-3.0**
 
 [Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide in Korean](RELEASE.md)
 
@@ -25,15 +25,31 @@ To check the signing certificate, run `apksigner verify --print-certs MailFlow-M
 
 You can explore the sample inbox offline. For live mail, enter the HTTPS address of your existing MailFlow M3 server. Browser sign-in, browser-based account linking and missed-alert recovery require the main project’s `dev/companion` branch or the [equivalent server patch](server/README.md). Both clients share one backend and database.
 
-This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and live notifications depend on a running connection.
+This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and real-time delivery depends on the server and the chosen notification provider.
 
-## Changes in alpha 3
+## Local preview in 0.5.0-alpha.2
+
+The app can receive encrypted Web Push using your server’s existing VAPID configuration. New installations default to automatic selection when you opt in. Existing direct connections stay direct until you select **Automatic** or **Push only**. See [notification settings](#notifications-and-local-data) and [server setup](server/README.md).
+
+## Changes in 0.5.0-alpha.1
+
+The published download above is still 0.4.0-alpha.3. This branch contains a review build of the next version. It uses the same package and signing identity for updates. Back up any important drafts before testing.
+
+- Search the inbox and act on results while typing. Open GTD tabs without leaving the inbox when GTD is enabled. Confirm changes to external image loading in the drawer.
+- Use a navigation rail or pinned folders on wider windows. Supported separating hinges place the list and reader on opposite sides.
+- Open the alternate reply action from the reader, edit Cc and Bcc separately and schedule a message from a bottom sheet. On small windows, hold a scheduled row to open its actions.
+- Edit custom AI actions in place. Review generated replies before applying them. AI tools require permission from the server.
+- Use two panes for contacts, set categorization per account, search administration pages and retry interrupted appearance or notification preference updates.
+
+The [feature comparison](docs/parity/README.ko.md) records the evidence and remaining differences against MailFlow M3 Material 0.10.0. It is written in Korean.
+
+## Changes in 0.4.0-alpha.3
 
 Android 17 can block access to a local mail server even when its address looks like a public domain. The app now checks the addresses returned by DNS before checking sign-in options, starting browser sign-in or restoring a session. When the server resolves to a private or link-local address, Android may ask for **Nearby devices** permission. Allow it to reach the server on your network. If you denied it, use **Open system settings** to change the permission and retry.
 
 Keep using the original HTTPS name on both Wi-Fi and mobile data. The app still verifies the certificate against that name. This update needs no server changes.
 
-## Changes in alpha 2
+## Changes in 0.4.0-alpha.2
 
 - Target MailFlow 4.8.1 and the 0.10.0 Material client. Check browser sign-in support in app information.
 - Snooze a grouped conversation in one request. The next-week preset uses the first day of the next week in the device region at 09:00 local time.
@@ -58,7 +74,7 @@ The app stores one active server origin at a time. Session cookies, remembered-d
 
 The sign-in page and Settings offer all eleven MailFlow languages. The app uses the system locale initially, then applies the local selection and the signed-in user's saved language preference. The app ships its translations in `app/src/main/assets/i18n`. Korean is the source language. Only interface strings are translated locally. AI translation of a message needs a configured provider and is cached on the server for the selected target language. Dates and template variables follow the selected locale.
 
-**Settings** includes a search field that indexes settings labels, breadcrumbs and keywords and jumps to an anchor or nested page. Appearance changes have their own save state with retry when the server is unreachable. **Mailbox layout** supports Focused (reading focused), Compact, Comfortable, Wide, List first and Vertical split. Side-by-side split starts at 840 dp width. Vertical split requires at least 360 by 640 dp. List-first and narrow windows use a single pane instead of a split. Drag the pane handle to resize and it is remembered per layout. At 960 by 480 dp and larger the folder pane is a fixed resizable sidebar. At 840 to 959 dp width, with at least 480 dp height and a split pane, a navigation rail replaces the drawer. The optional GTD right sidebar is resizable from 200 to 600 dp, collapses into a handle and becomes an overlay when space is tight.
+**Settings** includes a search field that indexes settings labels, breadcrumbs and keywords and jumps to an anchor or nested page. Appearance changes have their own save state with retry when the server is unreachable. **Mailbox layout** supports Focused (reading focused), Compact, Comfortable, Wide, List first and Vertical split. Side-by-side split starts at 840 dp width. Vertical split requires at least 360 by 640 dp. List-first and narrow windows use a single pane instead of a split. Drag the pane handle to resize and it is remembered per layout. With at least 480 dp of height, widths from 840 to 1199 dp show a navigation rail. At 1200 dp the folder pane becomes a resizable sidebar. Use **More** for extra shortcuts. A separating hinge takes precedence when both panes have enough room. The optional GTD right sidebar is resizable from 200 to 600 dp, collapses into a handle and becomes an overlay when space is tight.
 
 Hardware keyboards are first-class on phones and tablets. Main list shortcuts are editable and include compose, search, message actions, undo, print, GTD actions and mailbox jumps. `Ctrl+K` opens the command palette. Shortcuts also work while the drawer or a reading window has focus. The composer supports `Ctrl/Cmd+Enter` to send, `Ctrl/Cmd+Shift+Enter` to schedule, `Alt+F10` for the formatting toolbar, and editor shortcuts for bold, italic, underline, inline code, code block, headings, justify, strikethrough and list indentation. Attachment preview uses `Esc` to close, `Ctrl/Cmd+P` to print, left and right arrows for attachments and `PageUp` and `PageDown` for PDF pages. Password fields, PIN entries and secret inputs have their own reveal buttons.
 
@@ -85,9 +101,10 @@ Deploy the backend and `frontend-material` together from the same [dev/companion
 - `GET /oauth/android/google` and `GET /oauth/android/microsoft` verify the owner hint and start the normal provider redirect. Callback state nonces and session user checks are enforced in the browser session.
 - `POST /oauth/android/result/start` and `POST /oauth/android/result/consume` carry the native browser OAuth outcome for one app session, user, provider and optional repair account. These routes are optional for older servers and the app falls back gracefully when they are absent.
 - `GET /ws` supports the `android_alerts` resume frame, `/api/notification-avatar/android/:id` serves cached notification avatars, `/api/mail/messages/still-new` reconciles pending alerts and `/api/auth/lock`, `/api/auth/unlock` and `/api/auth/me` enforce server screen lock and session expiry.
+- With VAPID configured, `GET /api/auth/push/vapid-key` reports `androidPush: 1` for session-bound subscriptions. `POST /api/auth/push/android-details` retrieves current unread mail details and `POST /api/auth/push/test` sends a test to the selected device.
 - Backfill progress and account error events arrive over the existing WebSocket. Account reconnect with `wait=1`, spam authserv discovery, push priorities and diagnostics use the existing authenticated API routes.
 
-These Android additions use the existing PostgreSQL session and key-value tables. They need no new database schema or signing secret. If the instance is replaced by a different origin, the old session is not reused. Rebuild both Docker images when using Docker Compose so the web frontend and backend agree on the grant handlers, owner checks and alert replay.
+Migration `0088_android_push_subscriptions.sql` adds a nullable session hash to the current Web Push subscriptions table. The server never needs the APK signing key. If the instance is replaced by a different origin, the old session is not reused. Rebuild both Docker images when using Docker Compose so the web frontend and backend agree on the grant handlers, owner checks and alert replay.
 
 Direct password sign-in does not require the Android grant routes. Browser sign-in works as follows.
 
@@ -111,14 +128,21 @@ Provider add-account supports Gmail, Yahoo, iCloud, personal Microsoft and Micro
 
 ## Notifications and local data
 
-After signing in, open **Settings** → **Notifications**, turn on **Live mail notifications** and grant notification permission. Android displays a persistent connection notification with a stop action. The opt-in foreground service connects directly to the self-hosted server over WebSocket. It uses category priorities, notification channels, a grouped summary and at most five active alert cards. Sender and subject previews start off. Sender photos are optional and use only server-cached avatar images. Locking the app or signing out pauses the service, removes every pending notification action and clears alerts. Signing out also removes the saved session and local alert opt-in.
+Open **Settings → Notifications**. Choose a delivery method, turn on **Live mail notifications** and allow notifications in Android. Check the status before closing the app. On the matching server, use **Send test notification** to confirm an encrypted round trip.
 
-The notification transport has deliberate platform limits.
+| Method | How it works |
+| --- | --- |
+| Automatic | Tries Web Push first. Uses a direct WebSocket when registration fails. |
+| Push only | Receives Web Push without a permanent connection notification. Shows a retry option on registration failure. |
+| Direct WebSocket | Maintains a foreground service with a visible connection notification and stop action. No push distributor is required. |
 
-- Live delivery needs a running process and a working WebSocket to the self-hosted server. There is no cloud push service. Android can stop or delay the service because of battery optimization, Doze, background restrictions, OEM task management, revoked permissions, network loss or server restarts.
-- A force-stopped app is in Android's stopped state. The system cancels its foreground service, WebSocket, alarms and pending intents and blocks starting the service or delivering notifications until the user explicitly opens the app again. No alert or replay arrives while the app remains force-stopped.
-- There is no boot receiver and no automatic start after reboot. After a reboot or force-stop the user opens the app, the opt-in service starts on the next visible session and reconnects.
-- Android 13 and later require the notification runtime permission. Android 14 and later require the declared `specialUse` foreground service type and its subtype description. Locking, session expiry, a locked server session or an HTTP 401 or 423 pauses delivery.
+The app includes the [UnifiedPush connector and embedded FCM distributor](https://unifiedpush.org/kdoc/embedded_fcm_distributor/). Automatic provider selection prefers Google Play services when available. You can explicitly select an installed UnifiedPush distributor. The selected provider sees delivery traffic and handles encrypted messages. No separate Firebase project or MailFlow relay is needed. Your MailFlow server must allow outbound HTTPS to the push endpoint. An endpoint resolving to a private address is rejected by the existing server policy.
+
+With native support, the server sends opaque mail references, counts or status signals. The app contacts the signed-in server for unread message details before displaying them. With older servers, encrypted browser notifications can contain sender, subject and folder data. The app reports visible notification IDs to synchronize read state. Sender and subject previews are off by default. Optional photos come from the server's cache. Notification cards are grouped and up to five are shown. Locking MailFlow or signing out clears local actions and stops delivery. Unlocking MailFlow restores an existing opt-in.
+
+- Web Push can wake an app process that is no longer running. Android force-stop is different. Open the app again after a force-stop. Delivery can be delayed by network availability, device power management and the selected provider.
+- Direct mode relies on a running service. Reopen the app after reboot to restart direct listening. Android 14 and later use the declared `specialUse` foreground service type.
+- Android 13 and later require notification permission. The connector uses a wake lock for delivery. Background jobs request network connectivity. An expired or locked MailFlow session pauses delivery.
 - Channel sound, vibration, importance and badge behavior are owned by Android after the channel is first created. Priority changes select another existing channel. Priority is a delivery request, not a guarantee of immediate arrival. A lock-screen public version hides sender, subject and message actions.
 - While the app is visible and unlocked, the same new-mail event is delivered once as an in-app snackbar with an optional synthesized or imported sound. The duplicate OS notification is skipped. Locked screens and background processes use notification channels.
 

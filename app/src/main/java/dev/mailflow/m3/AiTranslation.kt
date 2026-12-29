@@ -32,6 +32,8 @@ internal class AiTranslationState(
         private set
     var loaded by mutableStateOf(false)
         private set
+    var access by mutableStateOf<JSONObject?>(null)
+        private set
     var available by mutableStateOf(false)
         private set
     var permissionsKnown by mutableStateOf(false)
@@ -96,7 +98,8 @@ internal class AiTranslationState(
                 loadFailed = true
             }
             try {
-                available = (api.request("GET", "/ai/status") as JSONObject).permitsAi("translate")
+                access = api.request("GET", "/ai/status") as JSONObject
+                available = access?.permitsAi("translate") == true
                 permissionsKnown = true
             } catch (e: CancellationException) {
                 throw e
@@ -204,7 +207,7 @@ internal fun rememberAiTranslation(
 ): AiTranslationState = key(api, message.id, message.str("subject"), source, plain, AppLanguage.code) {
     val task = rememberToolTask()
     val state = remember { AiTranslationState(api, message, source, plain, task) }
-    LaunchedEffect(state) { if (api is HttpMailApi) state.lookup() }
+    LaunchedEffect(state) { if (api.supportsReaderAi) state.lookup() }
     state
 }
 

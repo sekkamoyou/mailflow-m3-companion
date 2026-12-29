@@ -101,6 +101,13 @@ private fun composeColor(hex: String): Color {
     return Color(0xff000000L or ((rgb.first shl 16) or (rgb.second shl 8) or rgb.third).toLong())
 }
 
+internal fun appearanceColorValue(hex: String): Color = composeColor(hex)
+
+internal fun appearanceDialogInitialHex(profile: Appearance): String =
+    normalizeHexColor(profile.palette)
+        ?: normalizeHexColor(profile.customColor)
+        ?: appearanceInitialHex(profile.palette)
+
 private fun hueColor(hue: Float): Color {
     val (r, g, b) = hsvToRgb(hue, 1f, 1f)
     return Color(0xff000000L or ((r shl 16) or (g shl 8) or b).toLong())
@@ -149,7 +156,7 @@ internal fun HexColorPicker(color: String, onColorChange: (String) -> Unit, modi
             }
         }
         Box(
-            Modifier.fillMaxWidth().height(36.dp).pointerInput(Unit) {
+            Modifier.fillMaxWidth().height(48.dp).pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
@@ -166,7 +173,7 @@ internal fun HexColorPicker(color: String, onColorChange: (String) -> Unit, modi
                 }
             }
         ) {
-            Canvas(Modifier.fillMaxSize().padding(vertical = 10.dp).clip(RoundedCornerShape(50))) {
+            Canvas(Modifier.fillMaxSize().padding(vertical = 13.dp).clip(RoundedCornerShape(50))) {
                 drawRect(
                     brush = Brush.horizontalGradient(
                         listOf(
@@ -186,11 +193,12 @@ internal fun HexColorPicker(color: String, onColorChange: (String) -> Unit, modi
 
 @Composable
 internal fun AppearanceColorDialog(profile: Appearance, close: () -> Unit, save: (String?, String) -> Unit) {
-    val initialHex = remember(profile.palette) { appearanceInitialHex(profile.palette) }
+    val initialHex = remember(profile.palette, profile.customColor) { appearanceDialogInitialHex(profile) }
     var color by remember(initialHex) { mutableStateOf(initialHex) }
     var input by remember(initialHex) { mutableStateOf(initialHex) }
     var name by remember(profile.name) { mutableStateOf(profile.name) }
     val normalized = normalizeHexColor(input)
+    val nameValid = validAppearanceDisplayName(name)
     AlertDialog(
         onDismissRequest = close,
         title = { Text(tr("맞춤 화면")) },
@@ -232,18 +240,28 @@ internal fun AppearanceColorDialog(profile: Appearance, close: () -> Unit, save:
                 )
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it.take(60) },
+                    onValueChange = { raw ->
+                        if (raw.codePointCount(0, raw.length) <= 60) name = raw
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text(tr("앱 이름")) },
-                    singleLine = true
+                    singleLine = true,
+                    isError = !nameValid
                 )
+                if (!nameValid) {
+                    Text(
+                        tr("제어 문자 없이 60자 이내의 이름을 입력하세요."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         },
         dismissButton = { TextButton(close) { Text(tr("취소")) } },
         confirmButton = {
             TextButton({
                 save(normalized?.takeIf { it != initialHex }, name.trim())
-            }, enabled = normalized != null) { Text(tr("적용")) }
+            }, enabled = normalized != null && nameValid) { Text(tr("적용")) }
         }
     )
 }

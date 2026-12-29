@@ -70,6 +70,24 @@ internal fun oidcTemplateRow(template: AdminOidcTemplate): JSONObject =
 internal fun adminOidcCallbackUri(base: String, slug: String): String =
     if (base.isBlank() || slug.isBlank()) "" else "${base.trimEnd('/')}/auth/oidc/$slug/callback"
 
+internal fun appOrigin(value: String): String? {
+    val uri = runCatching { URI(value.trim()) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    val host = uri.host?.lowercase() ?: return null
+    val port = uri.port.takeIf {
+        it > 0 && !(scheme == "https" && it == 443) && !(scheme == "http" && it == 80)
+    }?.let { ":$it" }.orEmpty()
+    return "$scheme://$host$port"
+}
+
+// The backend builds every provider callback from APP_URL, not from the address the admin is
+// currently using. Warn when those origins differ so the registered redirect URI is corrected.
+internal fun oidcAppUrlMismatch(redirectBase: String, origin: String): Boolean {
+    val base = appOrigin(redirectBase) ?: return false
+    val here = appOrigin(origin) ?: return false
+    return base != here
+}
+
 internal fun serverUrl(value: String, allowHttp: Boolean = false): Boolean {
     val uri = runCatching { URI(value) }.getOrNull() ?: return false
     return !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.fragment == null &&
@@ -130,7 +148,9 @@ internal fun AdminProviders(api: MailApi, back: () -> Unit) {
     AdminFrame(tr("통합 로그인"), back, actions) {
         AdminLoad(actions, { api.getAdmin("/admin/oidc") }) { data ->
             val providers = data.getJSONArray("providers").objects()
-            val base = data.str("redirectBase").ifBlank { (api as? HttpMailApi)?.origin.orEmpty() }
+            val storedRedirectBase = data.str("redirectBase")
+            val origin = (api as? HttpMailApi)?.origin.orEmpty()
+            val base = storedRedirectBase.ifBlank { origin }
             fun edit(provider: JSONObject, note: String = "") {
                 redirectBase = base
                 templateNote = note
@@ -148,6 +168,9 @@ internal fun AdminProviders(api: MailApi, back: () -> Unit) {
                 }
                 TextButton({ picking = false }) { Text(tr("취소")) }
             } else {
+                if (oidcAppUrlMismatch(storedRedirectBase, origin)) {
+                    AdminNote(tr("이 페이지는 {1}에서 열려 있지만 로그인 콜백은 APP_URL({2})을 사용합니다. 제공자에 등록할 리디렉션 URI를 확인하세요.", origin, storedRedirectBase))
+                }
                 Button({ picking = true }) { Text(tr("OpenID Connect 제공업체 추가")) }
                 AdminNote(tr("비밀번호 로그인 허용 여부는 서버 설정에서 변경할 수 있습니다."))
                 if (providers.isEmpty()) AdminNote(tr("등록된 제공업체가 없습니다."))

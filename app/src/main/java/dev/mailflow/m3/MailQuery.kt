@@ -148,22 +148,31 @@ data class Appearance(
     val separate: Boolean = false,
     val theme: String = "system",
     val palette: String = "purple",
-    val name: String = ""
+    val name: String = "",
+    val customColor: String = M3_APPEARANCE_DEFAULT_CUSTOM
 ) {
     fun operation(owner: String, changes: JSONObject? = null): JSONObject {
         val op = json("ownerId" to owner, "device" to "mobile")
         if (changes == null) op.put("mode", if (separate) "shared" else "separate")
-        else op.put("changes", changes).put("target", if (separate) "mobile" else "shared")
+        else op.put("changes", deepCopyObject(changes)).put("target", if (separate) "mobile" else "shared")
         return json("materialAppearance" to op)
     }
 
     companion object {
         fun parse(config: JSONObject?): Appearance {
-            val separate = config?.str("mode") == "separate"
+            val separate = appearanceMode(config) == "separate"
             val profile = config?.optJSONObject(if (separate) "mobile" else "shared")
                 ?: return Appearance(separate = separate)
-            return Appearance(separate, profile.str("theme").ifBlank { "system" },
-                profile.str("colorPalette").ifBlank { "purple" }, profile.str("displayName"))
+            val palette = normalizeAppearancePalette(profile.str("colorPalette"))
+            val storedCustom = normalizeHexColor(profile.str("customColor"))
+            val custom = storedCustom ?: if (palette.startsWith("#")) palette else M3_APPEARANCE_DEFAULT_CUSTOM
+            return Appearance(
+                separate = separate,
+                theme = normalizeAppearanceTheme(profile.str("theme")),
+                palette = palette,
+                name = profile.str("displayName"),
+                customColor = custom
+            )
         }
     }
 }

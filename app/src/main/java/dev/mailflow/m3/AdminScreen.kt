@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -37,22 +38,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
-
-private enum class AdminRoute(private val titleKey: String, private val summaryKey: String, val icon: ImageVector) {
-    USERS("사용자", "계정 추가, 권한, 비밀번호, 2단계 인증", Icons.Outlined.Group),
-    INVITES("초대", "초대 메일과 가입 링크 관리", Icons.Outlined.PersonAdd),
-    EVENTS("보안 기록", "로그인 시도와 관리자 작업", Icons.Outlined.History),
-    POLICY("서버 설정", "앱 이름, 로그인 정책, 메일 서버 연결", Icons.Outlined.AdminPanelSettings),
-    OIDC("통합 로그인", "OpenID Connect 제공업체", Icons.Outlined.Key),
-    OAUTH("메일 계정 로그인", "Google과 Microsoft OAuth 앱", Icons.Outlined.AccountCircle),
-    SMTP("시스템 메일", "초대와 계정 복구에 쓰는 SMTP 서버", Icons.Outlined.Email),
-    AI("AI 제공업체", "연결, 모델, 기능별 사용 권한", Icons.Outlined.AutoAwesome),
-    BACKUP("백업 및 복원", "서버 데이터 내보내기와 복원", Icons.Outlined.Backup),
-    DIAGNOSTICS("진단 보고서", "개인정보를 가린 진단 정보 확인", Icons.Outlined.Troubleshoot),
-    ABOUT("앱 정보", "버전, 라이선스, 소스 코드와 후원", Icons.Outlined.Info);
-    val title get() = tr(titleKey)
-    val summary get() = tr(summaryKey)
-}
 
 @Composable
 fun AdminScreen(
@@ -88,18 +73,38 @@ fun AdminScreen(
             AdminRoute.DIAGNOSTICS -> DiagnosticsScreen(mail, home)
             AdminRoute.ABOUT -> AdminAbout(mail, home) { route = AdminRoute.DIAGNOSTICS }
             null -> AdminFrame(tr("서버 관리"), back) {
-                AdminNote((api as? HttpMailApi)?.origin.orEmpty())
-                AdminRoute.entries.forEach {
-                    when (it) {
-                        AdminRoute.USERS -> AdminHeading(tr("사용자 관리"))
-                        AdminRoute.POLICY -> AdminHeading(tr("서버 및 서비스"))
-                        AdminRoute.BACKUP -> AdminHeading(tr("유지 관리"))
-                        AdminRoute.ABOUT -> AdminHeading(tr("정보"))
-                        else -> Unit
+                var query by rememberSaveable { mutableStateOf("") }
+                AdminHomeSearchField(query) { query = it }
+                if (query.isBlank()) {
+                    AdminNote((api as? HttpMailApi)?.origin.orEmpty())
+                    var shownGroup: AdminHomeGroup? = null
+                    for (item in AdminRoute.entries) {
+                        if (item.group != shownGroup) {
+                            AdminHeading(item.group.label)
+                            shownGroup = item.group
+                        }
+                        AdminRow(item.title, item.summary, item.icon) { route = item }
                     }
-                    AdminRow(it.title, it.summary, it.icon) { route = it }
+                    BusinessNotice(api)
+                } else {
+                    val results = matchingAdminRoutes(query)
+                    if (results.isEmpty()) {
+                        Text(
+                            tr("‘{1}’과(와) 일치하는 설정이 없습니다.", query.trim()),
+                            Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        results.forEach { item ->
+                            AdminRow(item.title, item.breadcrumb, item.icon) {
+                                query = ""
+                                route = item
+                            }
+                        }
+                    }
                 }
-                BusinessNotice(api)
             }
         }
     }

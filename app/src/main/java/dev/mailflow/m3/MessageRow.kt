@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -105,27 +106,20 @@ fun MailAvatar(mail: Mailbox, row: JSONObject, name: String, selected: Boolean =
         }
         value = src.firstNotNullOfOrNull { mail.picture(it) }?.asImageBitmap()
     }
-    val palette = when ((email.ifBlank { name }.hashCode() and Int.MAX_VALUE) % 6) {
-        0 -> colors.tertiaryContainer to colors.onTertiaryContainer
-        1 -> colors.primary to colors.onPrimary
-        2 -> colors.secondaryContainer to colors.onSecondaryContainer
-        3 -> colors.tertiary to colors.onTertiary
-        4 -> colors.secondary to colors.onSecondary
-        else -> colors.primaryContainer to colors.onPrimaryContainer
-    }
+    val avatar = senderColor(email.ifBlank { name })
     val motion = MaterialTheme.motionScheme
     AnimatedContent(selected, transitionSpec = {
         (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.fastSpatialSpec(), .55f)) togetherWith
             (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), .55f))
     }, label = "Sender selection") { marked ->
-        Surface(Modifier.size(40.dp), color = if (marked) colors.primary else palette.first,
-            shape = if (marked) MaterialShapes.Cookie12Sided.toShape() else CircleShape) {
+        Surface(Modifier.size(48.dp), color = if (marked) colors.primary else avatar,
+            shape = CircleShape) {
             Box(contentAlignment = Alignment.Center) {
                 val image = photo
                 when {
                     marked -> Icon(Icons.Outlined.Check, null, tint = colors.onPrimary)
                     image != null -> Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    else -> Text(initial(name), style = MaterialTheme.typography.titleMedium, color = palette.second)
+                    else -> Text(initial(name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         }
@@ -190,11 +184,11 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
         motion.fastEffectsSpec(), label = "Selection background"
     )
     val density = when (mailLayout(mail.prefs.str("layout"))) {
-        "compact" -> 7.dp
+        "compact" -> 8.dp
         "focused" -> 8.dp
         "wide", "list" -> 13.dp
         "vertical" -> 9.dp
-        else -> 11.dp
+        else -> 10.dp
     }
 
     fun toggleSelect(withHaptic: Boolean = false) {
@@ -325,6 +319,10 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
             val rounded = if (selected || isCurrent || expanded) MaterialTheme.shapes.large
             else androidx.compose.ui.graphics.RectangleShape
             Box(Modifier.fillMaxWidth().clip(rounded).background(surface)) {
+                if (unread && !selecting) Box(
+                    Modifier.padding(start = 8.dp, top = density + 13.dp)
+                        .size(6.dp).background(colors.primary, CircleShape))
+                HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = colors.outlineVariant)
                 Row(Modifier.fillMaxWidth()
                     .hoverable(interaction)
                     .rowPointerInput(pointer) { menuOpen = true }
@@ -337,7 +335,8 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                         onLongClickLabel = tr("메일 선택")
                     )
                     .semantics { this.selected = selected; if (unread) stateDescription = tr("안 읽음") }
-                    .padding(start = if (avatars || selecting) 12.dp else 20.dp, end = 4.dp, top = density, bottom = density)) {
+                    .padding(start = if (avatars || selecting) 24.dp else 20.dp, end = 12.dp,
+                        top = density, bottom = density), verticalAlignment = Alignment.CenterVertically) {
                     if (avatars || selecting) {
                         Box(Modifier.size(48.dp).clip(CircleShape).clickable(
                             onClickLabel = if (selected) tr("선택 해제") else tr("메일 선택"),
@@ -349,8 +348,8 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                         }
                         Spacer(Modifier.width(12.dp))
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                                 Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
                                     fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
@@ -385,13 +384,16 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                             }
                             if (row.optBoolean("has_attachments")) Icon(Icons.Outlined.AttachFile, tr("첨부파일 있음"),
                                 Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                            if (starred) IconButton(
+                                onClick = { mail.flag(listOf(row), "star", rowStarToggle(row)) },
+                                enabled = !selecting, modifier = Modifier.size(32.dp)
+                            ) { Icon(Icons.Filled.Star, tr("별표 삭제"), Modifier.size(18.dp), tint = colors.primary) }
                             Text(messageDate(row.str("date"), clock = mail.prefs.str("timeFormat")),
                                 Modifier.padding(start = 5.dp, end = 2.dp),
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
-                                color = if (unread) colors.primary else colors.onSurfaceVariant)
+                                color = colors.onSurfaceVariant)
                             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Outlined.MoreVert, tr("메일 메뉴"), Modifier.size(18.dp),
+                                Icon(Icons.Outlined.MoreHoriz, tr("메일 메뉴"), Modifier.size(18.dp),
                                     tint = colors.onSurfaceVariant)
                             }
                         }
@@ -404,7 +406,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                                     SpamAutoBadge(row, onClick = { openDialog("explain", listOf(row)) })
                                 }
                                 if (showPreviews && snippet.isNotBlank()) {
-                                    Text(snippet.replace('\n', ' '), style = MaterialTheme.typography.bodyMedium,
+                                    Text(snippet.replace('\n', ' '), style = MaterialTheme.typography.bodySmall,
                                         color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
@@ -414,11 +416,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                                         tint = colors.primary)
                                 }
                             }
-                            IconToggleButton(starred, { mail.flag(listOf(row), "star", rowStarToggle(row)) }, enabled = !selecting) {
-                                Icon(if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                                    if (starred) tr("별표 삭제") else tr("별표 추가"), Modifier.size(22.dp),
-                                    tint = if (starred) colors.primary else colors.onSurfaceVariant)
-                            }
+
                         }
                         if (row.str("snooze_until").isNotEmpty()) Text(tr("다시 알림 · {1}", messageDate(row.str("snooze_until"), true)),
                             style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
@@ -543,7 +541,7 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
                             tint = if (starred) colors.primary else colors.onSurfaceVariant)
                     }
                     IconButton({ menuOpen = true }, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Outlined.MoreVert, tr("메일 메뉴"), Modifier.size(18.dp),
+                        Icon(Icons.Outlined.MoreHoriz, tr("메일 메뉴"), Modifier.size(18.dp),
                             tint = colors.onSurfaceVariant)
                     }
                 }

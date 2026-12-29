@@ -23,6 +23,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -38,7 +39,9 @@ import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
-    val appearance = mail.appearance
+    val appContext = LocalContext.current.applicationContext
+    val appearanceController = remember(mail, appContext) { mail.appearanceForSession(appContext) }
+    val appearance = appearanceController.appearance
     val prefs = mail.prefs
     val enabled = !mail.updatingPrefs
     val wallpaper = LocalWallpaper.current
@@ -57,15 +60,14 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
         settingsIndex(isAdmin = isAdmin, isDemo = mail.api.demo, dynamicColorSupported = dynamicColor)
     }
     val results = remember(index, query, isAdmin) { matchingSettings(index, query, isAdmin) }
-    val appearanceSave = remember(mail) { AppearanceSaveController(mail.api, scope, mail::reloadPrefs) }
-    val appearanceEnabled = enabled && appearanceSave.status != AppearanceSaveStatus.SAVING
+    val appearanceEnabled = enabled
     val requesters = remember { mutableMapOf<String, BringIntoViewRequester>() }
     var highlight by remember { mutableStateOf<String?>(null) }
     val settingsScroll = rememberScrollState()
     val resultsScroll = rememberScrollState()
-
-    fun changeAppearance(values: JSONObject?) {
-        appearanceSave.save(appearance.operation(mail.user.id, values))
+    LaunchedEffect(appearanceController) { appearanceController.resume() }
+    LaunchedEffect(mail.prefs, appearanceController) {
+        if (mail.prefs.length() > 0) appearanceController.onServerPrefs(mail.prefs)
     }
     fun jump(destination: SettingsDestination) {
         when (destination) {
@@ -165,7 +167,7 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                         Anchored("theme", requesters, highlight == "theme") {
                             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("system" to tr("시스템"), "light" to tr("라이트"), "dark" to tr("다크")).forEach { (key, label) ->
-                                    FilterChip(appearance.theme == key, { changeAppearance(json("theme" to key)) }, { Text(label) }, enabled = appearanceEnabled)
+                                    FilterChip(appearance.theme == key, { appearanceController.setTheme(key) }, { Text(label) }, enabled = appearanceEnabled)
                                 }
                             }
                         }
@@ -181,20 +183,39 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                             }
                         }
                         Anchored("palette", requesters, highlight == "palette") {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceEvenly) {
-                                accents.forEach { (key, accent) ->
-                                    val selected = !wallpaper.enabled && appearance.palette == key
-                                    Box(Modifier.weight(1f).height(48.dp).clickable(enabled = appearanceEnabled) {
-                                        wallpaper.update(false)
-                                        changeAppearance(json("colorPalette" to key))
-                                    }
-                                        .semantics { contentDescription = accent.label + if (selected) tr(" 선택됨") else "" },
-                                        contentAlignment = Alignment.Center) {
-                                        Box(Modifier.size(34.dp).background(Color(accent.light), CircleShape), contentAlignment = Alignment.Center) {
-                                            if (selected) Icon(Icons.Outlined.Check, null, tint = Color.White)
+                            Column {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    accents.forEach { (key, accent) ->
+                                        val selected = !wallpaper.enabled && appearance.palette == key
+                                        Box(Modifier.weight(1f).heightIn(min = 48.dp).clickable(enabled = appearanceEnabled) {
+                                            wallpaper.update(false)
+                                            appearanceController.setPalette(key)
+                                        }
+                                            .semantics { contentDescription = accent.label + if (selected) tr(" 선택됨") else "" },
+                                            contentAlignment = Alignment.Center) {
+                                            Box(Modifier.size(34.dp).background(Color(accent.light), CircleShape), contentAlignment = Alignment.Center) {
+                                                if (selected) Icon(Icons.Outlined.Check, null, tint = Color.White)
+                                            }
                                         }
                                     }
+                                }
+                                val customSelected = !wallpaper.enabled && appearance.palette.startsWith("#")
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(48.dp).clickable(enabled = appearanceEnabled) {
+                                        wallpaper.update(false)
+                                        appearanceController.setPalette(appearance.customColor)
+                                    }.semantics {
+                                        contentDescription = tr("사용자 지정") + if (customSelected) tr(" 선택됨") else ""
+                                    }, contentAlignment = Alignment.Center) {
+                                        Box(Modifier.size(34.dp).background(appearanceColorValue(appearance.customColor), CircleShape),
+                                            contentAlignment = Alignment.Center) {
+                                            if (customSelected) Icon(Icons.Outlined.Check, null, tint = Color.White)
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(tr("사용자 지정"), style = MaterialTheme.typography.bodyMedium)
                                 }
                             }
                         }
@@ -204,19 +225,17 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                             }
                         }
                         if (customize) AppearanceColorDialog(appearance, { customize = false }) { color, name ->
-                            val changes = json("displayName" to name)
-                            if (color != null) {
-                                wallpaper.update(false)
-                                changes.put("colorPalette", color).put("customColor", color)
-                            }
-                            if (color != null || name != appearance.name) changeAppearance(changes)
+                            if (color != null) wallpaper.update(false)
+                            appearanceController.applyCustom(color, name)
                             customize = false
                         }
                         Anchored("appearance-sync", requesters, highlight == "appearance-sync") {
                             Column {
                                 SettingSwitch(tr("모바일 화면 설정 분리"), appearance.separate, appearanceEnabled,
-                                    if (appearance.separate) tr("모바일에서만 이 테마와 색상을 사용합니다.") else tr("웹과 같은 테마와 색상을 사용합니다.")) { changeAppearance(null) }
-                                AppearanceSaveStatus(appearanceSave)
+                                    if (appearance.separate) tr("모바일에서만 이 테마와 색상을 사용합니다.") else tr("웹과 같은 테마와 색상을 사용합니다.")) {
+                                    appearanceController.setSeparate(it)
+                                }
+                                AppearanceSaveStatus(appearanceController)
                             }
                         }
                         Anchored("font-size", requesters, highlight == "font-size") {
@@ -499,9 +518,9 @@ private fun Anchored(
 }
 
 @Composable
-private fun AppearanceSaveStatus(controller: AppearanceSaveController) {
+private fun AppearanceSaveStatus(controller: M3AppearanceController) {
     when (controller.status) {
-        AppearanceSaveStatus.SAVING -> Row(
+        M3AppearanceSaveStatus.SAVING, M3AppearanceSaveStatus.PENDING -> Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -510,10 +529,10 @@ private fun AppearanceSaveStatus(controller: AppearanceSaveController) {
             Text(tr("외관 설정 동기화 중…"), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        AppearanceSaveStatus.SAVED -> Text(tr("계정에 외관 설정 저장됨"),
+        M3AppearanceSaveStatus.SAVED -> Text(tr("계정에 외관 설정 저장됨"),
             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        AppearanceSaveStatus.ERROR -> Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+        M3AppearanceSaveStatus.ERROR -> Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
             Text(tr("외관 설정을 동기화하지 못했습니다. 변경 내용은 이 기기에 보관됩니다. 연결 후 다시 시도하세요."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             if (controller.error.isNotBlank()) Text(controller.error, style = MaterialTheme.typography.bodySmall,

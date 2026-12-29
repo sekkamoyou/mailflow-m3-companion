@@ -22,7 +22,9 @@ class MailFlowTest {
     }
 
     @Test fun openReplyAndReturnToFilteredInbox() {
-        text("안 읽음").performClick()
+        action("보기 옵션")
+        text("안 읽음").performScrollTo().performClick()
+        text("닫기").performClick()
         text("스튜디오 레터").assertDoesNotExist()
         text("디자인 검토 일정").performClick()
         action("답장")
@@ -55,8 +57,8 @@ class MailFlowTest {
 
     @Test fun searchAndAttachmentSaveRequireExplicitChoice() {
         action("메일 검색")
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("촬영")
-        ui.onNode(hasContentDescription("검색 실행") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).performTextInput("촬영")
+        ui.onNode(hasContentDescription("검색 실행")).performClick()
         text("촬영 장소와 준비물").performClick()
         text("준비물.txt").performScrollTo().performClick()
         text("저장 위치 선택").assertIsDisplayed()
@@ -79,11 +81,11 @@ class MailFlowTest {
         ui.waitForIdle()
         key(android.view.KeyEvent.KEYCODE_SLASH)
         ui.waitUntil(5000) {
-            ui.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog())).fetchSemanticsNodes().size == 1
+            ui.onAllNodes(hasSetTextAction() and hasContentDescription("메일 검색")).fetchSemanticsNodes().size == 1
         }
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("compose")
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).assertTextContains("compose")
-        ui.onNode(hasContentDescription("뒤로") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).performTextInput("compose")
+        ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).assertTextContains("compose")
+        action("검색 닫기")
         ui.waitForIdle()
         key(android.view.KeyEvent.KEYCODE_C)
         text("새 메일").assertIsDisplayed()
@@ -92,7 +94,7 @@ class MailFlowTest {
     @Test fun conversationCanExpandInListAndInReader() {
         fun setMode(label: String) {
             action("보기 옵션")
-            ui.onNode(hasText("설정") and hasAnyAncestor(isPopup())).performClick()
+            ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
             text("대화형 보기").performScrollTo().performClick()
             ui.onNode(hasText(label) and hasAnyAncestor(isDialog())).performClick()
             action("뒤로")
@@ -244,9 +246,15 @@ class MailFlowTest {
         text("예약 메일함").performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithText("Team notes").fetchSemanticsNodes().isNotEmpty() }
         text("Team notes").assertIsDisplayed()
+        text("Team notes").performTouchInput { longClick() }
+        val inMenu = hasAnyAncestor(isDialog()) or hasAnyAncestor(isPopup())
+        ui.onNode(hasText("삭제") and inMenu).performScrollTo().assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5000) { ui.onAllNodes(hasText("삭제") and inMenu).fetchSemanticsNodes().isEmpty() }
         action("추가 작업")
-        ui.onNode(hasText("삭제") and hasAnyAncestor(isPopup())).performScrollTo().performClick()
-        ui.onNode(hasText("삭제") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNode(hasText("삭제") and inMenu).performScrollTo().performClick()
+        ui.onNodeWithText("예약 메시지를 삭제할까요?").assertIsDisplayed()
+        ui.onNode(hasText("삭제") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithText("Team notes").fetchSemanticsNodes().isEmpty() }
         val undo = text("실행 취소")
         ui.waitUntil(5000) { undo.isDisplayed() }
@@ -293,9 +301,18 @@ class MailFlowTest {
 
     @Test fun deleteCanBeDismissedAndMoveTargetsTheRightFolder() {
         text("디자인 검토 일정").performClick()
-        action("삭제")
-        text("취소").performClick()
-        action("이동")
+        fun readerAction(label: String) {
+            if (ui.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty()) {
+                ui.onNodeWithContentDescription(label).assertIsDisplayed().performClick()
+            } else {
+                action("더보기")
+                ui.onNode(hasText(label) and hasAnyAncestor(isPopup()))
+                    .performScrollTo().assertIsDisplayed().performClick()
+            }
+        }
+        readerAction("삭제")
+        text("취소").assertIsDisplayed().performClick()
+        readerAction("이동")
         text("프로젝트").performClick()
         text("디자인 검토 일정").assertDoesNotExist()
         action("탐색 메뉴")
@@ -311,7 +328,7 @@ class MailFlowTest {
         ui.waitUntil(5000) { ui.onAllNodesWithText("design@example.invalid").fetchSemanticsNodes().isNotEmpty() }
         ui.onAllNodes(hasSetTextAction())[1].performTextInput("Sample delivery")
         ui.onAllNodes(hasSetTextAction())[2].performTextInput("New text")
-        text("데모 보내기").performClick()
+        ui.onNode(hasText("데모 보내기") or hasContentDescription("데모 보내기")).assertIsDisplayed().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("탐색 메뉴").fetchSemanticsNodes().isNotEmpty() }
         action("탐색 메뉴")
         text("보낸편지함").performClick()
@@ -321,7 +338,7 @@ class MailFlowTest {
 
     @Test fun appearanceAndCategoriesUseTheMobileProfile() {
         action("보기 옵션")
-        ui.onNode(hasText("설정") and hasAnyAncestor(isPopup())).performClick()
+        ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         text("모바일 화면 설정 분리").performScrollTo().performClick()
         text("다크").performScrollTo().performClick()
         action("청록")

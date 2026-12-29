@@ -151,7 +151,11 @@ private fun PaletteDialog(mail: Mailbox, run: (String) -> Unit) {
         when (entry.kind) {
             "action" -> run(entry.payload)
             "themeOpen" -> mail.page = Page.SETTINGS
-            "theme" -> mail.savePrefs(mail.appearance.operation(mail.user.id, json("theme" to entry.payload)))
+            "theme" -> {
+                val controller = mail.appearanceController
+                if (controller != null) controller.setTheme(entry.payload)
+                else mail.savePrefs(mail.appearance.operation(mail.user.id, json("theme" to entry.payload)))
+            }
             "account" -> {
                 mail.getFolders(entry.payload)
                 mail.navigate(MailQuery(entry.payload))

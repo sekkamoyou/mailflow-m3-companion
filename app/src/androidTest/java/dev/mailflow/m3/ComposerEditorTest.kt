@@ -82,7 +82,7 @@ class ComposerEditorTest {
             bcc = "hidden@example.invalid", subject = "Design", text = "Body", externallyShared = true)
         ui.setContent { MaterialExpressiveTheme { ComposerScreen(api, listOf(account), seed, {}, {}) } }
         ui.waitUntil(10000) { ui.onAllNodesWithText("hidden@example.invalid").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("보내기").performClick()
+        ui.onNode(hasText("보내기") or hasContentDescription("보내기")).assertIsDisplayed().performClick()
         val confirmation = ui.onNode(hasText("다른 앱에서 공유한 메일", substring = true) and hasAnyAncestor(isDialog()))
         confirmation.assertTextContains("a@example.invalid, b@example.invalid", substring = true)
         confirmation.assertTextContains("team@example.invalid", substring = true)

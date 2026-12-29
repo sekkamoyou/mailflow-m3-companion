@@ -796,11 +796,13 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         val api = connection
+        val push = PushTransport.logoutEndpoint(getApplication(), api)
         reset(forgetDevice = true)
         if (api == null) return
         logoutJob = viewModelScope.launch {
             try {
-                val response = api.request("POST", "/auth/logout") as? JSONObject
+                val endpoint = withContext(Dispatchers.IO) { push?.invoke() }
+                val response = api.request("POST", "/auth/logout", endpoint?.let { json("pushEndpoint" to it) }) as? JSONObject
                 val raw = response?.str("endSessionUrl")
                 val target = oidcLogoutUrl(raw)
                 if (connection != null || stage != SignIn.LOGIN) return@launch

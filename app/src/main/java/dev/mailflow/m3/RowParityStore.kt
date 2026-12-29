@@ -133,6 +133,7 @@ internal fun Mailbox.rowSnippet(row: JSONObject): String =
 // ── Row open/compose/detach operations (CO-040/047/048, UI-030) ────────────
 
 internal fun Mailbox.openRow(row: JSONObject) {
+    if (query.search.isNotBlank()) recentSearches = inboxCommitRecentSearch(recentSearches, query.search)
     markRowViewed(row.id)
     open(row)
 }

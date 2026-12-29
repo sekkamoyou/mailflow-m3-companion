@@ -25,8 +25,9 @@ internal data class CardDavFields(val server: String, val user: String, val inte
         val data = json("dupMode" to duplicates, "intervalMin" to minutes)
         if (!connected) {
             val origin = runCatching { URI(server.trim()) }.getOrNull()
+            val scheme = origin?.scheme?.lowercase()
             require(origin != null && !origin.host.isNullOrBlank() && origin.userInfo == null &&
-                origin.fragment == null && (origin.scheme == "https" || (origin.scheme == "http" && allowHttp))) {
+                origin.fragment == null && (scheme == "https" || (scheme == "http" && allowHttp))) {
                 tr("인증 정보를 포함하지 않은 CardDAV 서버 주소를 입력하세요.")
             }
             require(user.isNotBlank() && password.isNotBlank()) { tr("사용자 이름과 비밀번호를 입력하세요.") }
@@ -53,7 +54,7 @@ internal fun ContactsCardDav(api: MailApi, back: () -> Unit) {
     val data = status
     if (data == null) {
         Scaffold(topBar = { DirectoryBar(tr("CardDAV 동기화"), back) }) { padding ->
-            Column(Modifier.padding(padding).padding(16.dp)) {
+            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).padding(16.dp)) {
                 if (error.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else {
                     Text(error, color = MaterialTheme.colorScheme.error)
@@ -107,7 +108,7 @@ internal fun ContactsCardDav(api: MailApi, back: () -> Unit) {
             HorizontalDivider()
         } else {
             DirectoryField(tr("서버 주소"), form.server, enabled, keyboard = KeyboardType.Uri) { form = form.copy(server = it) }
-            if (form.server.trim().startsWith("http://")) {
+            if (form.server.trim().startsWith("http://", ignoreCase = true)) {
                 Text(tr("HTTP는 인증 정보를 암호화하지 않습니다. 관리자가 허용한 사설망 서버에서만 사용할 수 있습니다."),
                     color = MaterialTheme.colorScheme.error)
                 DirectorySwitch(tr("사설망 HTTP 연결 허용"), allowHttp, enabled) { allowHttp = it }

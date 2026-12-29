@@ -43,10 +43,15 @@ internal fun AiHistoryButton(
             when {
                 confirm -> Text(tr("이 기기에 저장된 작성 도우미와 메일 도구 결과를 모두 삭제합니다. 서버에 저장한 본문 번역과 맞춤 작업 설정은 유지됩니다."))
                 record != null -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (record.clipped) ToolInfo(if (record.total > 0)
-                        tr("이 이메일의 처음 {1}%만 사용했습니다. 나머지는 너무 길어 AI에 보내지 않았습니다.", record.truncated!!.percent)
-                    else tr("본문 앞부분만 처리한 결과입니다."))
-                    AiMarkdownText(record.result)
+                    if (record.clipped && record.total <= 0) {
+                        ToolInfo(tr("본문 앞부분만 처리한 결과입니다."))
+                    }
+                    AiResultBox(
+                        title = tr("AI 결과"),
+                        status = "done",
+                        text = record.result,
+                        truncated = record.truncated
+                    )
                 }
                 else -> LazyColumn(Modifier.heightIn(max = 380.dp)) {
                     item { ToolInfo(tr("이 기기에 이 계정의 AI 작업 결과를 암호화해 보관합니다. 전체 삭제로 지울 수 있습니다.")) }

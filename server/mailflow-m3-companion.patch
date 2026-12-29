@@ -12,10 +12,10 @@ index cf2b9102da1ddc37cc16051a9c5e047ca6fa9ab0..acdee695f04cb332060cc7fe7843302c
 +output/mailflow-android/
 +.git
 diff --git a/README.md b/README.md
-index 66d3d3151f6fdb326743bea76d6aac37641542fc..65e990bd247199569b1a696cd2b148632b23411c 100644
+index 66d3d3151f6fdb326743bea76d6aac37641542fc..59f1925c6414b6a382ccfae7695de8d0cb0937f7 100644
 --- a/README.md
 +++ b/README.md
-@@ -6,6 +6,18 @@ MailFlow M3 is a self-hosted webmail client with a Material 3 interface and a co
+@@ -6,6 +6,19 @@ MailFlow M3 is a self-hosted webmail client with a Material 3 interface and a co
 
  [Run MailFlow M3](#run-mailflow-m3) · [Versions and build information](#versions-and-build-information) · [License and third-party notices](#license-and-third-party-notices) · [Upstream MailFlow reference](#upstream-mailflow-reference)
 
@@ -25,15 +25,31 @@ index 66d3d3151f6fdb326743bea76d6aac37641542fc..65e990bd247199569b1a696cd2b14863
 +
 +This `dev/companion` branch adds Android integration to the existing MailFlow M3 server. Build the backend and Material web client from the **same checkout**. Both clients share the same HTTPS origin, user accounts and PostgreSQL database. The Android signing key stays on the build machine.
 +
-+For the 4.8.1 backend and 0.10.0 web client, follow [Run MailFlow M3](#run-mailflow-m3) using local builds from this branch. Keep the existing database, encryption and session settings on upgrade. Rebuild both services together. Prebuilt images from the base branch do not include these endpoints. The integration reuses the existing session and key-value tables and adds no migration of its own.
++For the 4.8.1 backend and 0.10.0 web client, follow [Run MailFlow M3](#run-mailflow-m3) using local builds from this branch. Keep the existing database, encryption and session settings on upgrade. Rebuild both services together. Prebuilt images from the base branch do not include these endpoints. Migration `0088_android_push_subscriptions.sql` adds a nullable session reference to the existing Web Push subscription table. Run the normal migrations on upgrade. Existing browser subscriptions keep working.
 +
 +- After deployment, `GET /api/auth/android` should return `{"pkce":"S256"}`. Verify browser approval and return to the app with a test account. The browser must serve the matching Material client for the approval and security screens.
 +- Forward `/oauth` and WebSocket upgrades on `/ws` to this backend. The browser account-link outcome is bound to the initiating app session, expires in ten minutes and is consumed once. A backend restart clears pending outcomes.
-+- Test live alerts with an opted-in device, then reconnect. Recovery tracks recent eligible arrivals per session. It does not deliver notifications while Android has stopped the app.
++- Reuse the existing Web Push VAPID keys. The Android client can register the same way as a browser. For a session-bound Android subscription the server sends encrypted message IDs and counts. It fetches sender and subject details through an authenticated request when the device receives the push. The server skips locked sessions and retires expired registrations.
++- In **Settings → Notifications**, enable live alerts and send a test notification. A delivery test targets only the current device subscription. Automatic mode falls back to a direct WebSocket if registration fails. Recovery tracks recent eligible arrivals per session. A force-stopped app requires a user launch to resume alerts.
 +
  ## Screenshots
 
  The screenshots use sample mailboxes. Select an image to open it at full size.
+diff --git a/backend/migrations/0088_android_push_subscriptions.sql b/backend/migrations/0088_android_push_subscriptions.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f05e70c43bd879dcced14fd1697dfac17d8dfbc
+--- /dev/null
++++ b/backend/migrations/0088_android_push_subscriptions.sql
+@@ -0,0 +1,9 @@
++-- Android companion Web Push subscriptions belong to one app session. Bind an Android
++-- subscription to that session with a SHA-256 hash of its id, never the raw session id.
++-- Browser subscriptions leave this NULL and keep their existing user-wide behavior.
++ALTER TABLE push_subscriptions
++  ADD COLUMN IF NOT EXISTS android_session_hash TEXT;
++
++CREATE INDEX IF NOT EXISTS idx_push_subscriptions_android_session_hash
++  ON push_subscriptions(android_session_hash)
++  WHERE android_session_hash IS NOT NULL;
 diff --git a/backend/src/routes/auth.androidExchange.test.js b/backend/src/routes/auth.androidExchange.test.js
 new file mode 100644
 index 0000000000000000000000000000000000000000..694438dd549d769b2e18b36fe1240aea215aa7d0
@@ -164,18 +180,21 @@ index 0000000000000000000000000000000000000000..694438dd549d769b2e18b36fe1240aea
 +  });
 +});
 diff --git a/backend/src/routes/auth.js b/backend/src/routes/auth.js
-index c73281acdd2077cb5ddc91f6a9afab77d8e7a251..28325dff6215a3e00a8f23eb82305267d1ce48d9 100644
+index c73281acdd2077cb5ddc91f6a9afab77d8e7a251..94a91ac1f10f951673247eb6e10144c72a71a993 100644
 --- a/backend/src/routes/auth.js
 +++ b/backend/src/routes/auth.js
-@@ -31,6 +31,7 @@ import { confirmReauth, reauthFor, reauthState, userForReauth } from '../service
+@@ -31,7 +31,10 @@ import { confirmReauth, reauthFor, reauthState, userForReauth } from '../service
  import { sendSystemEmail } from '../services/mailer.js';
  import { DEFAULT_SESSION_DAYS, parseSessionDays, rememberSessionDays, sessionLifetimeMs } from '../services/sessionLifetime.js';
  import { passwordProblem } from '../services/accountRules.js';
 +import { issueAndroidGrant, redeemAndroidGrant } from '../services/androidLogin.js';
  import { STASH_TOKEN_RE, putStash, takeStash, clearSessionStashes } from '../services/lockComposeStash.js';
++import { UUID_RE } from '../utils/uuid.js';
++import { androidMessageDetails, hashAndroidSession, isValidAndroidKeys, sendAndroidTestPush } from '../services/androidWebPush.js';
 
  const router = Router();
-@@ -54,6 +55,33 @@ function rateLimit(config) {
+
+@@ -54,6 +57,33 @@ function rateLimit(config) {
  }
  const authLimiter = rateLimit(authLimiterConfig);
 
@@ -209,6 +228,435 @@ index c73281acdd2077cb5ddc91f6a9afab77d8e7a251..28325dff6215a3e00a8f23eb82305267
  router.post('/register', authLimiter, async (req, res) => {
    const { username, password, inviteToken } = req.body;
    if (!username || !password) return res.status(400).json({ error: 'Username and password required' });
+@@ -1285,44 +1315,67 @@ router.post('/reset-password', authLimiter, async (req, res) => {
+
+ // ── Web Push ──────────────────────────────────────────────────────────────────
+
++function requirePushSession(req, res, { sessionId = false } = {}) {
++  if (req.apiToken) {
++    res.status(403).json({ error: 'Session authentication required' });
++    return false;
++  }
++  if (!req.session?.userId) {
++    res.status(401).json({ error: 'Not authenticated' });
++    return false;
++  }
++  if (sessionId && (typeof req.sessionID !== 'string' || !req.sessionID)) {
++    res.status(401).json({ error: 'Not authenticated' });
++    return false;
++  }
++  return true;
++}
++
+ // Returns the VAPID public key so the frontend can subscribe via PushManager.
+ router.get('/push/vapid-key', (req, res) => {
+   if (!req.session.userId) return res.status(401).json({ error: 'Not authenticated' });
+   if (!pushConfigured) {
+     return res.status(503).json({ error: 'Push notifications are not configured on this server.' });
+   }
+-  res.json({ publicKey: process.env.VAPID_PUBLIC_KEY });
++  res.json({ publicKey: process.env.VAPID_PUBLIC_KEY, androidPush: 1 });
+ });
+
+ // Store a push subscription for the current user/device.
+ // The browser generates a unique endpoint + encryption keys on subscribe().
+ // We upsert so that re-subscribing (e.g. after clearing browser data) just
+-// refreshes the keys rather than creating a duplicate row.
++// refreshes the keys rather than creating a duplicate row. Android's native
++// subscription is bound to the app session that registered it.
+ router.post('/push/subscribe', async (req, res) => {
+-  if (!req.session.userId) return res.status(401).json({ error: 'Not authenticated' });
+-  const { endpoint, keys } = req.body || {};
++  const { endpoint, keys, android } = req.body || {};
++  const isAndroid = android === true;
++  if (!requirePushSession(req, res, { sessionId: isAndroid })) return;
+   if (!endpoint || typeof endpoint !== 'string' ||
+       !keys?.p256dh || typeof keys.p256dh !== 'string' ||
+       !keys?.auth   || typeof keys.auth   !== 'string') {
+     return res.status(400).json({ error: 'Invalid push subscription object.' });
+   }
++  if (isAndroid && (endpoint.length > 2048 || !isValidAndroidKeys(keys))) {
++    return res.status(400).json({ error: 'Invalid Android push subscription object.' });
++  }
+   // Validate the push endpoint — a logged-in user could otherwise register an
+   // internal URL and use new-mail events to make the server POST to it (SSRF).
+   let endpointUrl;
+   try { endpointUrl = new URL(endpoint); } catch {
+     return res.status(400).json({ error: 'Push endpoint is not a valid URL.' });
+   }
+-  if (endpointUrl.protocol !== 'https:') {
+-    return res.status(400).json({ error: 'Push endpoint must use HTTPS.' });
++  if (endpointUrl.protocol !== 'https:' || endpointUrl.username || endpointUrl.password || endpointUrl.hash) {
++    return res.status(400).json({ error: 'Push endpoint must use HTTPS without credentials or fragments.' });
+   }
+   const hostErr = await validateHost(endpointUrl.hostname);
+   if (hostErr) return res.status(400).json({ error: 'Push endpoint host is not allowed.' });
++  const sessionHash = isAndroid ? hashAndroidSession(req.sessionID) : null;
+   try {
+     await query(
+-      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth)
+-       VALUES ($1, $2, $3, $4)
+-       ON CONFLICT (user_id, endpoint) DO UPDATE SET p256dh = $3, auth = $4`,
+-      [req.session.userId, endpoint, keys.p256dh, keys.auth]
++      `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, android_session_hash)
++       VALUES ($1, $2, $3, $4, $5)
++       ON CONFLICT (user_id, endpoint) DO UPDATE
++       SET p256dh = $3, auth = $4, android_session_hash = $5`,
++      [req.session.userId, endpoint, keys.p256dh, keys.auth, sessionHash]
+     );
+     res.json({ ok: true });
+   } catch (err) {
+@@ -1331,6 +1384,66 @@ router.post('/push/subscribe', async (req, res) => {
+   }
+ });
+
++// Details for the message ids an Android push announced, for the current user only.
++router.post('/push/android-details', async (req, res) => {
++  if (!requirePushSession(req, res)) return;
++  const ids = req.body?.ids;
++  if (!Array.isArray(ids) || ids.length > 50 ||
++      ids.some(id => typeof id !== 'string' || !UUID_RE.test(id))) {
++    return res.status(400).json({ error: 'Invalid message IDs' });
++  }
++  try {
++    const messages = await androidMessageDetails(req.session.userId, ids);
++    res.json({ messages });
++  } catch (err) {
++    console.error('push/android-details error:', err.message);
++    res.status(500).json({ error: 'Failed to load message details.' });
++  }
++});
++
++// Send a test notification only to the current session's own Android subscription.
++router.post('/push/test', async (req, res) => {
++  if (!requirePushSession(req, res, { sessionId: true })) return;
++  if (!pushConfigured) {
++    return res.status(503).json({ error: 'Push notifications are not configured on this server.' });
++  }
++  const { endpoint, nonce } = req.body || {};
++  if (typeof endpoint !== 'string' || !endpoint || endpoint.length > 2048 ||
++      typeof nonce !== 'string' || !UUID_RE.test(nonce)) {
++    return res.status(400).json({ error: 'endpoint and nonce are required.' });
++  }
++  let endpointUrl;
++  try { endpointUrl = new URL(endpoint); } catch {
++    return res.status(400).json({ error: 'Push endpoint is not a valid URL.' });
++  }
++  if (endpointUrl.protocol !== 'https:' || endpointUrl.username || endpointUrl.password || endpointUrl.hash) {
++    return res.status(400).json({ error: 'Push endpoint must use HTTPS without credentials or fragments.' });
++  }
++  const limit = await rlConsume(`push-test:${req.session.userId}`, 5, 60 * 1000);
++  if (limit.limited) {
++    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((limit.resetMs || 0) / 1000))));
++    return res.status(429).json({ error: 'Too many test notifications. Please try again later.' });
++  }
++  try {
++    const result = await sendAndroidTestPush({
++      userId: req.session.userId,
++      sessionHash: hashAndroidSession(req.sessionID),
++      endpoint,
++      nonce,
++    });
++    if (!result.found) return res.status(404).json({ error: 'Android push subscription not found.' });
++    if (!result.sent) {
++      return res.status(result.stale ? 410 : 502).json({
++        error: result.stale ? 'Push subscription is no longer valid.' : 'Test notification could not be sent.',
++      });
++    }
++    res.json({ ok: true });
++  } catch (err) {
++    console.error('push/test error:', err.message);
++    res.status(500).json({ error: 'Failed to send test notification.' });
++  }
++});
++
+ // The updated service worker reports a visible Android new-mail notification.
+ router.post('/push/notification-receipt', (req, res) => {
+   if (!req.session.userId) return res.sendStatus(401);
+diff --git a/backend/src/routes/auth.push.test.js b/backend/src/routes/auth.push.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..6c395e0239d2854dcf022a0f5ad32d1da01c57b7
+--- /dev/null
++++ b/backend/src/routes/auth.push.test.js
+@@ -0,0 +1,278 @@
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
++import crypto from 'crypto';
++import https from 'https';
++
++vi.mock('../services/db.js', () => ({ query: vi.fn(), pool: {}, withTransaction: vi.fn() }));
++vi.mock('../index.js', () => ({
++  imapManager: {
++    connectAllForUser: vi.fn(), disconnectUser: vi.fn(), closeSockets: vi.fn(), broadcast: vi.fn(),
++    scheduleCountRefresh: vi.fn(),
++  },
++}));
++vi.mock('../services/encryption.js', () => ({ decrypt: value => value, encrypt: value => value }));
++vi.mock('../services/pushNotifications.js', () => ({ pushConfigured: true, recordMailNotification: vi.fn(() => true) }));
++vi.mock('../services/hostValidation.js', () => ({ validateHost: vi.fn(), resolveForConnection: vi.fn() }));
++vi.mock('../services/smtpTransport.js', () => ({ createSmtpTransport: vi.fn() }));
++vi.mock('../services/connectionPolicy.js', () => ({ getConnectionPolicy: vi.fn() }));
++vi.mock('../services/authLimiter.js', () => ({ authLimiterConfig: { maxRequests: 10, windowMs: 900000 } }));
++vi.mock('../services/authEvents.js', () => ({ logAuthEvent: vi.fn() }));
++vi.mock('../services/mailer.js', () => ({
++  sendSystemEmail: vi.fn(),
++  SystemEmailNotConfigured: class SystemEmailNotConfigured extends Error {},
++}));
++vi.mock('./oidc.js', () => ({ buildEndSessionUrl: vi.fn(async () => null) }));
++vi.mock('../services/categorizer.js', () => ({ invalidateGlobalCategorizationCache: vi.fn() }));
++vi.mock('../services/kvStore.js', () => ({ kv: {} }));
++vi.mock('../services/rateLimiter.js', () => ({ consume: vi.fn(), reset: vi.fn() }));
++vi.mock('../services/userSessions.js', () => ({ destroyUserSessions: vi.fn() }));
++vi.mock('../services/androidLogin.js', () => ({ issueAndroidGrant: vi.fn(), redeemAndroidGrant: vi.fn() }));
++vi.mock('../services/lastSeen.js', () => ({ touchLastSeen: vi.fn() }));
++vi.mock('../services/userIdentities.js', () => ({ removeIdentitiesForPasswordReset: vi.fn() }));
++vi.mock('../services/aiNewUsers.js', () => ({ aiEnabledForNewUser: vi.fn() }));
++vi.mock('../services/firstUserRegistration.js', () => ({ firstUserRegistrationAllowed: vi.fn() }));
++vi.mock('../services/secondFactor.js', () => ({
++  beginSecondFactor: vi.fn(), completePendingLogin: vi.fn(), createTrustedDevice: vi.fn(),
++  maskEmail: vi.fn(), pendingSignIn: vi.fn(), sendEmailOtpCode: vi.fn(),
++}));
++vi.mock('../services/apiTokenReauth.js', () => ({
++  confirmReauth: vi.fn(), reauthFor: vi.fn(), reauthState: vi.fn(), userForReauth: vi.fn(),
++}));
++vi.mock('../services/sessionLifetime.js', () => ({
++  DEFAULT_SESSION_DAYS: 30, parseSessionDays: vi.fn(), rememberSessionDays: vi.fn(), sessionLifetimeMs: vi.fn(),
++}));
++vi.mock('../services/accountRules.js', () => ({ passwordProblem: vi.fn(() => null) }));
++vi.mock('../services/lockComposeStash.js', () => ({
++  STASH_TOKEN_RE: /^x$/, putStash: vi.fn(), takeStash: vi.fn(), clearSessionStashes: vi.fn(),
++}));
++vi.mock('web-push', () => ({ default: { setVapidDetails: vi.fn(), sendNotification: vi.fn() } }));
++
++import express from 'express';
++import webPush from 'web-push';
++import authRoutes from './auth.js';
++import { query } from '../services/db.js';
++import { validateHost, resolveForConnection } from '../services/hostValidation.js';
++import { consume } from '../services/rateLimiter.js';
++
++const USER = 'user-a';
++const SESSION_ID = 'session-secret-value';
++const SESSION_HASH = crypto.createHash('sha256').update(SESSION_ID, 'utf8').digest('hex');
++const ENDPOINT = 'https://fcm.googleapis.com/fcm/send/device-a';
++const NONCE = '11111111-1111-4111-8111-111111111111';
++const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
++
++function androidKeys() {
++  const ecdh = crypto.createECDH('prime256v1');
++  ecdh.generateKeys();
++  return {
++    p256dh: ecdh.getPublicKey().toString('base64url'),
++    auth: crypto.randomBytes(16).toString('base64url'),
++  };
++}
++
++describe('push routes for browser and Android subscriptions', () => {
++  let srv, base, currentSession, currentSessionId, currentApiToken, originalKey;
++
++  beforeAll(async () => {
++    originalKey = process.env.VAPID_PUBLIC_KEY;
++    process.env.VAPID_PUBLIC_KEY = 'test-public-key';
++    const app = express();
++    app.use(express.json());
++    app.use((req, _res, next) => {
++      req.session = currentSession;
++      if (currentSessionId !== undefined) req.sessionID = currentSessionId;
++      if (currentApiToken) req.apiToken = currentApiToken;
++      next();
++    });
++    app.use('/api/auth', authRoutes);
++    await new Promise(resolve => { srv = app.listen(0, resolve); });
++    base = `http://127.0.0.1:${srv.address().port}`;
++  });
++  afterAll(async () => {
++    if (originalKey === undefined) delete process.env.VAPID_PUBLIC_KEY;
++    else process.env.VAPID_PUBLIC_KEY = originalKey;
++    await new Promise(resolve => srv.close(resolve));
++  });
++  beforeEach(() => {
++    currentSession = { userId: USER };
++    currentSessionId = SESSION_ID;
++    currentApiToken = undefined;
++    query.mockReset().mockResolvedValue({ rows: [] });
++    validateHost.mockReset().mockResolvedValue(null);
++    resolveForConnection.mockReset().mockResolvedValue({ lookup: vi.fn() });
++    consume.mockReset().mockResolvedValue({ limited: false, resetMs: 0 });
++    webPush.sendNotification.mockReset().mockResolvedValue({ statusCode: 201 });
++  });
++
++  const get = async path => {
++    const res = await fetch(`${base}${path}`);
++    return { status: res.status, json: await res.json() };
++  };
++  const post = async (path, body) => {
++    const res = await fetch(`${base}${path}`, {
++      method: 'POST',
++      headers: { 'Content-Type': 'application/json' },
++      body: JSON.stringify(body),
++    });
++    const text = await res.text();
++    let json = null;
++    try { json = JSON.parse(text); } catch { /* empty or non-JSON body */ }
++    return { status: res.status, json, headers: res.headers };
++  };
++
++  it('advertises Android push support alongside the VAPID public key', async () => {
++    expect(await get('/api/auth/push/vapid-key')).toEqual({
++      status: 200, json: { publicKey: 'test-public-key', androidPush: 1 },
++    });
++  });
++
++  it('preserves browser subscriptions with a nullable Android session hash', async () => {
++    const res = await post('/api/auth/push/subscribe', {
++      endpoint: ENDPOINT, keys: { p256dh: 'browser-key', auth: 'browser-auth' },
++    });
++    expect(res).toEqual({ status: 200, json: { ok: true }, headers: expect.any(Headers) });
++    expect(validateHost).toHaveBeenCalledWith('fcm.googleapis.com');
++    expect(query.mock.calls[0][0]).toContain('android_session_hash');
++    expect(query.mock.calls[0][0]).toContain('ON CONFLICT (user_id, endpoint)');
++    expect(query.mock.calls[0][1]).toEqual([USER, ENDPOINT, 'browser-key', 'browser-auth', null]);
++  });
++
++  it('stores Android keys bound to the hash of the current session id, never the raw id', async () => {
++    const keys = androidKeys();
++    const res = await post('/api/auth/push/subscribe', { endpoint: ENDPOINT, keys, android: true });
++    expect(res.status).toBe(200);
++    expect(res.json).toEqual({ ok: true });
++    expect(validateHost).toHaveBeenCalledWith('fcm.googleapis.com');
++    expect(query.mock.calls[0][1]).toEqual([USER, ENDPOINT, keys.p256dh, keys.auth, SESSION_HASH]);
++    expect(query.mock.calls[0][1]).not.toContain(SESSION_ID);
++    expect(query.mock.calls[0][0]).toContain('SET p256dh = $3, auth = $4, android_session_hash = $5');
++  });
++
++  it('rejects malformed Android keys, non-HTTPS endpoints, refused hosts and API tokens', async () => {
++    const keys = androidKeys();
++    const badPrefix = Buffer.concat([Buffer.from([5]), Buffer.from(keys.p256dh, 'base64url').subarray(1)]);
++    const rejected = [
++      [{ endpoint: ENDPOINT, keys: { ...keys, p256dh: keys.p256dh.slice(0, -2) }, android: true }, 400],
++      [{ endpoint: ENDPOINT, keys: { ...keys, p256dh: badPrefix.toString('base64url') }, android: true }, 400],
++      [{ endpoint: ENDPOINT, keys: { ...keys, auth: crypto.randomBytes(15).toString('base64url') }, android: true }, 400],
++      [{ endpoint: ENDPOINT, keys: { ...keys, auth: `${keys.auth}=` }, android: true }, 400],
++      [{ endpoint: 'http://fcm.googleapis.com/fcm/send/x', keys, android: true }, 400],
++      [{ endpoint: 'not a url', keys, android: true }, 400],
++    ];
++    for (const [body, status] of rejected) {
++      query.mockClear();
++      const res = await post('/api/auth/push/subscribe', body);
++      expect(res.status).toBe(status);
++      expect(query).not.toHaveBeenCalled();
++    }
++
++    validateHost.mockResolvedValueOnce('Private address');
++    expect((await post('/api/auth/push/subscribe', { endpoint: ENDPOINT, keys, android: true })).status).toBe(400);
++    expect(query).not.toHaveBeenCalled();
++
++    currentApiToken = { id: 'token-1' };
++    expect((await post('/api/auth/push/subscribe', { endpoint: ENDPOINT, keys, android: true })).status).toBe(403);
++    currentApiToken = undefined;
++    currentSessionId = undefined;
++    expect((await post('/api/auth/push/subscribe', { endpoint: ENDPOINT, keys, android: true })).status).toBe(401);
++    currentSession = {};
++    currentSessionId = SESSION_ID;
++    expect((await post('/api/auth/push/subscribe', { endpoint: ENDPOINT, keys, android: true })).status).toBe(401);
++    expect(query).not.toHaveBeenCalled();
++  });
++
++  it("returns details for the user's unread enabled-account messages in the requested order", async () => {
++    const first = uuid(1), second = uuid(2);
++    query.mockResolvedValueOnce({
++      rows: [
++        { id: second, folder: 'INBOX', fromName: 'Bob', fromEmail: 'bob@example.com', subject: 'Second', category: 'primary' },
++        { id: first, folder: 'Receipts', fromName: 'Ann', fromEmail: 'ann@example.com', subject: 'First', category: 'promotion' },
++      ],
++    });
++    const res = await post('/api/auth/push/android-details', { ids: [second, first, second] });
++    expect(res.status).toBe(200);
++    expect(res.json).toEqual({
++      messages: [
++        { id: second, folder: 'INBOX', fromName: 'Bob', fromEmail: 'bob@example.com', subject: 'Second', category: 'primary' },
++        { id: first, folder: 'Receipts', fromName: 'Ann', fromEmail: 'ann@example.com', subject: 'First', category: 'promotion' },
++      ],
++    });
++    expect(query.mock.calls[0][1]).toEqual([USER, [second, first]]);
++    expect(query.mock.calls[0][0]).toContain('a.user_id = $1');
++    expect(query.mock.calls[0][0]).toContain('a.enabled = true');
++    expect(query.mock.calls[0][0]).toContain('m.is_read = false');
++    expect(query.mock.calls[0][0]).toContain('m.is_deleted = false');
++
++    query.mockClear();
++    expect((await post('/api/auth/push/android-details', { ids: [] })).json).toEqual({ messages: [] });
++    expect(query).not.toHaveBeenCalled();
++    expect((await post('/api/auth/push/android-details', { ids: Array.from({ length: 51 }, (_, i) => uuid(i)) })).status).toBe(400);
++    expect((await post('/api/auth/push/android-details', { ids: ['bad'] })).status).toBe(400);
++    currentApiToken = { id: 'token-1' };
++    expect((await post('/api/auth/push/android-details', { ids: [first] })).status).toBe(403);
++    expect(query).not.toHaveBeenCalled();
++    currentApiToken = undefined;
++    currentSession = {};
++    expect((await post('/api/auth/push/android-details', { ids: [first] })).status).toBe(401);
++  });
++
++  it('sends a test push only to the current session Android subscription with TTL 60', async () => {
++    const row = { id: 9, endpoint: ENDPOINT, p256dh: 'android-key', auth: 'android-auth' };
++    query.mockResolvedValueOnce({ rows: [row] });
++    const res = await post('/api/auth/push/test', { endpoint: ENDPOINT, nonce: NONCE });
++    expect(res.status).toBe(200);
++    expect(res.json).toEqual({ ok: true });
++    expect(consume).toHaveBeenCalledWith(`push-test:${USER}`, 5, 60000);
++    expect(query.mock.calls[0][1]).toEqual([USER, ENDPOINT, SESSION_HASH]);
++    expect(query.mock.calls[0][1]).not.toContain(SESSION_ID);
++    expect(query.mock.calls[0][0]).toContain('p.android_session_hash = $3');
++    expect(query.mock.calls[0][0]).toContain("COALESCE(s.sess->>'locked', 'false') = 'false'");
++    expect(webPush.sendNotification).toHaveBeenCalledTimes(1);
++    const [subscription, body, options] = webPush.sendNotification.mock.calls[0];
++    expect(subscription).toEqual({ endpoint: ENDPOINT, keys: { p256dh: 'android-key', auth: 'android-auth' } });
++    expect(JSON.parse(body)).toEqual({ type: 'mailflow_test', nonce: NONCE });
++    expect(options).toMatchObject({ TTL: 60 });
++    expect(options.agent).toBeInstanceOf(https.Agent);
++  });
++
++  it('rate limits test pushes, validates input and only finds this session Android row', async () => {
++    consume.mockResolvedValueOnce({ limited: true, resetMs: 30000 });
++    const limited = await post('/api/auth/push/test', { endpoint: ENDPOINT, nonce: NONCE });
++    expect(limited.status).toBe(429);
++    expect(limited.headers.get('retry-after')).toBe('30');
++    expect(query).not.toHaveBeenCalled();
++    expect(webPush.sendNotification).not.toHaveBeenCalled();
++
++    consume.mockReset().mockResolvedValue({ limited: false, resetMs: 0 });
++    expect((await post('/api/auth/push/test', { endpoint: ENDPOINT, nonce: 'bad' })).status).toBe(400);
++    expect((await post('/api/auth/push/test', { endpoint: 'http://fcm.googleapis.com/x', nonce: NONCE })).status).toBe(400);
++    expect(consume).not.toHaveBeenCalled();
++    expect(query).not.toHaveBeenCalled();
++
++    expect((await post('/api/auth/push/test', { endpoint: ENDPOINT, nonce: NONCE })).status).toBe(404);
++    currentApiToken = { id: 'token-1' };
++    expect((await post('/api/auth/push/test', { endpoint: ENDPOINT, nonce: NONCE })).status).toBe(403);
++  });
++
++  it('prunes a stale test subscription only when its stored slot still matches', async () => {
++    const row = { id: 9, endpoint: ENDPOINT, p256dh: 'android-key', auth: 'android-auth' };
++    query.mockResolvedValueOnce({ rows: [row] });
++    webPush.sendNotification.mockRejectedValueOnce({ statusCode: 410 });
++    const res = await post('/api/auth/push/test', { endpoint: ENDPOINT, nonce: NONCE });
++    expect(res.status).toBe(410);
++    expect(query.mock.calls[1][0]).toContain('p256dh = $4 AND auth = $5');
++    expect(query.mock.calls[1][1]).toEqual([row.id, USER, SESSION_HASH, row.p256dh, row.auth]);
++  });
++
++  it('does not send or prune when the test endpoint fails the SSRF check and hides its address', async () => {
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      query.mockResolvedValueOnce({ rows: [{ id: 9, endpoint: ENDPOINT, p256dh: 'k', auth: 'a' }] });
++      resolveForConnection.mockRejectedValueOnce(new Error('private address'));
++      const res = await post('/api/auth/push/test', { endpoint: ENDPOINT, nonce: NONCE });
++      expect(res.status).toBe(502);
++      expect(webPush.sendNotification).not.toHaveBeenCalled();
++      expect(query).toHaveBeenCalledTimes(1);
++      expect(warn.mock.calls[0][0]).not.toContain(ENDPOINT);
++    } finally { warn.mockRestore(); }
++  });
++});
 diff --git a/backend/src/routes/notificationAvatar.js b/backend/src/routes/notificationAvatar.js
 index 90438c7a9afbd12e5468cc7ed9d6365d4ccba504..d67215f67a24039356cc5388bf48993652e242aa 100644
 --- a/backend/src/routes/notificationAvatar.js
@@ -1608,6 +2056,478 @@ index 0000000000000000000000000000000000000000..df41dd2aa5b8ce87f2597807b1b3c899
 +    expect(store.size()).toBe(0);
 +  });
 +});
+diff --git a/backend/src/services/androidWebPush.js b/backend/src/services/androidWebPush.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ba7aeb8a758609c6867759c91df16308461b063
+--- /dev/null
++++ b/backend/src/services/androidWebPush.js
+@@ -0,0 +1,176 @@
++import crypto from 'crypto';
++import https from 'https';
++import { isIP } from 'net';
++import webPush from 'web-push';
++import { query } from './db.js';
++import { resolveForConnection } from './hostValidation.js';
++import { UUID_RE } from '../utils/uuid.js';
++
++export const ANDROID_PUSH_MAX_IDS = 50;
++
++const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
++const TEST_PUSH_TTL_SECONDS = 60;
++
++function decodeBase64Url(value) {
++  if (typeof value !== 'string' || !value || value.length > 512 || !BASE64URL_RE.test(value)) return null;
++  const bytes = Buffer.from(value, 'base64url');
++  return bytes.toString('base64url') === value ? bytes : null;
++}
++
++// Web Push subscriptions from a native client carry the same P-256 public key and
++// authentication secret a browser subscription does. Reject malformed keys at subscribe
++// time rather than failing every later delivery.
++export function isValidAndroidKeys(keys) {
++  if (!keys || typeof keys !== 'object' || Array.isArray(keys)) return false;
++  const p256dh = decodeBase64Url(keys.p256dh);
++  const auth = decodeBase64Url(keys.auth);
++  return !!p256dh && p256dh.length === 65 && p256dh[0] === 4 &&
++    !!auth && auth.length === 16;
++}
++
++// The database never stores the raw session id. androidAlerts.js derives its lease key with
++// the same PostgreSQL expression, so SQL can compare a session's sid without reading it out.
++export function hashAndroidSession(sessionId) {
++  if (typeof sessionId !== 'string' || !sessionId) return null;
++  return crypto.createHash('sha256').update(sessionId, 'utf8').digest('hex');
++}
++
++// The connection for one send. The endpoint was checked when the device subscribed
++// (POST /api/auth/push/subscribe), but its name is looked up again for every send, and a name
++// that pointed at a public address then can point at an internal one now (DNS rebinding,
++// GHSA-rwg5-8jvj-cpr8). So it is checked again here, and the request may connect only to the
++// addresses this check approved. Throws when the endpoint must not be sent to.
++export async function pushAgentFor(endpoint) {
++  const { hostname } = new URL(endpoint);
++  const target = await resolveForConnection(hostname);
++  if (target.lookup) return new https.Agent({ lookup: target.lookup });
++  // A public IP literal (resolveForConnection refused a private one): nothing to look up.
++  if (isIP(hostname.replace(/^\[|\]$/g, ''))) return undefined;
++  // The name did not resolve here, so it may not be connected to: the request would look it up
++  // again on its own, unchecked.
++  throw new Error('Push endpoint host did not resolve');
++}
++
++// Android receives only opaque references or status, never the browser notification's sender,
++// subject or body. Those come from POST /api/auth/push/android-details once the app is awake.
++export function buildAndroidPushPayload(payload, readMessageIds) {
++  if (!payload || typeof payload !== 'object') return { type: 'mailflow_android', ids: [] };
++  if (payload.type === 'mailflow_read') {
++    const ids = readMessageIds ?? payload.readMessageIds;
++    return Array.isArray(ids) ? { type: 'mailflow_read', readMessageIds: ids } : { type: 'mailflow_read' };
++  }
++  const match = typeof payload.tag === 'string' ? /^scheduled-(.+)$/.exec(payload.tag) : null;
++  if (match && UUID_RE.test(match[1])) return { type: 'mailflow_scheduled', scheduledId: match[1] };
++
++  const rawIds = Array.isArray(payload.pushMessageIds) ? payload.pushMessageIds : [];
++  const ids = [];
++  const seen = new Set();
++  let dropped = false;
++  for (const id of rawIds) {
++    if (typeof id !== 'string' || !UUID_RE.test(id)) {
++      dropped = true;
++      continue;
++    }
++    if (seen.has(id.toLowerCase())) continue;
++    seen.add(id.toLowerCase());
++    ids.push(id);
++  }
++  const truncated = ids.length > ANDROID_PUSH_MAX_IDS;
++  const result = { type: 'mailflow_android', ids: ids.slice(-ANDROID_PUSH_MAX_IDS) };
++  if (Number.isSafeInteger(payload.unreadCount) && payload.unreadCount >= 0) {
++    result.unreadCount = payload.unreadCount;
++  }
++  if (payload.incomplete === true || dropped || truncated) result.incomplete = true;
++  return result;
++}
++
++// Details for the messages named by a push, for the owning user's enabled accounts only, and
++// only while they are still unread and not deleted. The order follows the request so the app
++// can merge it straight into the notification's ids.
++export async function androidMessageDetails(userId, ids) {
++  const unique = [];
++  const seen = new Set();
++  for (const id of Array.isArray(ids) ? ids : []) {
++    if (typeof id !== 'string') continue;
++    const key = id.toLowerCase();
++    if (seen.has(key)) continue;
++    seen.add(key);
++    unique.push(key);
++  }
++  if (!unique.length) return [];
++  const result = await query(
++    `SELECT m.id, m.folder, m.category,
++            left(m.from_name, 160) AS "fromName",
++            left(m.from_email, 320) AS "fromEmail",
++            left(m.subject, 320) AS subject
++       FROM messages m
++       JOIN email_accounts a ON a.id = m.account_id
++      WHERE a.user_id = $1
++        AND a.enabled = true
++        AND m.id = ANY($2::uuid[])
++        AND m.is_read = false
++        AND m.is_deleted = false`,
++    [userId, unique]
++  );
++  const byId = new Map(result.rows.map(row => [String(row.id).toLowerCase(), row]));
++  return unique.filter(id => byId.has(id)).map(id => {
++    const row = byId.get(id);
++    return {
++      id: row.id,
++      folder: row.folder,
++      fromName: row.fromName ?? null,
++      fromEmail: row.fromEmail ?? null,
++      subject: row.subject ?? null,
++      category: row.category ?? null,
++    };
++  });
++}
++
++// A test push may only reach the Android subscription registered by the current session, and
++// only while that session is still signed in, unlocked and unexpired.
++export async function sendAndroidTestPush({ userId, sessionHash, endpoint, nonce }) {
++  const result = await query(
++    `SELECT p.id, p.endpoint, p.p256dh, p.auth
++       FROM push_subscriptions p
++       JOIN sessions s ON s.user_id = p.user_id::text
++        AND s.sess->>'userId' = s.user_id
++        AND encode(sha256(convert_to(s.sid, 'UTF8')), 'hex') = p.android_session_hash
++      WHERE p.user_id = $1
++        AND p.endpoint = $2
++        AND p.android_session_hash = $3
++        AND s.expires_at > now()
++        AND COALESCE(s.sess->>'locked', 'false') = 'false'
++      LIMIT 1`,
++    [userId, endpoint, sessionHash]
++  );
++  const row = result.rows[0];
++  if (!row) return { found: false, sent: false };
++
++  let agent;
++  try {
++    agent = await pushAgentFor(row.endpoint);
++  } catch (err) {
++    console.warn(`Android test push not sent for user ${userId}:`, err?.code || err?.name || 'endpoint refused');
++    return { found: true, sent: false };
++  }
++  try {
++    await webPush.sendNotification(
++      { endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } },
++      JSON.stringify({ type: 'mailflow_test', nonce }),
++      { TTL: TEST_PUSH_TTL_SECONDS, ...(agent ? { agent } : {}) }
++    );
++    return { found: true, sent: true };
++  } catch (err) {
++    if (err.statusCode === 410 || err.statusCode === 404) {
++      await query(
++        `DELETE FROM push_subscriptions
++          WHERE id = $1 AND user_id = $2 AND android_session_hash = $3 AND p256dh = $4 AND auth = $5`,
++        [row.id, userId, sessionHash, row.p256dh, row.auth]
++      ).catch(deleteErr => console.error('Failed to prune stale Android push subscription:', deleteErr.message));
++      return { found: true, sent: false, stale: true };
++    }
++    console.warn(`Android test push failed for user ${userId}:`,
++      err?.statusCode ? `status ${err.statusCode}` : (err?.code || err?.name || 'delivery failed'));
++    return { found: true, sent: false };
++  }
++}
+diff --git a/backend/src/services/androidWebPush.test.js b/backend/src/services/androidWebPush.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..3bfdaf9ca84d4a4f2297f961c2e4d12f62fd323e
+--- /dev/null
++++ b/backend/src/services/androidWebPush.test.js
+@@ -0,0 +1,196 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest';
++import crypto from 'crypto';
++import https from 'https';
++
++vi.mock('./db.js', () => ({ query: vi.fn() }));
++vi.mock('./hostValidation.js', () => ({ resolveForConnection: vi.fn() }));
++vi.mock('web-push', () => ({ default: { setVapidDetails: vi.fn(), sendNotification: vi.fn() } }));
++
++import { query } from './db.js';
++import { resolveForConnection } from './hostValidation.js';
++import webPush from 'web-push';
++import {
++  ANDROID_PUSH_MAX_IDS,
++  androidMessageDetails,
++  buildAndroidPushPayload,
++  hashAndroidSession,
++  isValidAndroidKeys,
++  sendAndroidTestPush,
++} from './androidWebPush.js';
++
++const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
++const USER = 'user-1';
++const ENDPOINT = 'https://fcm.googleapis.com/fcm/send/device-a';
++const NONCE = '11111111-1111-4111-8111-111111111111';
++
++function androidKeys() {
++  const ecdh = crypto.createECDH('prime256v1');
++  ecdh.generateKeys();
++  return {
++    p256dh: ecdh.getPublicKey().toString('base64url'),
++    auth: crypto.randomBytes(16).toString('base64url'),
++  };
++}
++
++beforeEach(() => {
++  query.mockReset().mockResolvedValue({ rows: [] });
++  resolveForConnection.mockReset().mockResolvedValue({ lookup: vi.fn() });
++  webPush.sendNotification.mockReset().mockResolvedValue({ statusCode: 201 });
++});
++
++describe('Android Web Push keys and session binding', () => {
++  it('accepts a P-256 public key and 16-byte auth secret, and rejects malformed keys', () => {
++    const keys = androidKeys();
++    expect(isValidAndroidKeys(keys)).toBe(true);
++    expect(isValidAndroidKeys({ ...keys, p256dh: keys.p256dh.slice(0, -2) })).toBe(false);
++    const badPrefix = Buffer.concat([Buffer.from([5]), Buffer.from(keys.p256dh, 'base64url').subarray(1)]);
++    expect(isValidAndroidKeys({ ...keys, p256dh: badPrefix.toString('base64url') })).toBe(false);
++    expect(isValidAndroidKeys({ ...keys, auth: crypto.randomBytes(15).toString('base64url') })).toBe(false);
++    expect(isValidAndroidKeys({ ...keys, auth: `${keys.auth}=` })).toBe(false);
++    expect(isValidAndroidKeys({ ...keys, p256dh: 'not base64!' })).toBe(false);
++    expect(isValidAndroidKeys({ ...keys, auth: crypto.randomBytes(17).toString('base64url') })).toBe(false);
++    expect(isValidAndroidKeys(null)).toBe(false);
++  });
++
++  it('hashes the session id instead of retaining or returning the raw id', () => {
++    const sessionId = 'session-secret-value';
++    const hash = hashAndroidSession(sessionId);
++    expect(hash).toBe(crypto.createHash('sha256').update(sessionId).digest('hex'));
++    expect(hash).not.toContain(sessionId);
++    expect(hash).toMatch(/^[0-9a-f]{64}$/);
++    expect(hashAndroidSession('')).toBeNull();
++  });
++});
++
++describe('minimal Android payloads', () => {
++  it('sends only opaque ids, unread count and internal flags for new mail', () => {
++    const payload = buildAndroidPushPayload({
++      title: 'Alice', body: 'Private subject', url: `/?m=${uuid(1)}`, messageId: uuid(1),
++      messages: [{ id: uuid(1), folder: 'INBOX' }], avatarMessageId: uuid(1),
++      pushMessageIds: [uuid(1)], unreadCount: 4, icon: '/icon.png', badge: '/badge.png',
++    });
++    expect(payload).toEqual({
++      type: 'mailflow_android',
++      ids: [uuid(1)],
++      unreadCount: 4,
++    });
++    expect(JSON.stringify(payload)).not.toMatch(/Alice|Private subject|icon|badge|INBOX/);
++  });
++
++  it('keeps the newest 50 valid ids last and marks clipped or dropped batches incomplete', () => {
++    const ids = Array.from({ length: ANDROID_PUSH_MAX_IDS + 5 }, (_, i) => uuid(i + 1));
++    const truncated = buildAndroidPushPayload({ pushMessageIds: ids });
++    expect(truncated).toEqual({
++      type: 'mailflow_android',
++      ids: ids.slice(-ANDROID_PUSH_MAX_IDS),
++      incomplete: true,
++    });
++    expect(truncated.ids.at(-1)).toBe(ids.at(-1));
++    expect(truncated.ids.at(0)).toBe(ids[5]);
++
++    const dropped = buildAndroidPushPayload({ pushMessageIds: ['not-a-uuid', uuid(1), undefined] });
++    expect(dropped).toEqual({ type: 'mailflow_android', ids: [uuid(1)], incomplete: true });
++
++    expect(buildAndroidPushPayload({ pushMessageIds: [uuid(1)], incomplete: true }).incomplete).toBe(true);
++  });
++
++  it('turns scheduled status into a validated scheduled id without title or body', () => {
++    const scheduledId = uuid(9);
++    expect(buildAndroidPushPayload({
++      title: 'Subject', body: 'Not sent: reason', tag: `scheduled-${scheduledId}`,
++      url: `/?scheduled=${scheduledId}`,
++    })).toEqual({ type: 'mailflow_scheduled', scheduledId });
++    expect(buildAndroidPushPayload({ title: 'Subject', tag: 'scheduled-not-a-uuid' }))
++      .toEqual({ type: 'mailflow_android', ids: [] });
++  });
++
++  it('does not leak extras into read notices or emit invalid counters and duplicate references', () => {
++    const id = uuid(5);
++    expect(buildAndroidPushPayload({ type: 'mailflow_read', title: 'Private', readMessageIds: [id] }))
++      .toEqual({ type: 'mailflow_read', readMessageIds: [id] });
++    expect(buildAndroidPushPayload({ pushMessageIds: [id, id], unreadCount: -2 }))
++      .toEqual({ type: 'mailflow_android', ids: [id] });
++  });
++
++  it('leaves the read push type unchanged', () => {
++    expect(buildAndroidPushPayload({ type: 'mailflow_read', readMessageIds: [uuid(1)] }, [uuid(2)]))
++      .toEqual({ type: 'mailflow_read', readMessageIds: [uuid(2)] });
++    expect(buildAndroidPushPayload({ type: 'mailflow_read' })).toEqual({ type: 'mailflow_read' });
++  });
++});
++
++describe('Android message details', () => {
++  it("reads only the owner's unread, non-deleted, enabled-account messages and preserves request order", async () => {
++    const first = uuid(1), second = uuid(2);
++    query.mockResolvedValueOnce({
++      rows: [
++        { id: second, folder: 'INBOX', fromName: 'Bob', fromEmail: 'bob@example.com', subject: 'Second', category: 'primary' },
++        { id: first, folder: 'Receipts', fromName: 'Ann', fromEmail: 'ann@example.com', subject: 'First', category: 'promotion' },
++      ],
++    });
++    const messages = await androidMessageDetails(USER, [second, first, second]);
++    expect(query).toHaveBeenCalledTimes(1);
++    expect(query.mock.calls[0][1]).toEqual([USER, [second, first]]);
++    expect(query.mock.calls[0][0]).toContain('a.user_id = $1');
++    expect(query.mock.calls[0][0]).toContain('a.enabled = true');
++    expect(query.mock.calls[0][0]).toContain('m.is_read = false');
++    expect(query.mock.calls[0][0]).toContain('m.is_deleted = false');
++    expect(messages).toEqual([
++      { id: second, folder: 'INBOX', fromName: 'Bob', fromEmail: 'bob@example.com', subject: 'Second', category: 'primary' },
++      { id: first, folder: 'Receipts', fromName: 'Ann', fromEmail: 'ann@example.com', subject: 'First', category: 'promotion' },
++    ]);
++    expect(await androidMessageDetails(USER, [])).toEqual([]);
++  });
++});
++
++describe('Android test push delivery', () => {
++  const sessionId = 'session-secret-value';
++  const sessionHash = hashAndroidSession(sessionId);
++  const row = { id: 7, endpoint: ENDPOINT, p256dh: 'key', auth: 'auth' };
++
++  it('sends only the test nonce to this session subscription with TTL 60', async () => {
++    query.mockResolvedValueOnce({ rows: [row] });
++    const result = await sendAndroidTestPush({ userId: USER, sessionHash, endpoint: ENDPOINT, nonce: NONCE });
++    expect(result).toEqual({ found: true, sent: true });
++    expect(query.mock.calls[0][1]).toEqual([USER, ENDPOINT, sessionHash]);
++    expect(query.mock.calls[0][1]).not.toContain(sessionId);
++    expect(query.mock.calls[0][0]).toContain('p.android_session_hash = $3');
++    expect(query.mock.calls[0][0]).toContain("s.sess->>'userId' = s.user_id");
++    expect(query.mock.calls[0][0]).toContain("COALESCE(s.sess->>'locked', 'false') = 'false'");
++    expect(query.mock.calls[0][0]).toContain('s.expires_at > now()');
++    expect(webPush.sendNotification).toHaveBeenCalledTimes(1);
++    const [subscription, body, options] = webPush.sendNotification.mock.calls[0];
++    expect(subscription).toEqual({ endpoint: ENDPOINT, keys: { p256dh: 'key', auth: 'auth' } });
++    expect(JSON.parse(body)).toEqual({ type: 'mailflow_test', nonce: NONCE });
++    expect(options.TTL).toBe(60);
++    expect(options.agent).toBeInstanceOf(https.Agent);
++  });
++
++  it('answers not found when the endpoint is not this session Android subscription', async () => {
++    const result = await sendAndroidTestPush({ userId: USER, sessionHash, endpoint: ENDPOINT, nonce: NONCE });
++    expect(result).toEqual({ found: false, sent: false });
++    expect(webPush.sendNotification).not.toHaveBeenCalled();
++  });
++
++  it('prunes a stale subscription only if its stored slot has not been refreshed', async () => {
++    query.mockResolvedValueOnce({ rows: [row] });
++    webPush.sendNotification.mockRejectedValueOnce({ statusCode: 410 });
++    const result = await sendAndroidTestPush({ userId: USER, sessionHash, endpoint: ENDPOINT, nonce: NONCE });
++    expect(result).toEqual({ found: true, sent: false, stale: true });
++    expect(query.mock.calls[1][0]).toContain('p256dh = $4 AND auth = $5');
++    expect(query.mock.calls[1][1]).toEqual([row.id, USER, sessionHash, row.p256dh, row.auth]);
++  });
++
++  it('does not send or prune when the endpoint is refused by the SSRF check', async () => {
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      query.mockResolvedValueOnce({ rows: [row] });
++      resolveForConnection.mockRejectedValueOnce(new Error('private address'));
++      const result = await sendAndroidTestPush({ userId: USER, sessionHash, endpoint: ENDPOINT, nonce: NONCE });
++      expect(result).toEqual({ found: true, sent: false });
++      expect(webPush.sendNotification).not.toHaveBeenCalled();
++      expect(query).toHaveBeenCalledTimes(1);
++      expect(warn.mock.calls[0][0]).not.toContain(ENDPOINT);
++    } finally { warn.mockRestore(); }
++  });
++});
+diff --git a/backend/src/services/companionDelivery.postgres.test.js b/backend/src/services/companionDelivery.postgres.test.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..e427d031b8c047cf789ca94bc9220b083603711e
+--- /dev/null
++++ b/backend/src/services/companionDelivery.postgres.test.js
+@@ -0,0 +1,82 @@
++import { beforeAll, afterAll, it, expect, vi, describe } from 'vitest';
++import { readFileSync } from 'node:fs';
++import { randomUUID } from 'node:crypto';
++import pg from 'pg';
++import webPush from 'web-push';
++import { query } from './db.js';
++import { androidMessageDetails, hashAndroidSession, sendAndroidTestPush } from './androidWebPush.js';
++
++vi.mock('./db.js', () => ({ query: vi.fn() }));
++vi.mock('./hostValidation.js', () => ({ resolveForConnection: async () => ({ lookup: vi.fn() }) }));
++vi.mock('web-push', () => ({ default: { setVapidDetails: vi.fn(), sendNotification: vi.fn() } }));
++
++// All tables are temporary and private to this connection. No network push is sent.
++describe.skipIf(!process.env.MAILFLOW_TEST_DATABASE_URL)('Web Push delivery across web and Android sessions', () => {
++  const uid = randomUUID(), account = randomUUID(), other = randomUUID();
++  const live = 'https://push.example.invalid/app';
++  const web = 'https://push.example.invalid/browser';
++  let db, sendPushToUser;
++  beforeAll(async () => {
++    vi.stubEnv('VAPID_PUBLIC_KEY', 'test-public');
++    vi.stubEnv('VAPID_PRIVATE_KEY', 'test-private');
++    ({ sendPushToUser } = await import('./pushNotifications.js'));
++    db = new pg.Client({ connectionString: process.env.MAILFLOW_TEST_DATABASE_URL });
++    await db.connect();
++    await db.query(`
++      CREATE TEMP TABLE users(id uuid PRIMARY KEY, preferences jsonb DEFAULT '{}');
++      CREATE TEMP TABLE sessions(sid text PRIMARY KEY, sess jsonb, user_id text, expires_at timestamptz);
++      CREATE TEMP TABLE push_subscriptions(id serial PRIMARY KEY,user_id uuid,endpoint text,p256dh text NOT NULL DEFAULT 'fixture', auth text NOT NULL DEFAULT 'fixture', UNIQUE(user_id,endpoint));
++      CREATE TEMP TABLE email_accounts(id uuid PRIMARY KEY, user_id uuid, enabled boolean DEFAULT true);
++      CREATE TEMP TABLE messages(id uuid PRIMARY KEY, account_id uuid, folder text DEFAULT 'INBOX', category text DEFAULT 'primary',
++        from_name text, from_email text, subject text, is_read boolean DEFAULT false, is_deleted boolean DEFAULT false);
++    `);
++    await db.query('INSERT INTO users(id) VALUES($1)', [uid]);
++    await db.query('INSERT INTO push_subscriptions(user_id,endpoint) VALUES ($1,$2)', [uid, web]);
++    const migration = readFileSync(new URL('../../migrations/0088_android_push_subscriptions.sql', import.meta.url), 'utf8');
++    await db.query(migration);
++    await db.query(migration);
++    await db.query('INSERT INTO email_accounts(id,user_id) VALUES($1,$2),($3,$4)', [account, uid, other, randomUUID()]);
++    for (const [sid, locked, duration] of [['app', false, '1 day'], ['lock', true, '1 day'], ['expired', false, '-1 day']]) {
++      await db.query(`INSERT INTO sessions VALUES($1,jsonb_build_object('userId',$2::text,'locked',$3::boolean),$2,now()+$4::interval)`,
++        [sid, uid, locked, duration]);
++      await db.query('INSERT INTO push_subscriptions(user_id,endpoint,android_session_hash) VALUES ($1,$2,$3)',
++        [uid, 'https://push.example.invalid/' + sid, hashAndroidSession(sid)]);
++    }
++    query.mockImplementation((sql, params) => db.query(sql, params));
++    webPush.sendNotification.mockResolvedValue({});
++  });
++  afterAll(async () => {
++    vi.unstubAllEnvs();
++    await db?.end();
++  });
++  it('preserves browser delivery, skips locked sessions and prunes expired subscriptions', async () => {
++    const id = randomUUID();
++    await sendPushToUser(uid, { title: 'sender', body: 'subject', messageId: id, pushMessageIds: [id] });
++    const sent = new Map(webPush.sendNotification.mock.calls.map(([target, payload]) => [target.endpoint, JSON.parse(payload)]));
++    expect(sent.size).toBe(2);
++    expect(sent.get(live)).toEqual({ type: 'mailflow_android', ids: [id] });
++    expect(sent.get(web)).toMatchObject({ title: 'sender', body: 'subject' });
++    const kept = (await db.query('SELECT endpoint FROM push_subscriptions ORDER BY endpoint')).rows.map(row => row.endpoint);
++    expect(kept).toEqual([live, web, 'https://push.example.invalid/lock']);
++  });
++  it('looks up only the signed-in user’s unread and undeleted mail, in request order', async () => {
++    const ids = Array.from({ length: 5 }, () => randomUUID());
++    for (let i = 0; i < ids.length; i++) {
++      await db.query('INSERT INTO messages(id,account_id,subject,is_read,is_deleted) VALUES($1,$2,$3,$4,$5)',
++        [ids[i], i === 2 ? other : account, 'test', i === 1, i === 3]);
++    }
++    const rows = await androidMessageDetails(uid, ids.slice().reverse());
++    expect(rows.map(row => row.id)).toEqual([ids[4], ids[0]]);
++  });
++  it('rejects a test addressed to another device or a locked session', async () => {
++    const nonce = randomUUID();
++    const send = (sid, endpoint) => sendAndroidTestPush({ userId: uid, sessionHash: hashAndroidSession(sid), endpoint, nonce });
++    webPush.sendNotification.mockClear();
++    expect((await send('lock', live)).sent).toBe(false);
++    expect((await send('lock', 'https://push.example.invalid/lock')).sent).toBe(false);
++    expect((await send('app', web)).sent).toBe(false);
++    expect((await send('app', live)).sent).toBe(true);
++    expect(webPush.sendNotification).toHaveBeenCalledTimes(1);
++    expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ type: 'mailflow_test', nonce });
++  });
++});
 diff --git a/backend/src/services/imapManager.firstSyncAlerts.test.js b/backend/src/services/imapManager.firstSyncAlerts.test.js
 index 26e1b3946ae85d58f1c97b9f13ec2059df12a5a7..be133b548172bfce418c031a1bb4854b1913eafb 100644
 --- a/backend/src/services/imapManager.firstSyncAlerts.test.js
@@ -1679,6 +2599,285 @@ index ca14028759dc24fcedc73ade040f50d9b778914d..102f441202d36861dfa72ccd81104622
 +  rememberAndroidAlerts(userId, alertMessages, notifyIds)
 +    .catch(() => console.warn('Could not retain Android notification references'));
  }
+diff --git a/backend/src/services/pushNotifications.js b/backend/src/services/pushNotifications.js
+index 5e1534eb198dbcb45d214bb994ecf151ae5e8772..15ab849637508824d6902e5ba624ce3d2baaa8fd 100644
+--- a/backend/src/services/pushNotifications.js
++++ b/backend/src/services/pushNotifications.js
+@@ -1,12 +1,12 @@
+ import { fitMailPush } from './mailPushSize.js';
+-import https from 'https';
+-import { isIP } from 'net';
+ import webPush from 'web-push';
+ import { query } from './db.js';
+ import { notificationAvatarUrl } from './notificationAvatar.js';
+ import { selectPushUrgency } from './pushPriorities.js';
+ import { UUID_RE } from '../utils/uuid.js';
+-import { resolveForConnection } from './hostValidation.js';
++import { buildAndroidPushPayload, pushAgentFor } from './androidWebPush.js';
++
++export { pushAgentFor };
+
+ const vapidPublicKey  = process.env.VAPID_PUBLIC_KEY;
+ const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY;
+@@ -63,20 +63,31 @@ if (pushConfigured) {
+   console.log('Push notifications disabled: VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY not set.');
+ }
+
+-// The connection for one send. The endpoint was checked when the device subscribed
+-// (POST /api/auth/push/subscribe), but its name is looked up again for every send, and a name
+-// that pointed at a public address then can point at an internal one now (DNS rebinding,
+-// GHSA-rwg5-8jvj-cpr8). So it is checked again here, and the request may connect only to the
+-// addresses this check approved. Throws when the endpoint must not be sent to.
+-export async function pushAgentFor(endpoint) {
+-  const { hostname } = new URL(endpoint);
+-  const target = await resolveForConnection(hostname);
+-  if (target.lookup) return new https.Agent({ lookup: target.lookup });
+-  // A public IP literal (resolveForConnection refused a private one): nothing to look up.
+-  if (isIP(hostname.replace(/^\[|\]$/g, ''))) return undefined;
+-  // The name did not resolve here, so it may not be connected to: the request would look it up
+-  // again on its own, unchecked.
+-  throw new Error('Push endpoint host did not resolve');
++function pushFailureReason(err) {
++  if (err?.statusCode) return `status ${err.statusCode}`;
++  if (typeof err?.code === 'string' && err.code) return err.code;
++  return err?.name || 'delivery failed';
++}
++
++async function pruneStaleSubscriptions(rows) {
++  if (!rows.length) return;
++  await query(
++    `DELETE FROM push_subscriptions p
++      USING unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::text[])
++        AS s(id, endpoint, p256dh, auth, android_session_hash)
++      WHERE p.id = s.id
++        AND p.endpoint = s.endpoint
++        AND p.p256dh = s.p256dh
++        AND p.auth = s.auth
++        AND p.android_session_hash IS NOT DISTINCT FROM s.android_session_hash`,
++    [
++      rows.map(row => row.id),
++      rows.map(row => row.endpoint),
++      rows.map(row => row.p256dh),
++      rows.map(row => row.auth),
++      rows.map(row => row.android_session_hash ?? null),
++    ]
++  ).catch(err => console.error('Failed to prune stale push subscriptions:', err.message));
+ }
+
+ /**
+@@ -89,13 +100,50 @@ export async function sendPushToUser(userId, payload, readByEndpoint) {
+   if (!pushConfigured) return;
+
+   const result = await query(
+-    `SELECT p.id, p.endpoint, p.p256dh, p.auth, u.preferences->'pushPriorities' AS push_priorities
++    `SELECT p.id, p.endpoint, p.p256dh, p.auth, p.android_session_hash,
++            u.preferences->'pushPriorities' AS push_priorities,
++            CASE WHEN p.android_session_hash IS NULL THEN true ELSE EXISTS (
++              SELECT 1 FROM sessions s
++               WHERE s.user_id = p.user_id::text
++                 AND s.sess->>'userId' = s.user_id
++                 AND encode(sha256(convert_to(s.sid, 'UTF8')), 'hex') = p.android_session_hash
++                 AND s.expires_at > now()
++                 AND COALESCE(s.sess->>'locked', 'false') = 'false'
++            ) END AS android_deliverable,
++            CASE WHEN p.android_session_hash IS NULL THEN false ELSE NOT EXISTS (
++              SELECT 1 FROM sessions s
++               WHERE s.user_id = p.user_id::text
++                 AND s.sess->>'userId' = s.user_id
++                 AND encode(sha256(convert_to(s.sid, 'UTF8')), 'hex') = p.android_session_hash
++                 AND s.expires_at > now()
++            ) END AS android_stale
+      FROM push_subscriptions p JOIN users u ON u.id = p.user_id WHERE p.user_id = $1
+      ${readByEndpoint ? 'AND p.endpoint = ANY($2::text[])' : ''}`,
+     readByEndpoint ? [userId, [...readByEndpoint.keys()]] : [userId]
+   );
+   if (result.rows.length === 0) return;
+
++  const staleRows = [];
++  const deliverableRows = [];
++  for (const row of result.rows) {
++    if (!row.android_session_hash) {
++      deliverableRows.push(row);
++      continue;
++    }
++    if (row.android_stale) {
++      // The session this Android subscription belonged to has expired or ended.
++      staleRows.push(row);
++      continue;
++    }
++    // A locked session keeps its subscription, but gets no mail until it is unlocked.
++    if (row.android_deliverable !== true) continue;
++    deliverableRows.push(row);
++  }
++  if (deliverableRows.length === 0) {
++    await pruneStaleSubscriptions(staleRows);
++    return;
++  }
++
+   const { avatarMessageId, pushMessageIds, ...notification } = payload;
+   const ids = Array.isArray(pushMessageIds) ? pushMessageIds.filter(id => typeof id === 'string' && UUID_RE.test(id)) : [];
+   let urgency = 'high';
+@@ -106,15 +154,14 @@ export async function sendPushToUser(userId, payload, readByEndpoint) {
+          WHERE m.id = ANY($1::uuid[]) AND a.user_id = $2 AND m.is_deleted = false`,
+         [ids, userId]
+       );
+-      urgency = selectPushUrgency(result.rows[0].push_priorities, categories.rows.map(row => row.category));
++      urgency = selectPushUrgency(deliverableRows[0].push_priorities, categories.rows.map(row => row.category));
+     } catch {
+       // A classification lookup failure must not drop a new-mail notification.
+       console.warn('Push priority lookup failed; sending with high urgency');
+     }
+   }
+-  const staleIds = [];
+
+-  await Promise.allSettled(result.rows.map(async (row) => {
++  await Promise.allSettled(deliverableRows.map(async (row) => {
+     const subscription = {
+       endpoint: row.endpoint,
+       keys: { p256dh: row.p256dh, auth: row.auth },
+@@ -124,16 +171,21 @@ export async function sendPushToUser(userId, payload, readByEndpoint) {
+       agent = await pushAgentFor(row.endpoint);
+     } catch (err) {
+       // Not pruned: a name that fails to resolve may resolve again later.
+-      console.warn(`Push not sent for user ${userId} endpoint ${row.endpoint.slice(0, 40)}…:`, err.message);
++      console.warn(`Push not sent for user ${userId}:`, pushFailureReason(err));
+       return;
+     }
+     try {
+-      const avatar = notificationAvatarUrl(row.id, avatarMessageId);
+-      const devicePayload = readByEndpoint
+-        ? { ...notification, readMessageIds: readByEndpoint.get(row.endpoint) }
+-        : { ...notification, ...(avatar ? { avatar } : {}) };
+-      if (avatarMessageId || notification.messages) fitMailPush(devicePayload);
+-      const body = JSON.stringify(devicePayload);
++      let body;
++      if (row.android_session_hash) {
++        body = JSON.stringify(buildAndroidPushPayload(payload, readByEndpoint?.get(row.endpoint)));
++      } else {
++        const avatar = notificationAvatarUrl(row.id, avatarMessageId);
++        const devicePayload = readByEndpoint
++          ? { ...notification, readMessageIds: readByEndpoint.get(row.endpoint) }
++          : { ...notification, ...(avatar ? { avatar } : {}) };
++        if (avatarMessageId || notification.messages) fitMailPush(devicePayload);
++        body = JSON.stringify(devicePayload);
++      }
+       await webPush.sendNotification(subscription, body, {
+         // TTL: how long (seconds) the push service should retain an undelivered message.
+         // 24 hours is reasonable for email notifications — if the device is offline
+@@ -145,15 +197,12 @@ export async function sendPushToUser(userId, payload, readByEndpoint) {
+     } catch (err) {
+       if (err.statusCode === 410 || err.statusCode === 404) {
+         // Push service has invalidated this subscription — remove it.
+-        staleIds.push(row.id);
++        staleRows.push(row);
+       } else {
+-        console.warn(`Push send failed for user ${userId} endpoint ${row.endpoint.slice(0, 40)}…:`, err.message);
++        console.warn(`Push send failed for user ${userId}:`, pushFailureReason(err));
+       }
+     }
+   }));
+
+-  if (staleIds.length > 0) {
+-    await query('DELETE FROM push_subscriptions WHERE id = ANY($1)', [staleIds])
+-      .catch(err => console.error('Failed to prune stale push subscriptions:', err.message));
+-  }
++  await pruneStaleSubscriptions(staleRows);
+ }
+diff --git a/backend/src/services/pushNotifications.test.js b/backend/src/services/pushNotifications.test.js
+index ec6c1757b72dcfee39fb576810aa301cafa11bcf..1f237b9b2941e7fb067df5d58a696e3c73b4781a 100644
+--- a/backend/src/services/pushNotifications.test.js
++++ b/backend/src/services/pushNotifications.test.js
+@@ -79,7 +79,89 @@ describe('avatar metadata in device-scoped Web Push payloads', () => {
+     webPush.sendNotification.mockRejectedValueOnce({ statusCode: 410 });
+     await sendPushToUser('user-1', { title: 'Scheduled', url: '/?scheduled=one' });
+     expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ title: 'Scheduled', url: '/?scheduled=one' });
+-    expect(query).toHaveBeenLastCalledWith('DELETE FROM push_subscriptions WHERE id = ANY($1)', [[1]]);
++    const [sql, params] = query.mock.calls.at(-1);
++    expect(sql).toContain('DELETE FROM push_subscriptions p');
++    expect(sql).toContain('p.id = s.id');
++    expect(sql).toContain('p.endpoint = s.endpoint');
++    expect(sql).toContain('p.p256dh = s.p256dh');
++    expect(sql).toContain('p.auth = s.auth');
++    expect(sql).toContain('p.android_session_hash IS NOT DISTINCT FROM s.android_session_hash');
++    expect(params).toEqual([[1], ['https://push.example.invalid/1'], ['test'], ['test'], [null]]);
++  });
++});
++
++describe('Android Web Push delivery', () => {
++  const hash = 'a'.repeat(64);
++  const androidRow = (id, extra = {}) => ({
++    id, endpoint: `https://push.example.invalid/android-${id}`, p256dh: 'test', auth: 'test',
++    android_session_hash: hash, android_deliverable: true, android_stale: false, ...extra,
++  });
++
++  it('sends opaque Android payloads only to live unlocked sessions and prunes expired ones', async () => {
++    const live = androidRow(11);
++    const locked = androidRow(12, { android_deliverable: false });
++    const stale = androidRow(13, { android_deliverable: false, android_stale: true });
++    query.mockResolvedValueOnce({ rows: [live, locked, stale] }).mockResolvedValueOnce({ rows: [] });
++    await sendPushToUser('android-user', {
++      title: 'Alice', body: 'Private subject', url: `/?m=${MID}`, avatarMessageId: MID,
++      pushMessageIds: [MID], unreadCount: 4,
++    });
++    expect(query.mock.calls[0][0]).toContain('encode(sha256(convert_to(s.sid, \'UTF8\')), \'hex\') = p.android_session_hash');
++    expect(query.mock.calls[0][0]).toContain("s.sess->>'userId' = s.user_id");
++    expect(query.mock.calls[0][0]).toContain("COALESCE(s.sess->>'locked', 'false') = 'false'");
++    expect(webPush.sendNotification).toHaveBeenCalledTimes(1);
++    expect(webPush.sendNotification.mock.calls[0][0].endpoint).toBe(live.endpoint);
++    const body = JSON.parse(webPush.sendNotification.mock.calls[0][1]);
++    expect(body).toEqual({ type: 'mailflow_android', ids: [MID], unreadCount: 4 });
++    expect(body).not.toHaveProperty('title');
++    expect(body).not.toHaveProperty('body');
++    expect(query.mock.calls.at(-1)[1]).toEqual([
++      [stale.id], [stale.endpoint], [stale.p256dh], [stale.auth], [hash],
++    ]);
++  });
++
++  it('sends scheduled status by validated tag without the browser title or body', async () => {
++    const row = androidRow(21);
++    query.mockResolvedValueOnce({ rows: [row] });
++    await sendPushToUser('android-scheduled-user', {
++      title: 'Subject', body: 'Not sent: reason', tag: `scheduled-${MID}`, url: `/?scheduled=${MID}`,
++    });
++    expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({
++      type: 'mailflow_scheduled', scheduledId: MID,
++    });
++    expect(query).toHaveBeenCalledTimes(1);
++  });
++
++  it('keeps read pushes unchanged for Android rows', async () => {
++    const endpoint = 'https://push.example.invalid/android-read';
++    const notificationId = '33333333-3333-4333-8333-333333333333';
++    recordMailNotification('android-read-user', { endpoint, notificationId, messageIds: [MID] });
++    query.mockResolvedValueOnce({
++      rows: [androidRow(31, { endpoint })],
++    });
++    await sendReadPush('android-read-user', [MID]);
++    expect(JSON.parse(webPush.sendNotification.mock.calls[0][1])).toEqual({ type: 'mailflow_read', readMessageIds: [MID] });
++    expect(webPush.sendNotification.mock.calls[0][2]).toMatchObject({ TTL: 90 });
++  });
++
++  it('still prunes expired Android subscriptions when no session can receive', async () => {
++    const stale = androidRow(41, { android_deliverable: false, android_stale: true });
++    query.mockResolvedValueOnce({ rows: [stale] }).mockResolvedValueOnce({ rows: [] });
++    await sendPushToUser('android-stale-only', { title: 'Mail' });
++    expect(webPush.sendNotification).not.toHaveBeenCalled();
++    expect(query.mock.calls.at(-1)[0]).toContain('DELETE FROM push_subscriptions p');
++    expect(query.mock.calls.at(-1)[1][0]).toEqual([stale.id]);
++  });
++
++  it('does not log push endpoints or payload errors with tokens when delivery fails', async () => {
++    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
++    try {
++      webPush.sendNotification.mockRejectedValueOnce(new Error('https://push.example.invalid/secret-token failed'));
++      await sendPushToUser('log-user', { title: 'Mail' });
++      expect(warn.mock.calls[0][0]).toBe('Push send failed for user log-user:');
++      expect(warn.mock.calls[0].join(' ')).not.toContain('push.example.invalid');
++      expect(warn.mock.calls[0].join(' ')).not.toContain('secret-token');
++    } finally { warn.mockRestore(); }
+   });
+ });
+
 diff --git a/backend/src/services/websocket.js b/backend/src/services/websocket.js
 index fc99296727eef8133c319eff94f180b3064d757b..627a3ad1c55967e6d0a2412882caf8a4549c2140 100644
 --- a/backend/src/services/websocket.js

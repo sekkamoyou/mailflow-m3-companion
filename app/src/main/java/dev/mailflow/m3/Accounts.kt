@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,6 +49,7 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
     var caps by remember { mutableStateOf<IntegrationCaps?>(null) }
     var capsLoaded by remember { mutableStateOf(false) }
     var isAdmin by remember { mutableStateOf(false) }
+    var globalCategorization by remember { mutableStateOf(false) }
     val progress = remember { mutableStateMapOf<String, JSONObject>() }
     val scope = rememberCoroutineScope()
     val messages = remember { SnackbarHostState() }
@@ -60,6 +62,10 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
             catch (_: Exception) { caps = IntegrationCaps() }
             try {
                 isAdmin = (api.request("GET", "/auth/me") as? JSONObject)?.optJSONObject("user")?.optBoolean("isAdmin") == true
+            } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            try {
+                globalCategorization = (api.request("GET", "/auth/preferences") as? JSONObject)
+                    ?.optBoolean("categorizationEnabled") == true
             } catch (e: CancellationException) { throw e } catch (_: Exception) {}
         } else caps = IntegrationCaps()
         capsLoaded = true
@@ -114,7 +120,10 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
         return
     }
     if (chooser) {
-        AddAccountChooser(caps = caps, loading = !capsLoaded, onCancel = { chooser = false }) { choice, email ->
+        AddAccountChooser(
+            caps = caps, loading = !capsLoaded, isAdmin = isAdmin,
+            onOpenSettings = onOpenIntegrations, onCancel = { chooser = false }
+        ) { choice, email ->
             when (choice) {
                 "microsoftPersonal" -> signIn = AddSignIn("microsoft", "personal")
                 "microsoftWork" -> signIn = AddSignIn("microsoft", "work")
@@ -134,7 +143,8 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
             onGoogleSignIn = { addForm = null; signIn = AddSignIn("google", null) },
             onSignInAgain = null,
             close = { addForm = null; chooser = true },
-            onChanged = { addForm = null; chooser = false; onChanged() }
+            onChanged = { addForm = null; chooser = false; onChanged() },
+            globalCategorization = false
         )
         return
     }
@@ -145,7 +155,8 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
             onMicrosoftSignIn = null, onGoogleSignIn = null,
             onSignInAgain = if (oauth in setOf("google", "microsoft")) ({ repair = account }) else null,
             close = { editing = null },
-            onChanged = { editing = null; onChanged() }
+            onChanged = { editing = null; onChanged() },
+            globalCategorization = globalCategorization
         )
         return
     }
@@ -195,12 +206,14 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
         floatingActionButton = {
             if (!api.demo) ExtendedFloatingActionButton(
                 onClick = { if (!busy) chooser = true },
+                modifier = Modifier.semantics { contentDescription = tr("계정 추가") },
                 icon = { Icon(Icons.Outlined.Add, null) },
-                text = { Text(tr("계정 추가")) }
+                text = { Text(tr("계정 추가"), Modifier.clearAndSetSemantics {}) }
             )
         }
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding), contentPadding = PaddingValues(bottom = 100.dp)) {
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(Modifier.fillMaxHeight().widthIn(max = 840.dp).fillMaxWidth(), contentPadding = PaddingValues(bottom = 100.dp)) {
             if (busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             if (api.demo || accounts.isEmpty()) item {
                 Text(if (api.demo) tr("체험 모드에서는 발신 정보와 별칭을 변경해 볼 수 있습니다. 앱을 종료하면 변경 사항이 사라집니다.")
@@ -333,6 +346,7 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
                 }
             }
         }
+        }
     }
 }
 
@@ -347,7 +361,8 @@ private fun OAuthFlowScaffold(title: String, back: () -> Unit, content: @Composa
 
 @Composable
 private fun AddAccountChooser(
-    caps: IntegrationCaps?, loading: Boolean, onCancel: () -> Unit, onChoose: (String, String) -> Unit
+    caps: IntegrationCaps?, loading: Boolean, isAdmin: Boolean, onOpenSettings: (() -> Unit)?,
+    onCancel: () -> Unit, onChoose: (String, String) -> Unit
 ) {
     var email by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
@@ -414,6 +429,10 @@ private fun AddAccountChooser(
                     }
                 }
             }
+            if (isAdmin && onOpenSettings != null &&
+                (!loading && (caps?.microsoftPersonal != true || caps?.microsoftWork != true))) {
+                TextButton({ onOpenSettings?.invoke() }) { Text(tr("이메일 제공자 설정 열기")) }
+            }
         }
     }
 }
@@ -462,9 +481,12 @@ private fun AccountErrorCallout(
     }
 }
 
-private val accountPalette = mapOf(
-    "#1565C0" to tr("파란색"), "#00838F" to tr("청록색"), "#2E7D32" to tr("녹색"), "#EF6C00" to tr("주황색"),
-    "#C62828" to tr("빨간색"), "#AD1457" to tr("분홍색"), "#6A1B9A" to tr("보라색")
+// Resolve the web green token to a stable sRGB value for the account API.
+internal val accountPalette get() = linkedMapOf(
+    "#6366F1" to tr("남색"), "#8B5CF6" to tr("보라색"), "#EC4899" to tr("분홍색"),
+    "#EF4444" to tr("빨간색"), "#F97316" to tr("주황색"), "#EAB308" to tr("노랑"),
+    "#146C2E" to tr("녹색"), "#06B6D4" to tr("하늘색"), "#3B82F6" to tr("파란색"),
+    "#14B8A6" to tr("청록색")
 )
 
 private val accountIconChoices = listOf("🏠", "💼", "🏢", "🎓", "🛒", "💰", "👨‍👩‍👧", "❤️", "🎮", "✈️", "📦", "🔒")
@@ -518,11 +540,14 @@ private val hostPresets get() = mapOf(
 private fun AccountEditor(
     api: MailApi, account: JSONObject, onOAuth: (() -> Unit)?, caps: IntegrationCaps,
     onMicrosoftSignIn: ((String) -> Unit)?, onGoogleSignIn: (() -> Unit)?, onSignInAgain: (() -> Unit)?,
-    close: () -> Unit, onChanged: () -> Unit
+    close: () -> Unit, onChanged: () -> Unit,
+    globalCategorization: Boolean = false
 ) {
     val adding = account.id.isEmpty()
     val original = remember(account) { AccountFields(account) }
+    val originalCategorization = account.optBoolean("categorization_enabled")
     var form by retain(account) { mutableStateOf(original) }
+    var categorization by retain(account) { mutableStateOf(originalCategorization) }
     // Never put credentials in an instance-state bundle.
     var password by retain(account) { mutableStateOf("") }
     var smtpPassword by retain(account) { mutableStateOf("") }
@@ -556,18 +581,24 @@ private fun AccountEditor(
 
     DirectoryEditor(
         title = if (adding) tr("계정 추가") else tr("계정 수정"),
-        dirty = form != original || password.isNotEmpty() || smtpPassword.isNotEmpty(),
+        dirty = form != original || password.isNotEmpty() || smtpPassword.isNotEmpty() ||
+            (!adding && !api.demo && categorization != originalCategorization),
         close = close, onChanged = onChanged,
         saveEnabled = !blockedMicrosoftHost,
         save = {
             require(!(adding && isMicrosoftImapHost(form.imapHost))) {
                 tr("Outlook.com/Hotmail에는 OAuth2(최신 인증)가 필요합니다.")
             }
-            val data = form.payload(account, password, smtpPassword)
+            val data = m3AccountPayload(
+                account, form, password, smtpPassword,
+                if (!adding && !api.demo) categorization else null
+            )
             if (adding) api.request("POST", "/accounts", data)
             else api.request("PUT", "/accounts/${encode(account.id)}", data)
         }
     ) { enabled ->
+        if (!adding) Text(account.str("email_address"), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
         DirectorySection(tr("계정 정보"))
         DirectoryField(tr("표시 이름"), form.name, enabled) { form = form.copy(name = it) }
         DirectoryField(tr("이메일 주소"), form.email, enabled && adding, keyboard = KeyboardType.Email) {
@@ -598,6 +629,8 @@ private fun AccountEditor(
             DirectorySwitch(tr("계정 사용"), form.enabled, enabled) { form = form.copy(enabled = it) }
             DirectorySwitch(tr("통합 받은편지함에 포함"), form.unified, enabled) { form = form.copy(unified = it) }
             DirectorySwitch(tr("새 메일 알림"), form.notifications, enabled) { form = form.copy(notifications = it) }
+            HorizontalDivider()
+            M3AccountCategorization(globalCategorization, categorization, enabled) { categorization = it }
         }
         HorizontalDivider()
         if (api.demo) {

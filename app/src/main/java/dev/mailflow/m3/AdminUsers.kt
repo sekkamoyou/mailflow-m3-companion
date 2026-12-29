@@ -11,7 +11,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -20,6 +19,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.time.Duration
 import java.time.Instant
@@ -105,23 +105,40 @@ internal fun userChanges(
 @Composable
 private fun AdminRecords(
     api: MailApi, actions: AdminActions, endpoint: String, keyName: String,
+    loadMore: Boolean = true,
     row: @Composable (JSONObject) -> Unit
 ) {
-    var offset by rememberSaveable { mutableIntStateOf(0) }
-    val limit = 25
-    key(offset) {
-        AdminLoad(actions, { api.getAdmin("/admin/$endpoint?limit=$limit&offset=$offset") }) { data ->
-            val items = data.getJSONArray(keyName).objects()
-            val total = data.getInt("total")
-            if (items.isEmpty()) AdminNote(tr("표시할 항목이 없습니다."))
-            items.forEach { row(it) }
-            if (offset != 0 || total > limit) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton({ offset -= limit }, enabled = offset > 0 && !actions.busy) { Text(tr("이전")) }
-                    Text("${offset / limit + 1} / ${maxOf(1, (total + limit - 1) / limit)}", style = MaterialTheme.typography.labelLarge)
-                    TextButton({ offset += limit }, enabled = offset + limit < total && !actions.busy) { Text(tr("다음")) }
+    AdminLoad(actions, { api.getAdmin("/admin/$endpoint?limit=100&offset=0") }) { data ->
+        val initial = remember(data) { data.optJSONArray(keyName)?.objects().orEmpty() }
+        var items by remember { mutableStateOf(initial) }
+        var total by remember { mutableIntStateOf(data.optInt("total", initial.size)) }
+        var loadingMore by remember { mutableStateOf(false) }
+        var moreError by remember { mutableStateOf("") }
+        val scope = rememberCoroutineScope()
+        if (items.isEmpty()) AdminNote(tr("표시할 항목이 없습니다."))
+        items.forEach { row(it) }
+        if (loadMore && items.size < total) {
+            if (moreError.isNotBlank()) AdminNote(moreError, true)
+            OutlinedButton({
+                if (loadingMore) return@OutlinedButton
+                loadingMore = true
+                moreError = ""
+                scope.launch {
+                    try {
+                        val next = api.getAdmin("/admin/$endpoint?limit=100&offset=${items.size}")
+                        val more = next.optJSONArray(keyName)?.objects().orEmpty()
+                        items = items + more
+                        total = next.optInt("total", total)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        moreError = e.userMessage()
+                    } finally {
+                        loadingMore = false
+                    }
                 }
+            }, enabled = !loadingMore && !actions.busy) {
+                Text(if (loadingMore) tr("불러오는 중…") else tr("더 보기 ({1}/{2})", items.size, total))
             }
         }
     }
@@ -325,8 +342,6 @@ internal fun AdminInvites(api: MailApi, back: () -> Unit) {
     val actions = rememberAdminActions()
     var email by remember { mutableStateOf("") }
     var invitation by remember { mutableStateOf("") }
-    var offset by rememberSaveable { mutableIntStateOf(0) }
-    val limit = 100
     AdminFrame(tr("초대"), back, actions) {
         AdminField(tr("초대할 이메일"), email, !actions.busy, KeyboardType.Email) { email = it }
         Button({
@@ -336,67 +351,84 @@ internal fun AdminInvites(api: MailApi, back: () -> Unit) {
                 actions.notice = if (result.optBoolean("emailSent")) tr("초대 메일을 보냈습니다.")
                     else tr("링크를 만들었습니다. 메일은 발송되지 않았습니다. ") + result.str("emailError")
                 email = ""
-                offset = 0
                 actions.reload()
             }
         }, enabled = !actions.busy && adminEmailPattern.matches(email.trim())) { Text(tr("초대 만들기")) }
-        key(offset) {
-            AdminLoad(actions, { api.getAdmin("/admin/invites?limit=$limit&offset=$offset") }) { data ->
-                val items = data.getJSONArray("invites").objects()
-                val total = data.getInt("total")
-                val now = Instant.now()
-                val pending = items.filter { adminInviteIsPending(it, now) }
-                val history = items.filterNot { adminInviteIsPending(it, now) }
-                val origin = (api as? HttpMailApi)?.origin.orEmpty()
-                if (items.isEmpty()) AdminNote(tr("표시할 항목이 없습니다."))
-                if (pending.isNotEmpty()) {
-                    AdminHeading(tr("대기 중인 초대"))
-                    pending.forEach { item ->
-                        val address = item.str("email")
-                        Text(address, style = MaterialTheme.typography.titleMedium)
-                        AdminNote(tr("만료 예정 · {1}", messageDate(item.str("expires_at"), true)))
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val token = item.str("token")
-                            if (origin.isNotBlank() && token.isNotBlank()) {
-                                AdminCopyButton(adminInviteLink(origin, token), tr("링크 복사"), !actions.busy)
-                            }
-                            AdminDelete(tr("초대 취소"), !actions.busy) {
-                                actions.confirm(tr("초대 삭제"), tr("{1} 주소의 초대를 취소합니다. 가입 링크가 더 이상 유효하지 않습니다.", address), true) {
-                                    api.request("DELETE", "/admin/invites/${encode(item.id)}")
-                                    actions.reload()
-                                }
-                            }
+        AdminLoad(actions, { api.getAdmin("/admin/invites?limit=100&offset=0") }) { data ->
+            val initial = remember(data) { data.optJSONArray("invites")?.objects().orEmpty() }
+            var items by remember { mutableStateOf(initial) }
+            var total by remember { mutableIntStateOf(data.optInt("total", initial.size)) }
+            var loadingMore by remember { mutableStateOf(false) }
+            var moreError by remember { mutableStateOf("") }
+            val scope = rememberCoroutineScope()
+            val now = Instant.now()
+            val pending = items.filter { adminInviteIsPending(it, now) }
+            val history = items.filterNot { adminInviteIsPending(it, now) }
+            val origin = (api as? HttpMailApi)?.origin.orEmpty()
+            if (items.isEmpty()) AdminNote(tr("표시할 항목이 없습니다."))
+            if (pending.isNotEmpty()) {
+                AdminHeading(tr("대기 중인 초대"))
+                pending.forEach { item ->
+                    val address = item.str("email")
+                    Text(address, style = MaterialTheme.typography.titleMedium)
+                    AdminNote(tr("만료 예정 · {1}", messageDate(item.str("expires_at"), true)))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val token = item.str("token")
+                        if (origin.isNotBlank() && token.isNotBlank()) {
+                            AdminCopyButton(adminInviteLink(origin, token), tr("링크 복사"), !actions.busy)
                         }
-                        HorizontalDivider()
-                    }
-                }
-                if (history.isNotEmpty()) {
-                    AdminHeading(tr("사용·만료된 초대"))
-                    history.forEach { item ->
-                        val address = item.str("email")
-                        val usedAt = item.str("used_at")
-                        Text(address, style = MaterialTheme.typography.titleMedium)
-                        AdminNote(if (usedAt.isNotEmpty()) {
-                            tr("가입 완료 · {1} · {2}", item.str("used_by_username").ifBlank { tr("알 수 없음") }, messageDate(usedAt, true))
-                        } else {
-                            tr("만료됨 · {1}", messageDate(item.str("expires_at"), true))
-                        })
-                        AdminDelete(tr("기록 삭제"), !actions.busy) {
-                            actions.confirm(tr("초대 기록 삭제"), tr("{1} 주소의 초대 기록을 삭제합니다.", address), true) {
+                        AdminDelete(tr("초대 취소"), !actions.busy) {
+                            actions.confirm(tr("초대 삭제"), tr("{1} 주소의 초대를 취소합니다. 가입 링크가 더 이상 유효하지 않습니다.", address), true) {
                                 api.request("DELETE", "/admin/invites/${encode(item.id)}")
                                 actions.reload()
                             }
                         }
-                        HorizontalDivider()
                     }
+                    HorizontalDivider()
                 }
-                if (offset != 0 || total > limit) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton({ offset -= limit }, enabled = offset > 0 && !actions.busy) { Text(tr("이전")) }
-                        Text("${offset / limit + 1} / ${maxOf(1, (total + limit - 1) / limit)}", style = MaterialTheme.typography.labelLarge)
-                        TextButton({ offset += limit }, enabled = offset + limit < total && !actions.busy) { Text(tr("다음")) }
+            }
+            if (history.isNotEmpty()) {
+                AdminHeading(tr("사용·만료된 초대"))
+                history.forEach { item ->
+                    val address = item.str("email")
+                    val usedAt = item.str("used_at")
+                    Text(address, style = MaterialTheme.typography.titleMedium)
+                    AdminNote(if (usedAt.isNotEmpty()) {
+                        tr("가입 완료 · {1} · {2}", item.str("used_by_username").ifBlank { tr("알 수 없음") }, messageDate(usedAt, true))
+                    } else {
+                        tr("만료됨 · {1}", messageDate(item.str("expires_at"), true))
+                    })
+                    AdminDelete(tr("기록 삭제"), !actions.busy) {
+                        actions.confirm(tr("초대 기록 삭제"), tr("{1} 주소의 초대 기록을 삭제합니다.", address), true) {
+                            api.request("DELETE", "/admin/invites/${encode(item.id)}")
+                            actions.reload()
+                        }
                     }
+                    HorizontalDivider()
+                }
+            }
+            if (items.size < total) {
+                if (moreError.isNotBlank()) AdminNote(moreError, true)
+                OutlinedButton({
+                    if (loadingMore) return@OutlinedButton
+                    loadingMore = true
+                    moreError = ""
+                    scope.launch {
+                        try {
+                            val next = api.getAdmin("/admin/invites?limit=100&offset=${items.size}")
+                            val more = next.optJSONArray("invites")?.objects().orEmpty()
+                            items = items + more
+                            total = next.optInt("total", total)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            moreError = e.userMessage()
+                        } finally {
+                            loadingMore = false
+                        }
+                    }
+                }, enabled = !loadingMore && !actions.busy) {
+                    Text(if (loadingMore) tr("불러오는 중…") else tr("더 보기 ({1}/{2})", items.size, total))
                 }
             }
         }
@@ -442,7 +474,7 @@ internal fun AdminEvents(api: MailApi, back: () -> Unit) {
     val actions = rememberAdminActions()
     AdminFrame(tr("보안 기록"), back, actions) {
         OutlinedButton(actions::reload) { Text(tr("새로고침")) }
-        AdminRecords(api, actions, "auth-events", "events") { event ->
+        AdminRecords(api, actions, "auth-events", "events", loadMore = false) { event ->
             val type = event.str("event_type")
             val success = event.optBoolean("success")
             val name = event.str("username").ifBlank { tr("사용자 미확인") }
