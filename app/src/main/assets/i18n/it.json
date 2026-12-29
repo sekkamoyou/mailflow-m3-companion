@@ -2175,7 +2175,7 @@
   "모든 발신자 선택": "Seleziona tutti i mittenti",
   "모든 보관함": "Tutto Archivio",
   "모든 보낸편지함": "Tutta Posta inviata",
-  "모든 임시보관함": "Tutte Bozze",
+  "모든 임시 보관함": "Tutte Bozze",
   "모든 주소 복사": "Copia tutti gli indirizzi",
   "모든 폴더 검색": "Cerca in tutte le cartelle",
   "목록 집계 {1}": "Totali elenco {1}",
@@ -3096,5 +3096,11 @@
   "통합": "Integrazioni",
   "플러그인": "Plugin",
   "화면 및 모양": "Aspetto",
-  "환경설정": "Preferenze"
+  "환경설정": "Preferenze",
+  "이전 분류": "Categorie precedenti",
+  "다음 분류": "Categorie successive",
+  "{1}에 메일이 없습니다": "Niente in {1}",
+  "다른 카테고리에는 메일이 있습니다.": "Le altre categorie contengono ancora messaggi.",
+  "받은편지함이 비어 있습니다.": "La posta in arrivo è vuota.",
+  "모든 계정의 받은편지함, 보낸편지함, 임시 보관함 또는 보관함 보기": "Mostra posta in arrivo, inviata, bozze o archivio di tutti gli account"
 }

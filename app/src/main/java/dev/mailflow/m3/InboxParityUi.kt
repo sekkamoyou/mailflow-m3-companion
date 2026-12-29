@@ -586,8 +586,6 @@ internal fun InboxAccountSection(
 internal fun InboxSidebarContent(
     mail: Mailbox,
     close: () -> Unit,
-    onLock: () -> Unit,
-    onLogout: () -> Unit,
     modifier: Modifier = Modifier,
     pinned: Boolean = false,
     controller: InboxDragController? = null
@@ -607,16 +605,24 @@ internal fun InboxSidebarContent(
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     Column(modifier.verticalScroll(rememberScrollState())
-        .padding(horizontal = if (pinned) 20.dp else 12.dp, vertical = if (pinned) 0.dp else 8.dp)) {
-        if (!pinned) Row(Modifier.padding(horizontal = 16.dp, vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            MailFlowMark()
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(mail.appearance.name.ifBlank { mail.instanceName }, style = MaterialTheme.typography.titleLarge,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(if (mail.api.demo) tr("체험 모드 · 기기에 저장되지 않음") else mail.user.str("username"),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        .padding(horizontal = 12.dp, vertical = if (pinned) 0.dp else 8.dp)) {
+        if (!pinned) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                MailFlowMark(Modifier.size(24.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(mail.appearance.name.ifBlank { mail.instanceName }, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                BarIcon(Icons.Outlined.Close, tr("닫기"), action = close)
             }
+            HorizontalDivider()
+            ShellMatchFab(true, tr("메일 쓰기"), { close(); mail.compose() },
+                Modifier.fillMaxWidth().padding(vertical = 16.dp))
+            ShellMatchNavItem(tr("연락처"), Icons.Outlined.Contacts, mail.page == Page.CONTACTS) {
+                close()
+                mail.page = Page.CONTACTS
+            }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
         }
         @Composable fun item(label: String, icon: ImageVector, active: Boolean = false, count: Int = 0, action: () -> Unit) {
             NavigationDrawerItem(
@@ -636,31 +642,26 @@ internal fun InboxSidebarContent(
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
         }
         val activeAccounts = mail.accounts.filter { it.optBoolean("enabled", true) }
-        var shortcuts by rememberSaveable { mutableStateOf(false) }
-        val showShortcuts = !pinned || shortcuts
-        val showUnified = showShortcuts || activeAccounts.size >= 2
-        if (showUnified) item(tr("모든 받은편지함"), Icons.Outlined.AllInbox, view.account.isEmpty() &&
-            view.folder == "INBOX" && view.search.isEmpty(), mail.counts.optInt("total")) {
-            mail.navigate(MailQuery())
-        }
-        if (showShortcuts || view.search == "is:starred") {
+        if (unifiedInboxVisible(activeAccounts.size)) UnifiedInboxNavItem(
+            view = unifiedInboxSelectedView(view),
+            isSelected = unifiedInboxActive(view, mail.page),
+            unread = mail.counts.optInt("total"),
+            onSelect = { target ->
+                close()
+                mail.navigate(unifiedInboxQuery(target))
+            }
+        )
+        if (!pinned || view.search == "is:starred") {
             item(tr("별표편지함"), Icons.Outlined.StarOutline, view.search == "is:starred") {
                 mail.navigate(MailQuery(search = "is:starred"))
             }
         }
         val snoozed = mail.counts.optInt("snoozed")
-        if (showShortcuts || snoozed > 0 || view.folder == "Snoozed") {
+        if (!pinned || snoozed > 0 || view.folder == "Snoozed") {
             item(folderName("Snoozed"), Icons.Outlined.Schedule,
                 view.account.isEmpty() && view.folder == "Snoozed", snoozed) {
                 mail.navigate(MailQuery(folder = "Snoozed"))
             }
-        }
-        listOf("role:sent" to Icons.AutoMirrored.Outlined.Send, "role:drafts" to Icons.Outlined.Drafts,
-            "role:archive" to Icons.Outlined.Archive).forEach { (path, icon) ->
-            if (showShortcuts || view.folder == path)
-                item(folderName(path), icon, view.account.isEmpty() && view.folder == path) {
-                    mail.navigate(MailQuery(folder = path))
-                }
         }
         val scheduled = scheduledSidebarCounts(mail)
         val pendingScheduled = scheduled?.pending ?: 0
@@ -669,7 +670,7 @@ internal fun InboxSidebarContent(
             if (attentionScheduled > 0) scheduledAttentionLabel(attentionScheduled) else null,
             if (pendingScheduled > 0) scheduledPendingLabel(pendingScheduled) else null
         ).joinToString(", ")
-        if (showShortcuts || pendingScheduled > 0 || attentionScheduled > 0) NavigationDrawerItem(
+        if (!pinned || pendingScheduled > 0 || attentionScheduled > 0) NavigationDrawerItem(
             label = { Text(tr("예약 메일함"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             selected = false,
             icon = { Icon(Icons.AutoMirrored.Outlined.ScheduleSend, null) },
@@ -700,20 +701,17 @@ internal fun InboxSidebarContent(
                 mail.page = Page.SCHEDULED
             }
         )
-        if (pinned) {
-            favoriteFolders(mail).forEach { favorite ->
-                val accountId = favorite.str("accountId")
-                val path = favorite.str("path")
-                item(favorite.str("label").ifBlank { folderName(path) }, Icons.Outlined.BookmarkBorder,
-                    view.account == accountId && view.folder == path) { mail.navigate(MailQuery(accountId, path)) }
-            }
-            activeAccounts.forEach { account ->
-                key(account.id) {
-                    InboxAccountSection(mail, account, controller, close)
-                }
-            }
-            return@Column
+        favoriteFolders(mail).forEach { favorite ->
+            val accountId = favorite.str("accountId")
+            val path = favorite.str("path")
+            item(favorite.str("label").ifBlank { folderName(path) }, Icons.Outlined.BookmarkBorder,
+                view.account == accountId && view.folder == path) { mail.navigate(MailQuery(accountId, path)) }
         }
+        activeAccounts.forEach { account ->
+            key(account.id) { InboxAccountSection(mail, account, controller, close) }
+        }
+        if (pinned) return@Column
+        HorizontalDivider(Modifier.padding(vertical = 12.dp))
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -733,40 +731,6 @@ internal fun InboxSidebarContent(
                 modifier = Modifier.semantics { contentDescription = tr("모든 폴더 검색") }
             )
         }
-        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-        if (!pinned) {
-            activeAccounts.forEach { account ->
-                key(account.id) {
-                    InboxAccountSection(mail, account, controller, close)
-                }
-            }
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            favoriteFolders(mail).forEach { favorite ->
-                val accountId = favorite.str("accountId")
-                val path = favorite.str("path")
-                item(favorite.str("label").ifBlank { folderName(path) }, Icons.Outlined.BookmarkBorder,
-                    view.account == accountId && view.folder == path) { mail.navigate(MailQuery(accountId, path)) }
-            }
-        }
-        if (mail.pluginActive("gtd")) item(tr("업무 정리"), Icons.Outlined.TaskAlt) { mail.page = Page.GTD }
-        item(tr("폴더 관리"), Icons.Outlined.FolderOpen) { mail.page = Page.FOLDERS }
-        if (!pinned) item(tr("연락처"), Icons.Outlined.Contacts) { mail.page = Page.CONTACTS }
-        item(tr("메일 규칙"), Icons.AutoMirrored.Outlined.Rule) { mail.page = Page.RULES }
-        item(tr("템플릿"), Icons.Outlined.Description) { mail.page = Page.TEMPLATES }
-        item(tr("플러그인 및 연동"), Icons.Outlined.Extension) { mail.page = Page.PLUGINS }
-        if (!mail.api.demo) {
-            item(tr("AI 도우미"), Icons.Outlined.AutoAwesome) { mail.page = Page.AI }
-            item(tr("알림"), Icons.Outlined.Notifications) { mail.page = Page.NOTIFICATIONS }
-        }
-        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-        item(tr("이메일 계정"), Icons.Outlined.ManageAccounts) { mail.page = Page.ACCOUNTS }
-        if (mail.user.optBoolean("isAdmin")) item(tr("관리자"), Icons.Outlined.AdminPanelSettings) { mail.page = Page.ADMIN }
-        MessageContentPrivacy(mail, showAllowlist = false)
-        if (!mail.api.demo) item(tr("프로필"), Icons.Outlined.Person) { mail.page = Page.PROFILE }
-        if (!pinned) item(tr("설정"), Icons.Outlined.Settings) { mail.page = Page.SETTINGS }
-        item(tr("명령 검색"), Icons.Outlined.Keyboard) { mail.commandMode = "palette" }
-        if (mail.hasPin) item(tr("화면 잠금"), Icons.Outlined.Lock, action = onLock)
-        item(if (mail.api.demo) tr("체험 모드 종료") else tr("로그아웃"), Icons.AutoMirrored.Outlined.Logout, action = onLogout)
     }
 }
 

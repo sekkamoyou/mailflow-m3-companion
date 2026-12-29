@@ -1,13 +1,10 @@
 package dev.mailflow.m3
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
@@ -145,46 +142,6 @@ internal fun rememberInboxGtd(mail: Mailbox): InboxGtdState {
         }
     }
     return state
-}
-
-@Composable
-internal fun InboxGtdTabs(state: InboxGtdState) {
-    if (!state.visible) return
-    val mail = state.mail
-    val selected = state.selected
-    val display = remember(state.sections) { gtdDisplaySections(state.sections) }
-    val inboxUnread = gtdInboxAccountUnread(mail.counts, mail.query.account)
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        FilterChip(
-            selected = selected == null,
-            onClick = { state.clear() },
-            label = {
-                GtdTabLabel(tr("받은편지함"), gtdSectionBadge(inboxUnread))
-            }
-        )
-        display.forEach { section ->
-            FilterChip(
-                selected = selected == section.key,
-                onClick = { state.select(section.key) },
-                label = { GtdTabLabel(section.label, gtdSectionBadge(section.unread)) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun GtdTabLabel(label: String, badge: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, maxLines = 1)
-        if (badge.isNotEmpty()) {
-            Text(badge, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-        }
-    }
 }
 
 @Composable

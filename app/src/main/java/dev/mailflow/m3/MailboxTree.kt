@@ -94,7 +94,7 @@ internal fun drawerFolders(
 }
 
 internal fun Mailbox.isExpanded(id: String): Boolean =
-    prefs.optJSONObject("expandedAccounts")?.optBoolean(id, query.account == id) ?: (query.account == id)
+    unifiedAccountOpen(prefs, id, query.account, accounts.singleOrNull { it.optBoolean("enabled", true) }?.id == id)
 
 internal fun Mailbox.toggleAccount(id: String) {
     val open = !isExpanded(id)

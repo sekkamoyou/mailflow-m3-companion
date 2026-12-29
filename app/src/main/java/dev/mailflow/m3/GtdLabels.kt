@@ -5,6 +5,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -70,8 +71,11 @@ internal class GtdIndex {
 internal fun gtdIndicatorColors(state: String, stale: Boolean): Pair<Color, Color> {
     val scheme = MaterialTheme.colorScheme
     if (stale) return scheme.onErrorContainer to scheme.errorContainer
+    // MailFlow M3 tokens.css uses fixed task colors in both palette modes.
+    val dark = scheme.surface.luminance() < .35f
     return when (state) {
-        "watch" -> scheme.tertiary to scheme.tertiaryContainer
+        "todo" -> if (dark) Color(0xffa0caff) to Color(0xff004a77) else Color(0xff00639b) to Color(0xffd0e6ff)
+        "watch" -> if (dark) Color(0xffe5c45c) to Color(0xff574500) else Color(0xff735c00) to Color(0xffffe17f)
         "delegated" -> scheme.secondary to scheme.secondaryContainer
         "reference" -> scheme.primary to scheme.primaryContainer
         "someday" -> scheme.onSurfaceVariant to scheme.surfaceContainerHighest

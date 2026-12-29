@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
@@ -119,8 +120,9 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     var recentSearches by mutableStateOf(emptyList<String>())
     val pictures by lazy { android.util.LruCache<String, android.graphics.Bitmap>(80) }
     val conversationMode get() = conversationMode(prefs)
-    val categorized get() = prefs.optBoolean("categorizationEnabled") ||
-        accounts.any { it.id == query.account && it.optBoolean("categorization_enabled") }
+    private fun categorizedFor(account: String) = prefs.optBoolean("categorizationEnabled") ||
+        (account.isNotBlank() && accounts.any { it.id == account && it.optBoolean("categorization_enabled") })
+    val categorized get() = categorizedFor(query.account)
     val threaded get() = conversationMode != "off" && query.search.isBlank() && query.folder != "Snoozed"
     var expandedId by mutableStateOf<String?>(null)
         private set
@@ -306,8 +308,10 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
         val account = query.account
         val suffix = if (account.isEmpty()) "" else "?accountId=${encode(account)}"
-        categoryJob = task(onError = { categoryCounts = JSONObject() }) {
-            categoryCounts = api.request("GET", "/mail/category-counts$suffix") as JSONObject
+        categoryJob = task(onError = {}) {
+            val result = api.request("GET", "/mail/category-counts$suffix") as JSONObject
+            if (currentCoroutineContext().isActive && account == query.account &&
+                categorized && query.folder == "INBOX" && query.search.isBlank()) categoryCounts = result
         }
     }
 
@@ -375,15 +379,18 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         page = Page.MAIL
         closeMessage()
         selection = emptySet()
-        val normalized = inboxNormalizedCategory(next, categorized)
-        val changed = query.account != normalized.account || query.folder != normalized.folder ||
-            query.search != normalized.search || query.category != normalized.category
+        val scopeChanged = query.account != next.account || query.folder != next.folder
+        val destination = if (scopeChanged && next.search.isBlank() && query.search.isBlank())
+            next.copy(category = "") else next
+        val normalized = inboxNormalizedCategory(destination, categorizedFor(next.account))
+        val changed = scopeChanged || query.search != normalized.search || query.category != normalized.category
+        val countsChanged = scopeChanged || query.search.isBlank() != normalized.search.isBlank()
         val target = if (restoreOrder && (changed || normalized.atRoot && normalized == MailQuery())) {
             normalized.withOrder(prefs)
         } else normalized
         query = target
+        if (countsChanged) categoryCounts = JSONObject()
         if (changed) {
-            categoryCounts = JSONObject()
             refreshCategories()
             clearBodyCache()
         }

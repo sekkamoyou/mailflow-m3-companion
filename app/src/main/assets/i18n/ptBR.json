@@ -2175,7 +2175,7 @@
   "모든 발신자 선택": "Selecionar todos os remetentes",
   "모든 보관함": "Todos os arquivados",
   "모든 보낸편지함": "Todos os enviados",
-  "모든 임시보관함": "Todos os rascunhos",
+  "모든 임시 보관함": "Todos os rascunhos",
   "모든 주소 복사": "Copiar todos os endereços",
   "모든 폴더 검색": "Pesquisar em todas as pastas",
   "목록 집계 {1}": "Totais da lista {1}",
@@ -3096,5 +3096,11 @@
   "통합": "Integrações",
   "플러그인": "Plugins",
   "화면 및 모양": "Aparência",
-  "환경설정": "Preferências"
+  "환경설정": "Preferências",
+  "이전 분류": "Categorias anteriores",
+  "다음 분류": "Próximas categorias",
+  "{1}에 메일이 없습니다": "Nada em {1}",
+  "다른 카테고리에는 메일이 있습니다.": "As outras categorias ainda têm e-mails.",
+  "받은편지함이 비어 있습니다.": "A caixa de entrada está vazia.",
+  "모든 계정의 받은편지함, 보낸편지함, 임시 보관함 또는 보관함 보기": "Mostrar caixas de entrada, enviados, rascunhos ou arquivo de todas as contas"
 }

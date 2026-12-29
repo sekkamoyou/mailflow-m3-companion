@@ -8,7 +8,6 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -31,6 +30,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -49,7 +49,6 @@ internal fun BarIcon(icon: ImageVector, label: String, enabled: Boolean = true, 
 @Composable
 fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
     InboxInitialLoadRecovery(mail)
-    val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
     var profileMenuOpen by remember { mutableStateOf(false) }
@@ -68,7 +67,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         )
     }
     var fixedLeftState by remember { mutableStateOf(false) }
-    var railState by remember { mutableStateOf(false) }
+    val drawer = key(fixedLeftState) { rememberDrawerState(DrawerValue.Closed) }
     val dragController = remember { InboxDragController() }
     val scrollMemory = remember { mutableStateMapOf<String, InboxScrollPosition>() }
     val view = mail.query
@@ -156,7 +155,8 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         if (fixedLeftState) setLeftCollapsed(!leftCollapsed)
         else scope.launch { if (drawer.isOpen) drawer.close() else drawer.open() }
     }
-    ModalNavigationDrawer(
+    InboxNavigation(
+        fixed = fixedLeftState,
         drawerState = drawer,
         modifier = Modifier.onPreviewKeyEvent { event ->
             !mail.findingText && mail.page == Page.MAIL && mail.composing == null &&
@@ -165,7 +165,8 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         gesturesEnabled = drawer.isOpen ||
             (message == null && !mail.rowSelectionActive() && !fixedLeftState),
         drawerContent = {
-            MailDrawer(mail, onLock, onLogout, railState) { scope.launch { drawer.close() } }
+            MailDrawer(mail, onLock, onLogout, { switching = true },
+                visible = drawer.isOpen || drawer.targetValue == DrawerValue.Open) { scope.launch { drawer.close() } }
         }
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -187,7 +188,6 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                 val rail = metrics.rail
                 SideEffect {
                     fixedLeftState = fixedLeft
-                    railState = rail
                     mail.markSinglePane(split == Split.NONE)
                 }
                 val menuAction: (() -> Unit)? = when {
@@ -242,7 +242,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                                         Modifier.padding(start = 16.dp, top = 4.dp, bottom = 16.dp)
                                     )
                                     InboxSidebarContent(
-                                        mail, close = {}, onLock = onLock, onLogout = onLogout,
+                                        mail, close = {},
                                         pinned = true, controller = dragController,
                                         modifier = Modifier.weight(1f).fillMaxWidth()
                                     )
@@ -388,10 +388,10 @@ private fun Inbox(
                 if (mail.selection.isEmpty()) InboxEmptySelectionBar(mail) else SelectionBar(mail)
             } else {
                 InboxHeading(mail, wide, layout, menu, accounts, search, gtd, onBeforeSearch)
-                if (!search.editing) InboxFilters(mail, gtd)
+                if (!search.waiting) InboxFilters(mail, gtd, wide)
                 if (!search.waiting) InboxSearchScopeBar(mail)
             }
-            if (gtd.active && !search.editing) {
+            if (gtd.active && !search.waiting) {
                 InboxGtdContent(gtd, Modifier.weight(1f).fillMaxWidth())
             } else if (search.waiting) {
                 Spacer(Modifier.weight(1f))
@@ -416,6 +416,9 @@ private fun Inbox(
                                 mail.accounts.none { it.optBoolean("enabled", true) } ->
                                     StatusPanel(Icons.Outlined.AddCircleOutline, tr("이메일 계정을 연결하세요"),
                                         tr("계정을 연결하면 이곳에서 메일을 주고받을 수 있습니다."), tr("이메일 계정")) { mail.page = Page.ACCOUNTS }
+                                view.search.isBlank() && !view.unread && mail.categorized &&
+                                    view.folder == "INBOX" && view.category in categories ->
+                                    EmptyInboxCategory(view.category, mail.categoryCounts)
                                 view.search.isNotEmpty() || view.unread || view.category.isNotEmpty() ->
                                     StatusPanel(Icons.Outlined.SearchOff, tr("조건에 맞는 메일이 없습니다"),
                                         tr("다른 검색어나 필터를 사용해 보세요."), tr("필터 지우기")) {
@@ -614,37 +617,6 @@ private fun InboxPreferences(mail: Mailbox, layout: String, taskTab: Boolean, ac
 }
 
 @Composable
-private fun InboxFilters(mail: Mailbox, gtd: InboxGtdState) {
-    val view = mail.query
-    if (mail.categorized && view.folder == "INBOX" && view.search.isEmpty()) {
-        val active = inboxCategorySelection(view, true)
-        val totals = mail.categoryCounts.optJSONObject("totals")
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            categories.forEach { (key, label) ->
-                val unread = mail.categoryCounts.optJSONObject("counts")?.optInt(key) ?: 0
-                val total = totals?.optInt(key) ?: 0
-                FilterChip(!gtd.active && active == key, {
-                    gtd.clear()
-                    mail.navigate(view.copy(category = key))
-                }, label = { Text(label) }, trailingIcon = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.semantics { contentDescription = tr("전체 {1}개, 안 읽음 {2}개", total, unread) }) {
-                        if (totals?.has(key) == true) Text(if (total > 9999) "9999+" else total.toString(),
-                            style = MaterialTheme.typography.labelSmall)
-                        if (unread > 0) Badge(containerColor = MaterialTheme.colorScheme.primary) {
-                            Text(if (unread > 99) "99+" else unread.toString())
-                        }
-                    }
-                })
-            }
-        }
-    }
-    if (gtd.visible) InboxGtdTabs(gtd)
-}
-
-
-@Composable
 private fun InboxPagination(mail: Mailbox) {
     if (mail.paginated && (mail.more || mail.pageStart > 0)) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -659,10 +631,32 @@ private fun InboxPagination(mail: Mailbox) {
 }
 
 @Composable
-private fun MailDrawer(mail: Mailbox, lock: () -> Unit, logout: () -> Unit, rail: Boolean, close: () -> Unit) {
-    ModalDrawerSheet {
-        if (rail) ShellMatchFab(true, tr("메일 쓰기"), { close(); mail.compose() },
-            Modifier.padding(start = 20.dp, top = 12.dp, bottom = 8.dp))
-        InboxSidebarContent(mail, close, lock, logout)
+private fun InboxNavigation(
+    fixed: Boolean, drawerState: DrawerState, modifier: Modifier, gesturesEnabled: Boolean,
+    drawerContent: @Composable () -> Unit, content: @Composable () -> Unit
+) {
+    // A pinned list already contains the sidebar. Avoid a second set of off-screen controls.
+    if (fixed) Box(modifier.fillMaxSize()) { content() }
+    else ModalNavigationDrawer(drawerContent, modifier, drawerState, gesturesEnabled, content = content)
+}
+
+@Composable
+private fun MailDrawer(
+    mail: Mailbox, lock: () -> Unit, logout: () -> Unit, switch: () -> Unit,
+    visible: Boolean, close: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    ModalDrawerSheet(
+        modifier = Modifier.width(280.dp).then(if (visible) Modifier else Modifier.clearAndSetSemantics {}),
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        InboxSidebarContent(mail, close, modifier = Modifier.fillMaxWidth().weight(1f))
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            HorizontalDivider()
+            ShellMatchProfileRow(mail, onClick = { menu = true }, modifier = Modifier.padding(top = 8.dp))
+            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                InboxUserMenu(mail, switch, lock, logout) { menu = false; close() }
+            }
+        }
     }
 }

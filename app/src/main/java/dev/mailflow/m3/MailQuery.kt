@@ -115,7 +115,7 @@ data class MailQuery(
         search == "has:attachment" -> tr("첨부파일")
         search.isNotEmpty() -> search
         account.isEmpty() && folder == "role:sent" -> tr("모든 보낸편지함")
-        account.isEmpty() && folder == "role:drafts" -> tr("모든 임시보관함")
+        account.isEmpty() && folder == "role:drafts" -> tr("모든 임시 보관함")
         account.isEmpty() && folder == "role:archive" -> tr("모든 보관함")
         folder == "INBOX" && account.isEmpty() -> tr("모든 받은편지함")
         else -> folderName(folder)

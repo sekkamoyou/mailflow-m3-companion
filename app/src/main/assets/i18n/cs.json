@@ -2175,7 +2175,7 @@
   "모든 발신자 선택": "Vybrat všechny odesílatele",
   "모든 보관함": "Vše v archivu",
   "모든 보낸편지함": "Vše v odeslaných",
-  "모든 임시보관함": "Vše v konceptech",
+  "모든 임시 보관함": "Vše v konceptech",
   "모든 주소 복사": "Kopírovat všechny adresy",
   "모든 폴더 검색": "Hledat ve všech složkách",
   "목록 집계 {1}": "Součty seznamu {1}",
@@ -3096,5 +3096,11 @@
   "통합": "Integrace",
   "플러그인": "Pluginy",
   "화면 및 모양": "Vzhled",
-  "환경설정": "Předvolby"
+  "환경설정": "Předvolby",
+  "이전 분류": "Předchozí kategorie",
+  "다음 분류": "Další kategorie",
+  "{1}에 메일이 없습니다": "V kategorii {1} nic není",
+  "다른 카테고리에는 메일이 있습니다.": "V ostatních kategoriích pošta je.",
+  "받은편지함이 비어 있습니다.": "Doručená pošta je prázdná.",
+  "모든 계정의 받은편지함, 보낸편지함, 임시 보관함 또는 보관함 보기": "Zobrazit doručenou, odeslanou poštu, koncepty nebo archiv všech účtů"
 }
