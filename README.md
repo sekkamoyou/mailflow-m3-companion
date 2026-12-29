@@ -2,7 +2,7 @@
 
 MailFlow M3 Companion is the native Android client for [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3). Read, search, organize and compose mail on phones and tablets. The reader and editor use Kotlin, Jetpack Compose and Material 3 Expressive.
 
-**Android 8.0+** · **0.5.0-alpha.1 preview** · **AGPL-3.0**
+**Android 8.0+** · **0.5.0-alpha.2 preview** · **AGPL-3.0**
 
 [Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide in Korean](RELEASE.md)
 
@@ -25,9 +25,13 @@ To check the signing certificate, run `apksigner verify --print-certs MailFlow-M
 
 You can explore the sample inbox offline. For live mail, enter the HTTPS address of your existing MailFlow M3 server. Browser sign-in, browser-based account linking and missed-alert recovery require the main project’s `dev/companion` branch or the [equivalent server patch](server/README.md). Both clients share one backend and database.
 
-This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and live notifications depend on a running connection.
+This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and real-time delivery depends on the server and the chosen notification provider.
 
-## Local preview in 0.5.0-alpha.1
+## Local preview in 0.5.0-alpha.2
+
+The app can receive encrypted Web Push using your server’s existing VAPID configuration. New installations default to automatic selection when you opt in. Existing direct connections stay direct until you select **Automatic** or **Push only**. See [notification settings](#notifications-and-local-data) and [server setup](server/README.md).
+
+## Changes in 0.5.0-alpha.1
 
 The published download above is still 0.4.0-alpha.3. This branch contains a review build of the next version. It uses the same package and signing identity for updates. Back up any important drafts before testing.
 
@@ -97,9 +101,10 @@ Deploy the backend and `frontend-material` together from the same [dev/companion
 - `GET /oauth/android/google` and `GET /oauth/android/microsoft` verify the owner hint and start the normal provider redirect. Callback state nonces and session user checks are enforced in the browser session.
 - `POST /oauth/android/result/start` and `POST /oauth/android/result/consume` carry the native browser OAuth outcome for one app session, user, provider and optional repair account. These routes are optional for older servers and the app falls back gracefully when they are absent.
 - `GET /ws` supports the `android_alerts` resume frame, `/api/notification-avatar/android/:id` serves cached notification avatars, `/api/mail/messages/still-new` reconciles pending alerts and `/api/auth/lock`, `/api/auth/unlock` and `/api/auth/me` enforce server screen lock and session expiry.
+- With VAPID configured, `GET /api/auth/push/vapid-key` reports `androidPush: 1` for session-bound subscriptions. `POST /api/auth/push/android-details` retrieves current unread mail details and `POST /api/auth/push/test` sends a test to the selected device.
 - Backfill progress and account error events arrive over the existing WebSocket. Account reconnect with `wait=1`, spam authserv discovery, push priorities and diagnostics use the existing authenticated API routes.
 
-These Android additions use the existing PostgreSQL session and key-value tables. They need no new database schema or signing secret. If the instance is replaced by a different origin, the old session is not reused. Rebuild both Docker images when using Docker Compose so the web frontend and backend agree on the grant handlers, owner checks and alert replay.
+Migration `0088_android_push_subscriptions.sql` adds a nullable session hash to the current Web Push subscriptions table. The server never needs the APK signing key. If the instance is replaced by a different origin, the old session is not reused. Rebuild both Docker images when using Docker Compose so the web frontend and backend agree on the grant handlers, owner checks and alert replay.
 
 Direct password sign-in does not require the Android grant routes. Browser sign-in works as follows.
 
@@ -123,14 +128,21 @@ Provider add-account supports Gmail, Yahoo, iCloud, personal Microsoft and Micro
 
 ## Notifications and local data
 
-After signing in, open **Settings** → **Notifications**, turn on **Live mail notifications** and grant notification permission. Android displays a persistent connection notification with a stop action. The opt-in foreground service connects directly to the self-hosted server over WebSocket. It uses category priorities, notification channels, a grouped summary and at most five active alert cards. Sender and subject previews start off. Sender photos are optional and use only server-cached avatar images. Locking the app or signing out pauses the service, removes every pending notification action and clears alerts. Signing out also removes the saved session and local alert opt-in.
+Open **Settings → Notifications**. Choose a delivery method, turn on **Live mail notifications** and allow notifications in Android. Check the status before closing the app. On the matching server, use **Send test notification** to confirm an encrypted round trip.
 
-The notification transport has deliberate platform limits.
+| Method | How it works |
+| --- | --- |
+| Automatic | Tries Web Push first. Uses a direct WebSocket when registration fails. |
+| Push only | Receives Web Push without a permanent connection notification. Shows a retry option on registration failure. |
+| Direct WebSocket | Maintains a foreground service with a visible connection notification and stop action. No push distributor is required. |
 
-- Live delivery needs a running process and a working WebSocket to the self-hosted server. There is no cloud push service. Android can stop or delay the service because of battery optimization, Doze, background restrictions, OEM task management, revoked permissions, network loss or server restarts.
-- A force-stopped app is in Android's stopped state. The system cancels its foreground service, WebSocket, alarms and pending intents and blocks starting the service or delivering notifications until the user explicitly opens the app again. No alert or replay arrives while the app remains force-stopped.
-- There is no boot receiver and no automatic start after reboot. After a reboot or force-stop the user opens the app, the opt-in service starts on the next visible session and reconnects.
-- Android 13 and later require the notification runtime permission. Android 14 and later require the declared `specialUse` foreground service type and its subtype description. Locking, session expiry, a locked server session or an HTTP 401 or 423 pauses delivery.
+The app includes the [UnifiedPush connector and embedded FCM distributor](https://unifiedpush.org/kdoc/embedded_fcm_distributor/). Automatic provider selection prefers Google Play services when available. You can explicitly select an installed UnifiedPush distributor. The selected provider sees delivery traffic and handles encrypted messages. No separate Firebase project or MailFlow relay is needed. Your MailFlow server must allow outbound HTTPS to the push endpoint. An endpoint resolving to a private address is rejected by the existing server policy.
+
+With native support, the server sends opaque mail references, counts or status signals. The app contacts the signed-in server for unread message details before displaying them. With older servers, encrypted browser notifications can contain sender, subject and folder data. The app reports visible notification IDs to synchronize read state. Sender and subject previews are off by default. Optional photos come from the server's cache. Notification cards are grouped and up to five are shown. Locking MailFlow or signing out clears local actions and stops delivery. Unlocking MailFlow restores an existing opt-in.
+
+- Web Push can wake an app process that is no longer running. Android force-stop is different. Open the app again after a force-stop. Delivery can be delayed by network availability, device power management and the selected provider.
+- Direct mode relies on a running service. Reopen the app after reboot to restart direct listening. Android 14 and later use the declared `specialUse` foreground service type.
+- Android 13 and later require notification permission. The connector uses a wake lock for delivery. Background jobs request network connectivity. An expired or locked MailFlow session pauses delivery.
 - Channel sound, vibration, importance and badge behavior are owned by Android after the channel is first created. Priority changes select another existing channel. Priority is a delivery request, not a guarantee of immediate arrival. A lock-screen public version hides sender, subject and message actions.
 - While the app is visible and unlocked, the same new-mail event is delivered once as an in-app snackbar with an optional synthesized or imported sound. The duplicate OS notification is skipped. Locked screens and background processes use notification channels.
 
