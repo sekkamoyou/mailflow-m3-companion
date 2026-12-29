@@ -2,7 +2,7 @@
 
 MailFlow M3 Companion is the native Android client for [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3). Read, search, organize and compose mail on phones and tablets. The reader and editor use Kotlin, Jetpack Compose and Material 3 Expressive.
 
-**Android 8.0+** · **0.4.0-alpha.3** · **AGPL-3.0**
+**Android 8.0+** · **0.5.0-alpha.1 preview** · **AGPL-3.0**
 
 [Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide in Korean](RELEASE.md)
 
@@ -27,13 +27,25 @@ You can explore the sample inbox offline. For live mail, enter the HTTPS address
 
 This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and live notifications depend on a running connection.
 
-## Changes in alpha 3
+## Local preview in 0.5.0-alpha.1
+
+The published download above is still 0.4.0-alpha.3. This branch contains a review build of the next version. It uses the same package and signing identity for updates. Back up any important drafts before testing.
+
+- Search the inbox and act on results while typing. Open GTD tabs without leaving the inbox when GTD is enabled. Confirm changes to external image loading in the drawer.
+- Use a navigation rail or pinned folders on wider windows. Supported separating hinges place the list and reader on opposite sides.
+- Open the alternate reply action from the reader, edit Cc and Bcc separately and schedule a message from a bottom sheet. On small windows, hold a scheduled row to open its actions.
+- Edit custom AI actions in place. Review generated replies before applying them. AI tools require permission from the server.
+- Use two panes for contacts, set categorization per account, search administration pages and retry interrupted appearance or notification preference updates.
+
+The [feature comparison](docs/parity/README.ko.md) records the evidence and remaining differences against MailFlow M3 Material 0.10.0. It is written in Korean.
+
+## Changes in 0.4.0-alpha.3
 
 Android 17 can block access to a local mail server even when its address looks like a public domain. The app now checks the addresses returned by DNS before checking sign-in options, starting browser sign-in or restoring a session. When the server resolves to a private or link-local address, Android may ask for **Nearby devices** permission. Allow it to reach the server on your network. If you denied it, use **Open system settings** to change the permission and retry.
 
 Keep using the original HTTPS name on both Wi-Fi and mobile data. The app still verifies the certificate against that name. This update needs no server changes.
 
-## Changes in alpha 2
+## Changes in 0.4.0-alpha.2
 
 - Target MailFlow 4.8.1 and the 0.10.0 Material client. Check browser sign-in support in app information.
 - Snooze a grouped conversation in one request. The next-week preset uses the first day of the next week in the device region at 09:00 local time.
@@ -58,7 +70,7 @@ The app stores one active server origin at a time. Session cookies, remembered-d
 
 The sign-in page and Settings offer all eleven MailFlow languages. The app uses the system locale initially, then applies the local selection and the signed-in user's saved language preference. The app ships its translations in `app/src/main/assets/i18n`. Korean is the source language. Only interface strings are translated locally. AI translation of a message needs a configured provider and is cached on the server for the selected target language. Dates and template variables follow the selected locale.
 
-**Settings** includes a search field that indexes settings labels, breadcrumbs and keywords and jumps to an anchor or nested page. Appearance changes have their own save state with retry when the server is unreachable. **Mailbox layout** supports Focused (reading focused), Compact, Comfortable, Wide, List first and Vertical split. Side-by-side split starts at 840 dp width. Vertical split requires at least 360 by 640 dp. List-first and narrow windows use a single pane instead of a split. Drag the pane handle to resize and it is remembered per layout. At 960 by 480 dp and larger the folder pane is a fixed resizable sidebar. At 840 to 959 dp width, with at least 480 dp height and a split pane, a navigation rail replaces the drawer. The optional GTD right sidebar is resizable from 200 to 600 dp, collapses into a handle and becomes an overlay when space is tight.
+**Settings** includes a search field that indexes settings labels, breadcrumbs and keywords and jumps to an anchor or nested page. Appearance changes have their own save state with retry when the server is unreachable. **Mailbox layout** supports Focused (reading focused), Compact, Comfortable, Wide, List first and Vertical split. Side-by-side split starts at 840 dp width. Vertical split requires at least 360 by 640 dp. List-first and narrow windows use a single pane instead of a split. Drag the pane handle to resize and it is remembered per layout. With at least 480 dp of height, widths from 840 to 1199 dp show a navigation rail. At 1200 dp the folder pane becomes a resizable sidebar. Use **More** for extra shortcuts. A separating hinge takes precedence when both panes have enough room. The optional GTD right sidebar is resizable from 200 to 600 dp, collapses into a handle and becomes an overlay when space is tight.
 
 Hardware keyboards are first-class on phones and tablets. Main list shortcuts are editable and include compose, search, message actions, undo, print, GTD actions and mailbox jumps. `Ctrl+K` opens the command palette. Shortcuts also work while the drawer or a reading window has focus. The composer supports `Ctrl/Cmd+Enter` to send, `Ctrl/Cmd+Shift+Enter` to schedule, `Alt+F10` for the formatting toolbar, and editor shortcuts for bold, italic, underline, inline code, code block, headings, justify, strikethrough and list indentation. Attachment preview uses `Esc` to close, `Ctrl/Cmd+P` to print, left and right arrows for attachments and `PageUp` and `PageDown` for PDF pages. Password fields, PIN entries and secret inputs have their own reveal buttons.
 
