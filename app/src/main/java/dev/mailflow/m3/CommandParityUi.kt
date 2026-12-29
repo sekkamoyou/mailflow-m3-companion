@@ -82,14 +82,8 @@ internal fun CommandDialog(mail: Mailbox, run: (String) -> Unit) {
     }
 }
 
-private data class PaletteEntry(
-    val id: String, val label: String, val detail: String = "", val binding: String = "",
-    val active: Boolean = false, val kind: String, val payload: String = "", val accountId: String = ""
-)
-
 @Composable
 private fun PaletteDialog(mail: Mailbox, run: (String) -> Unit) {
-    val overrides = mail.prefs.optJSONObject("shortcuts")
     var search by remember { mutableStateOf("") }
     var active by remember { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
@@ -103,43 +97,7 @@ private fun PaletteDialog(mail: Mailbox, run: (String) -> Unit) {
         }
     }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val query = search.trim()
-    val themeDefs = listOf("system" to tr("시스템"), "light" to tr("라이트"), "dark" to tr("다크"))
-    val entries = buildList {
-        commands.forEach { command ->
-            add(PaletteEntry(id = "action:${command.name}", label = command.label,
-                binding = command.binding(overrides), kind = "action", payload = command.name))
-        }
-        add(PaletteEntry(id = "themeOpen", label = tr("테마 열기"), kind = "themeOpen"))
-        themeDefs.forEach { (key, label) ->
-            add(PaletteEntry(id = "theme:$key", label = tr("{1} 테마로 전환", label),
-                active = mail.appearance.theme == key, kind = "theme", payload = key))
-        }
-        mail.accounts.forEach { account ->
-            val name = account.str("name").ifBlank { account.str("email_address") }
-            add(PaletteEntry(id = "account:${account.id}", label = tr("{1} — 받은 편지함", name),
-                kind = "account", payload = account.id))
-        }
-        if (query.isNotEmpty()) {
-            paletteFolders(mail.accounts, mail.folders)
-                .filter { it.path.uppercase() != "INBOX" && matchesPaletteQuery(it.search, query) }
-                .take(50)
-                .forEach { folder ->
-                    add(PaletteEntry(
-                        id = "folder:${folder.accountId}:${folder.path}",
-                        label = tr("{1}(으)로 이동", folder.name),
-                        detail = listOf(folder.where, folder.account).filter { it.isNotEmpty() }.joinToString(" · "),
-                        kind = "folder", payload = folder.path, accountId = folder.accountId
-                    ))
-                }
-        }
-    }.filter { entry ->
-        if (query.isEmpty()) true else when (entry.kind) {
-            "folder" -> true
-            "action" -> entry.label.contains(query, true) || entry.binding.contains(query, true)
-            else -> entry.label.contains(query, true)
-        }
-    }
+    val entries = paletteEntries(mail.accounts, mail.folders, mail.appearance.theme, search)
     val selectedIndex = active.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
     LaunchedEffect(search) { active = 0 }
     LaunchedEffect(selectedIndex, entries.size) {
@@ -149,8 +107,10 @@ private fun PaletteDialog(mail: Mailbox, run: (String) -> Unit) {
         if (entry == null) return
         close()
         when (entry.kind) {
-            "action" -> run(entry.payload)
-            "themeOpen" -> mail.page = Page.SETTINGS
+            "compose" -> run("compose")
+            "inbox" -> mail.navigate(MailQuery())
+            "settings" -> mail.openSettingsTab(SettingsTabId.ACCOUNTS)
+            "themes" -> mail.openSettingsTab(SettingsTabId.APPEARANCE)
             "theme" -> {
                 val controller = mail.appearanceController
                 if (controller != null) controller.setTheme(entry.payload)
@@ -221,14 +181,18 @@ private fun PaletteDialog(mail: Mailbox, run: (String) -> Unit) {
                             if (entry.detail.isNotEmpty()) Text(entry.detail, Modifier.padding(start = 8.dp).widthIn(max = 140.dp),
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (entry.binding.isNotEmpty()) {
-                                Spacer(Modifier.width(8.dp))
-                                ShortcutKeyBadge(entry.binding)
-                            }
                             if (entry.active) Icon(Icons.Outlined.Check, null, Modifier.size(16.dp),
                                 tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("↑↓ " + tr("이동"), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("↵ " + tr("선택"), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Esc " + tr("닫기"), style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         },
@@ -296,9 +260,7 @@ private fun ShortcutSettingsDialog(mail: Mailbox, close: () -> Unit) {
     }
     val groups = visible.groupBy { it.group.ifBlank { tr("탐색") } }
     fun saveOverride(name: String, value: Any?) {
-        val keys = JSONObject(overrides?.toString() ?: "{}")
-        if (value == null) keys.remove(name) else keys.put(name, value)
-        mail.savePrefs(json("shortcuts" to keys))
+        mail.savePrefs(json("shortcuts" to updatedShortcutOverrides(overrides, name, value)))
     }
     AlertDialog(
         onDismissRequest = close,
@@ -352,6 +314,11 @@ private fun ShortcutSettingsDialog(mail: Mailbox, close: () -> Unit) {
                                 }, enabled = !mail.updatingPrefs) {
                                     Icon(Icons.AutoMirrored.Outlined.Undo, tr("기본값으로 재설정"), Modifier.size(18.dp))
                                 }
+                                if (command.binding(overrides).isNotBlank()) IconButton({
+                                    saveOverride(command.name, JSONObject.NULL)
+                                }, enabled = !mail.updatingPrefs) {
+                                    Icon(Icons.Outlined.Close, tr("단축키 삭제"), Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
@@ -369,16 +336,10 @@ private fun ShortcutRecorderDialog(mail: Mailbox, command: MailCommand, override
     val current = command.binding(overrides)
     val overridden = overrides?.has(command.name) == true
     fun persist(value: Any?) {
-        val keys = JSONObject(overrides?.toString() ?: "{}")
-        if (value == null) keys.remove(command.name) else keys.put(command.name, value)
-        mail.savePrefs(json("shortcuts" to keys))
+        mail.savePrefs(json("shortcuts" to updatedShortcutOverrides(overrides, command.name, value)))
         close()
     }
     fun accept(binding: String) {
-        if (binding.equals("ctrl+k", true)) {
-            error = tr("명령 검색에 쓰는 단축키입니다.")
-            return
-        }
         if (!validShortcutBinding(binding)) {
             error = tr("c, gi, ctrl+Enter 형식으로 입력하거나 비워 두면 단축키가 해제됩니다.")
             return
@@ -405,6 +366,7 @@ private fun ShortcutRecorderDialog(mail: Mailbox, command: MailCommand, override
                             val native = event.nativeKeyEvent
                             if (native.action != AndroidKeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                             if (AndroidKeyEvent.isModifierKey(native.keyCode)) return@onPreviewKeyEvent true
+                            if (native.keyCode == AndroidKeyEvent.KEYCODE_TAB) return@onPreviewKeyEvent true
                             if (native.keyCode == AndroidKeyEvent.KEYCODE_ESCAPE) {
                                 close()
                                 return@onPreviewKeyEvent true
@@ -528,12 +490,12 @@ internal fun LabelPickerDialog(mail: Mailbox, message: JSONObject, close: () -> 
     AlertDialog(
         onDismissRequest = { if (!busy) close() },
         icon = { Icon(Icons.AutoMirrored.Outlined.Label, null) },
-        title = { Text(tr("폴더에 복사")) },
+        title = { Text(tr("라벨 선택")) },
         text = {
             Column {
                 OutlinedTextField(
                     search, { search = it }, Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent(::key),
-                    singleLine = true, label = { Text(tr("폴더 검색")) },
+                    singleLine = true, label = { Text(tr("선택한 메시지 복사 또는 라벨 지정…")) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { choose(filtered.getOrNull(selectedIndex)) })
                 )
@@ -559,7 +521,7 @@ internal fun LabelPickerDialog(mail: Mailbox, message: JSONObject, close: () -> 
                             ) {
                                 Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Column(Modifier.padding(start = 12.dp)) {
-                                    Text(choice.label, style = MaterialTheme.typography.bodyMedium)
+                                    Text(tr("{1} 폴더에 복사", choice.label), style = MaterialTheme.typography.bodyMedium)
                                     if (choice.label != choice.path) Text(choice.path,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)

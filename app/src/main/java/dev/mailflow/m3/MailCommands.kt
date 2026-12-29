@@ -55,12 +55,6 @@ internal val commands get() = buildList {
             tr("선택한 메시지를 {1}로 분류", gtdNames.getValue(name)))
     }
     addKey("gtdDone", tr("업무 완료"), "shift+e", gtdGroup, tr("선택한 GTD 메시지를 완료로 표시"))
-    addKey("editShortcuts", tr("단축키 설정"), "", navigateGroup, tr("키보드 단축키를 다시 지정합니다."))
-    addKey("scheduled", tr("예약 메일함"))
-    addKey("templates", tr("템플릿"))
-    addKey("rules", tr("메일 규칙"))
-    addKey("contacts", tr("연락처"))
-    addKey("settings", tr("설정"))
 }
 
 internal fun MailCommand.binding(overrides: JSONObject?) =
@@ -78,9 +72,10 @@ internal class KeySequence {
         fun name(pressed: String) = commands.lastOrNull {
             pressed.isNotBlank() && it.binding(overrides).equals(pressed, true)
         }?.name
-        if (key == "ctrl+k") return "palette"
         if (previous.isNotEmpty() && now - time in 0L..SEQUENCE_TIMEOUT_MS) name(previous + key)?.let { return it }
         name(key)?.let { return it }
+        // Web MailApp opens the palette on Ctrl/Cmd+K only when no shortcut action claims it.
+        if (key == "ctrl+k") return "palette"
         if (key.length == 1 && commands.any {
             val full = it.binding(overrides).lowercase()
             full.length == 2 && full[0].isLetter() && full[1].isLetter() && full.startsWith(key)
@@ -116,12 +111,6 @@ internal fun KeyEvent.shortcutBindingFromEvent(): String? {
     return shortcutBinding(isCtrlPressed || isMetaPressed, isShiftPressed, isAltPressed, bare)
 }
 
-private val WINDOW_MESSAGE_ACTIONS = setOf(
-    "reply", "replyAll", "forward", "replyAllFromSelection", "toggleStar", "printMessage",
-    "markUnread", "openLabelPicker", "unsubscribe", "loadRemoteImages", "markSpam",
-    "moveToFolder", "archive", "delete", "toggleRead"
-)
-
 @Composable
 internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
     val context = LocalContext.current
@@ -131,23 +120,17 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
     var represented by remember { mutableStateOf<List<String>?>(null) }
     val sequence = remember { KeySequence() }
     val sidebar = LocalRightSidebar.current
-    val hover = LocalGtdHover.current
+    val sidebarHover = LocalGtdSidebarHover.current
     fun run(name: String) {
         when (name) {
             "pending" -> return
             "palette" -> { mail.commandMode = "palette"; return }
             "showHelp" -> { mail.commandMode = "help"; return }
-            "editShortcuts" -> { mail.commandMode = "edit"; return }
             "compose" -> { mail.compose(); return }
             "focusSearch" -> { mail.selection = emptySet(); mail.closeMessage(); mail.searchRequested = true; return }
             "goInbox" -> { mail.navigate(MailQuery()); return }
             "toggleLeftSidebar" -> { drawer(); return }
             "toggleRightSidebar" -> { sidebar?.toggle(); return }
-            "settings" -> { mail.page = Page.SETTINGS; return }
-            "templates" -> { mail.page = Page.TEMPLATES; return }
-            "rules" -> { mail.page = Page.RULES; return }
-            "contacts" -> { mail.page = Page.CONTACTS; return }
-            "scheduled" -> { mail.page = Page.SCHEDULED; return }
             "undoAction" -> {
                 mail.snackbar.currentSnackbarData?.takeIf { it.visuals.actionLabel == tr("실행 취소") }?.performAction()
                 return
@@ -156,52 +139,59 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
         if (name.startsWith("goVisibleMailbox")) {
             val index = name.last().digitToIntOrNull()?.minus(1) ?: return
             val next = mail.visibleMailboxTargets().getOrNull(index) ?: return
-            if (next.page != null) { mail.page = next.page; return }
+            if (next.page != null) {
+                mail.page = next.page
+                return
+            }
             val query = next.query ?: return
             if (query.account.isNotEmpty()) mail.getFolders(query.account)
             mail.navigate(query)
             return
         }
         val front = mail.windows.lastOrNull { !it.minimized }
-        val listRows = if (mail.selection.isEmpty()) listOfNotNull(mail.current)
+        val active = mail.current
+        val selectedRows = if (mail.selection.isEmpty()) emptyList()
             else mail.messages.filter { it.id in mail.selection }
-        val hoverTarget = if (name.startsWith("gtd") && sidebar?.visible == true) {
-            hover?.target?.takeIf { target ->
+        val hoverAction = gtdHoverAction(name)
+        val hoverTarget = if (hoverAction != null && sidebar?.visible == true) {
+            sidebarHover?.target?.takeIf { target ->
                 mail.pluginActive("gtd") &&
                     mail.accounts.any { it.id == target.message.str("account_id") && it.gtdActive }
             }
         } else null
-        val useWindow = hoverTarget == null && front != null && name in WINDOW_MESSAGE_ACTIONS
+        val action = if (hoverAction != null && hoverTarget != null) hoverAction else name
+        val useWindow = hoverTarget == null && front != null && name in WINDOW_SHORTCUT_ACTIONS
         val targetRows = when {
             hoverTarget != null -> listOf(hoverTarget.message)
             useWindow -> listOf(front!!.message)
-            else -> listRows
+            selectedRows.isNotEmpty() -> selectedRows
+            else -> listOfNotNull(active)
         }
         val row = targetRows.firstOrNull()
         val window = if (useWindow) front else null
         val body = if (window != null) window.body else mail.body
-        val active = mail.current
-        fun choose(action: String) {
+        if (window != null && windowShortcutBlockedWhileLoading(action, window.body != null)) return
+        fun choose(dialog: String) {
             targets = targetRows
             windowTarget = window
             represented = hoverTarget?.states
-            modal = action
+            modal = dialog
         }
-        if (name == "openLabelPicker") {
+        if (action == "openLabelPicker") {
             if (targetRows.size > 1) { mail.show(tr("메일 한 개를 선택하세요.")); return }
             if (row == null) return
             choose("label")
             return
         }
-        if (name == "selectMessage") {
+        if (action == "selectMessage") {
             active?.let { mail.toggle(it.id) }
             return
         }
-        if (name in setOf("nextMessage", "prevMessage")) {
+        if (action in setOf("nextMessage", "prevMessage")) {
             if (mail.messages.isEmpty()) return
             val currentId = active?.id ?: row?.id
             val index = mail.messages.indexOfFirst { it.id == currentId }
-            val step = if (name == "nextMessage") 1 else -1
+            val step = if (action == "nextMessage") 1 else -1
             val nextIndex = adjacentMessageIndex(mail.messages.size, index, step) ?: return
             mail.messages.getOrNull(nextIndex)?.let {
                 mail.selection = emptySet()
@@ -209,7 +199,7 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
             }
             return
         }
-        if (name == "openMessage") {
+        if (action == "openMessage") {
             if (active != null || mail.messages.isEmpty()) return
             val first = mail.messages.first()
             mail.selection = emptySet()
@@ -221,35 +211,49 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
             return
         }
         when {
-            name == "archive" -> {
-                if (window != null) mail.windows.remove(window)
+            action == "archive" -> {
+                if (window != null) mail.closeDetachedWindow(window)
                 mail.change(targetRows, "archive")
             }
-            name == "delete" -> choose("delete")
-            name == "moveToFolder" -> if (targetRows.all { it.str("account_id") == row.str("account_id") }) choose("move")
+            action == "delete" -> choose("delete")
+            action == "moveToFolder" -> if (targetRows.all { it.str("account_id") == row.str("account_id") }) choose("move")
                 else mail.show(tr("같은 계정의 메일만 함께 이동할 수 있습니다."))
-            name == "markSpam" -> choose("spam")
-            name == "toggleStar" -> mail.flag(targetRows, "star", targetRows.any { !it.starred })
-            name == "toggleRead" || name == "markUnread" -> {
-                val mark = name != "markUnread" && targetRows.any { !it.read }
+            action == "markSpam" -> choose("spam")
+            action == "toggleStar" -> mail.flag(targetRows, "star", targetRows.any { !it.starred })
+            action == "toggleRead" || action == "markUnread" -> {
+                val mark = action != "markUnread" && targetRows.any { !it.read }
+                if (action == "markUnread" && window != null) {
+                    window.readJob?.cancel()
+                    window.readJob = null
+                }
                 mail.flag(targetRows, "read", mark)
-                if (!mark && window == null) mail.closeMessage()
+                if (!mark && window == null && mail.isSinglePaneNow()) mail.closeMessage()
             }
             targetRows.size > 1 -> mail.show(tr("메일 한 개를 선택하세요."))
-            name == "unsubscribe" && row.str("list_unsubscribe").isNotEmpty() -> choose("unsubscribe")
-            name == "loadRemoteImages" && body?.optBoolean("hasBlockedRemoteImages") == true ->
-                mail.showImageConfirm = row.id
-            name == "printMessage" && body != null ->
+            action == "unsubscribe" && canShowUnsubscribeNotice(row, mail.unsubscribedLocally) -> choose("unsubscribe")
+            action == "loadRemoteImages" && window == null && row.id == active?.id &&
+                body?.optBoolean("hasBlockedRemoteImages") == true -> mail.showImageConfirm = row.id
+            action == "printMessage" && body != null ->
                 runCatching { printMail(context, row, requireNotNull(body), mail.api) }
                     .onFailure { mail.show(tr("인쇄 서비스를 열 수 없습니다.")) }
-            name.startsWith("gtd") && mail.pluginActive("gtd") &&
-                mail.accounts.any { it.id == row.str("account_id") && it.gtdActive } -> choose(name)
-            name in setOf("reply", "replyAll", "replyAllFromSelection", "forward") -> {
-                val mode = if (name == "replyAllFromSelection") "replyAll" else name
+            action.startsWith("gtd") && mail.pluginActive("gtd") &&
+                mail.accounts.any { it.id == row.str("account_id") && it.gtdActive } -> choose(action)
+            action in setOf("reply", "replyAll", "replyAllFromSelection", "forward") -> {
+                val mode = when (action) {
+                    "reply" -> shortcutReplyMode(mail.prefs)
+                    "replyAllFromSelection" -> "replyAll"
+                    else -> action
+                }
                 mail.selection = emptySet()
-                if (window != null) mail.compose(mode, source = row, content = window.body)
-                else if (row.id == active?.id && mail.body != null) mail.compose(mode)
-                else mail.open(row, reply = mode)
+                if (window != null) {
+                    window.body?.let { mail.compose(mode, source = row, content = it) }
+                } else if (row.id == active?.id && body != null) {
+                    mail.compose(mode, source = row, content = body)
+                } else if (mode == "forward") {
+                    mail.composeForwardFromRow(row)
+                } else {
+                    mail.open(row, reply = mode)
+                }
             }
             else -> mail.show(tr("이 메일에서 사용할 수 없는 작업입니다."))
         }
@@ -269,7 +273,7 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
     if (mail.commandMode.isNotEmpty()) CommandDialog(mail, ::run)
     if (modal.isNotEmpty()) {
         val close = {
-            if (modal.startsWith("gtd")) hover?.let { it.revision = it.revision + 1 }
+            if (modal.startsWith("gtd")) sidebarHover?.let { it.revision = it.revision + 1 }
             modal = ""
             targets = emptyList()
             windowTarget = null
@@ -286,7 +290,7 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
                 WindowActionConfirm(mail, savedWindow, rows, modal, close)
             savedWindow != null && modal == "move" && rows.firstOrNull() != null ->
                 MailFolderDialog(mail, rows, "move", close) { path ->
-                    mail.windows.remove(savedWindow)
+                    mail.closeDetachedWindow(savedWindow)
                     mail.change(rows, "move", path)
                     close()
                 }

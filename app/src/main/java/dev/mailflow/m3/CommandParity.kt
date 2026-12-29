@@ -24,6 +24,40 @@ internal data class PaletteFolder(
 )
 internal data class VisibleMailbox(val query: MailQuery? = null, val page: Page? = null)
 internal data class GtdHoverTarget(val message: JSONObject, val states: List<String>)
+internal data class PaletteEntry(
+    val id: String, val label: String, val detail: String = "",
+    val active: Boolean = false, val kind: String, val payload: String = "", val accountId: String = ""
+)
+
+// Web shortcutApplicability.js: the actions a detached message window answers to. Actions such
+// as archive/delete/toggleRead/unsubscribe/loadRemoteImages act on the main pane only.
+internal val WINDOW_SHORTCUT_ACTIONS = setOf(
+    "reply", "replyAll", "forward", "replyAllFromSelection", "toggleStar",
+    "printMessage", "markUnread", "openLabelPicker", "markSpam", "moveToFolder"
+)
+
+internal fun shortcutReplyMode(prefs: JSONObject): String =
+    if (prefs.str("replyDefault") == "replyAll") "replyAll" else "reply"
+
+// Web gtdHoveredRow.js HOVER_ACTIONS: only Todo, Watch and Archive (as GTD Done) use the
+// hovered GTD sidebar row; other GTD keys stay on the selected/open message.
+internal fun gtdHoverAction(name: String): String? = when (name) {
+    "gtdTodo" -> "gtdTodo"
+    "gtdWatch" -> "gtdWatch"
+    "archive" -> "gtdDone"
+    else -> null
+}
+
+internal fun Mailbox.openSettingsTab(tab: SettingsTabId) {
+    lastSettingsTab = tab
+    page = Page.SETTINGS
+}
+
+internal fun updatedShortcutOverrides(overrides: JSONObject?, name: String, value: Any?): JSONObject {
+    val keys = JSONObject(overrides?.toString() ?: "{}")
+    if (value == null) keys.remove(name) else keys.put(name, value)
+    return keys
+}
 
 @androidx.compose.runtime.Stable
 internal class GtdHoverState {
@@ -151,6 +185,45 @@ internal fun paletteFolders(
 internal fun matchesPaletteQuery(search: String, query: String): Boolean {
     val words = query.lowercase().split(Regex("[\\s/]+")).filter { it.isNotEmpty() }
     return words.isNotEmpty() && words.all { search.contains(it) }
+}
+
+// Web CommandPalette.jsx action order: Compose, Inbox, Settings, Themes, theme switches,
+// per-account inboxes, then (while searching) up to 50 matching folders.
+internal fun paletteEntries(
+    accounts: List<JSONObject>, foldersByAccount: Map<String, List<JSONObject>>,
+    theme: String, query: String
+): List<PaletteEntry> {
+    val themeDefs = listOf("system" to tr("시스템"), "light" to tr("라이트"), "dark" to tr("다크"))
+    val base = buildList {
+        add(PaletteEntry("action:compose", tr("새 메일 작성"), kind = "compose"))
+        add(PaletteEntry("action:inbox", tr("받은편지함으로 이동"), kind = "inbox"))
+        add(PaletteEntry("action:settings", tr("설정 열기"), kind = "settings"))
+        add(PaletteEntry("themes", tr("테마 열기"), kind = "themes"))
+        themeDefs.forEach { (key, label) ->
+            add(PaletteEntry("theme:$key", tr("{1} 테마로 전환", label),
+                active = theme == key, kind = "theme", payload = key))
+        }
+        accounts.forEach { account ->
+            val name = account.str("name").ifBlank { account.str("email_address") }
+            add(PaletteEntry("account:" + account.id, tr("{1} — 받은 편지함", name),
+                kind = "account", payload = account.id))
+        }
+    }
+    val q = query.trim()
+    if (q.isEmpty()) return base
+    val matched = base.filter { it.label.contains(q, ignoreCase = true) }.toMutableList()
+    paletteFolders(accounts, foldersByAccount)
+        .filter { it.path.uppercase() != "INBOX" && matchesPaletteQuery(it.search, q) }
+        .take(50)
+        .forEach { folder ->
+            matched += PaletteEntry(
+                id = "folder:" + folder.accountId + ":" + folder.path,
+                label = tr("{1}(으)로 이동", folder.name),
+                detail = listOf(folder.where, folder.account).filter { it.isNotEmpty() }.joinToString(" · "),
+                kind = "folder", payload = folder.path, accountId = folder.accountId
+            )
+        }
+    return matched
 }
 
 private val LABEL_SYSTEM_USES = setOf("inbox", "sent", "drafts", "trash", "junk", "archive", "all", "flagged")
