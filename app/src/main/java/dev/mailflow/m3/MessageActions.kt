@@ -71,7 +71,7 @@ fun Reader(mail: Mailbox, message: JSONObject) {
             onDragStart = { distance = 0f; drag = 0f },
             onDragEnd = {
                 drag = 0f
-                if (kotlin.math.abs(distance) > size.width * .35f) {
+                if (m3ReaderSwipeAccepted(distance, size.width)) {
                     (if (distance < 0) next else previous)?.let { mail.open(it) }
                 }
             },

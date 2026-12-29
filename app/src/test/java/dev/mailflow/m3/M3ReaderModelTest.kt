@@ -6,6 +6,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class M3ReaderModelTest {
+    @Test fun swipeRequiresHalfOfTheActualReaderPaneInEitherDirection() {
+        for (direction in listOf(1f, -1f)) {
+            assertEquals(false, m3ReaderSwipeAccepted(199f * direction, 400))
+            assertEquals(true, m3ReaderSwipeAccepted(200f * direction, 400))
+            assertEquals(false, m3ReaderSwipeAccepted(200f * direction, 401))
+            assertEquals(true, m3ReaderSwipeAccepted(201f * direction, 401))
+        }
+        assertEquals(false, m3ReaderSwipeAccepted(1f, 0))
+    }
+
     private fun row(
         id: String,
         account: String = "a",

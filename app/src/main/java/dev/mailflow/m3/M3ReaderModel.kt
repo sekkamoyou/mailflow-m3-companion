@@ -64,3 +64,6 @@ internal fun readerConversationRows(messages: List<JSONObject>): List<JSONObject
             if (!seen.add(key)) null else message
         }
 }
+
+internal fun m3ReaderSwipeAccepted(distance: Float, paneWidth: Int): Boolean =
+    paneWidth > 0 && distance.isFinite() && kotlin.math.abs(distance) >= paneWidth / 2f
