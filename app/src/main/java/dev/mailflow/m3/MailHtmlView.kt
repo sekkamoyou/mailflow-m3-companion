@@ -18,6 +18,8 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
@@ -86,15 +88,77 @@ internal class MailImageRequests(
     }
 }
 
+// Only the active document holds a WebView. Search terms and results are not persisted.
+internal class MailDocumentFind(val query: String) {
+    var count by mutableIntStateOf(-1)
+        private set
+    var position by mutableIntStateOf(0)
+        private set
+    private var view: WebView? = null
+
+    fun bind(target: WebView) {
+        view = target
+        target.setFindListener { index, total, done ->
+            if (view === target && done) {
+                position = index
+                count = total
+            }
+        }
+        target.findAllAsync(query)
+    }
+
+    fun move(forward: Boolean) {
+        if (count > 1) view?.findNext(forward)
+    }
+
+    fun release(target: WebView) {
+        if (view !== target) return
+        view = null
+        target.setFindListener(null)
+        target.clearMatches()
+    }
+}
+
 private class MailBodyView(context: Context) : WebView(context) {
     // WRAP_CONTENT lets the enclosing LazyColumn scroll the entire message with
     // its sender and attachments. Chromium can reflow after images decode.
     private var lastHeight = 0
     private var touchY = 0f
     var gone = false
+    private var fitAttempts = 0
+    private var fitting = false
+    private var touched = false
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w != oldw) {
+            fitAttempts = 0
+            touched = false
+        }
+    }
+
+    // Use Chromium's measured document extent. Locked table widths can win even
+    // against max-width. Never run sender code or fight a zoom chosen by the user.
+    private fun fitOverflow() {
+        if (fitting || touched || width <= 0 || fitAttempts >= 3) return
+        val tolerance = 2 * resources.displayMetrics.density
+        if (computeHorizontalScrollRange() <= width + tolerance) return
+        fitting = true
+        postOnAnimation {
+            fitting = false
+            if (gone || !isAttachedToWindow || touched) return@postOnAnimation
+            val extent = computeHorizontalScrollRange()
+            if (width > 0 && extent > width + tolerance) {
+                fitAttempts++
+                zoomBy((width.toFloat() / extent).coerceIn(.25f, 1f))
+            }
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         if (gone) return
         super.onDraw(canvas)
+        fitOverflow()
         val target = computeVerticalScrollRange()
         if (target > 0 && target != lastHeight) {
             lastHeight = target
@@ -107,7 +171,10 @@ private class MailBodyView(context: Context) : WebView(context) {
         if (gone) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> touchY = event.y
-            MotionEvent.ACTION_POINTER_DOWN -> parent?.requestDisallowInterceptTouchEvent(true)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                touched = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
             MotionEvent.ACTION_MOVE -> {
                 val direction = if (event.y < touchY) 1 else -1
                 touchY = event.y
@@ -125,7 +192,19 @@ private class MailHtmlHost(context: Context) : FrameLayout(context) {
     private var images: MailImageRequests? = null
     private var browser: MailBodyView? = null
 
+    private var ready = false
+    private var find: MailDocumentFind? = null
+
+    fun search(next: MailDocumentFind?) {
+        if (find === next) return
+        browser?.let { find?.release(it) }
+        find = next
+        if (ready) browser?.let { next?.bind(it) }
+    }
+
     fun release() {
+        ready = false
+        search(null)
         images?.close()
         images = null
         browser?.let {
@@ -170,6 +249,13 @@ private class MailHtmlHost(context: Context) : FrameLayout(context) {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             setDownloadListener { _, _, _, _, _ -> }
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String?) {
+                    if (browser === view && !ready) {
+                        ready = true
+                        find?.bind(view)
+                    }
+                }
+
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                     // Chromium also asks the client about the local loadDataWithBaseURL
                     // document. Delegate only that local document and inline raster data.
@@ -211,7 +297,7 @@ private class MailHtmlHost(context: Context) : FrameLayout(context) {
 @Composable
 internal fun MailHtmlView(
     document: String, api: MailApi, id: String, allowProxy: Boolean,
-    onLink: (String) -> Unit, onFailure: () -> Unit
+    onLink: (String) -> Unit, onFailure: () -> Unit, find: MailDocumentFind? = null
 ) {
     val link by rememberUpdatedState(onLink)
     val failure by rememberUpdatedState(onFailure)
@@ -230,6 +316,7 @@ internal fun MailHtmlView(
                     }
                 }
             },
+            update = { it.search(find) },
             onRelease = { it.release() }
         )
     }

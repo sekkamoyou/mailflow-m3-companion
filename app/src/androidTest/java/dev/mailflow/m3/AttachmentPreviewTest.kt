@@ -69,6 +69,11 @@ class AttachmentPreviewTest {
         browser.assertInDocument("Count")
         browser.assertInDocument("Rebecca")
         compose.runOnIdle { search.value = "rebecca" }
+        compose.waitUntil(10000) { compose.onNodeWithText("1 / 1").isDisplayed() }
+        browser.assertIsolated()
+        compose.onNodeWithContentDescription("대소문자 구분").performClick()
+        compose.waitUntil(10000) { compose.onNodeWithText("일치하는 내용이 없습니다.").isDisplayed() }
+        compose.runOnIdle { search.value = "Rebecca" }
         compose.waitUntil(10000) { compose.onNodeWithText("Rebecca").isDisplayed() }
         compose.onNodeWithText("1 / 1").assertIsDisplayed()
         assertTrue(api.downloads.isEmpty())

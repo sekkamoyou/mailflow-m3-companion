@@ -204,7 +204,10 @@ fun MessageContent(
     onStar: (() -> Unit)? = null, search: String = "", mail: Mailbox? = null,
     findCommand: Int = 0, onRetryBody: (() -> Unit)? = null, onSubjectResolved: (String) -> Unit = {},
     showHeaderTags: Boolean = true,
-    onAssistantAccess: ((JSONObject?) -> Unit)? = null
+    onAssistantAccess: ((JSONObject?) -> Unit)? = null,
+    readerDarkState: MutableState<Boolean>? = null,
+    onDarkRefused: ((Boolean) -> Unit)? = null,
+    onTranslatedTitle: ((String?) -> Unit)? = null
 ) = key(message.id) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -262,15 +265,22 @@ fun MessageContent(
     var handledCommand by remember(message.id) { mutableIntStateOf(findCommand) }
     val darkTheme = MaterialTheme.colorScheme.surface.luminance() < .35f
     val darkEnabled = mail?.prefs?.optBoolean("darkEmailBodies", true) ?: true
-    var darkBody by rememberSaveable(darkEnabled) { mutableStateOf(darkEnabled) }
+    val localDark = rememberSaveable(darkEnabled) { mutableStateOf(darkEnabled) }
+    var darkBody by (readerDarkState ?: localDark)
     val empty = shown.str("html").isBlank() && shown.str("text").isBlank()
     var contrastFallback by remember(shown, plain, darkBody) { mutableStateOf(false) }
+    LaunchedEffect(contrastFallback, shown, darkBody) { onDarkRefused?.invoke(contrastFallback) }
     val wantDark = darkTheme && darkBody && !contrastFallback && !shown.optBoolean("lightOnly")
     val lightPaper = darkTheme && !wantDark
     val paper = if (lightPaper) remember { lightColorScheme() } else MaterialTheme.colorScheme
     val translation = rememberAiTranslation(api, message, shown, plain)
     LaunchedEffect(translation.access) { onAssistantAccess?.invoke(translation.access) }
     val displayed = translation.body
+    val notifyTitle by rememberUpdatedState(onTranslatedTitle)
+    DisposableEffect(translation.subject) {
+        notifyTitle?.invoke(translation.subject?.takeIf { it.isNotBlank() })
+        onDispose { notifyTitle?.invoke(null) }
+    }
     val proxyAllowed = remember(mail, mail?.prefs, message.id, message.str("from_email"), imageGrantRevision) {
         mail?.let { box ->
             remoteImageProxyAllowed(box.prefs, message.str("from_email"), box.hasOneTimeRemoteImageGrant(message.id))
@@ -280,7 +290,7 @@ fun MessageContent(
     val scroll = rememberLazyListState()
     val html = displayed.str("html")
     var htmlFailed by remember(displayed, allowProxy) { mutableStateOf(false) }
-    val showDocument = !plain && !empty && !htmlFailed && html.isNotBlank() && search.isBlank()
+    val showDocument = !plain && !empty && !htmlFailed && html.isNotBlank() && (search.isBlank() || !matchCase)
     // An envelope change must drop the previous WebView immediately, before a
     // coroutine starts building the replacement (including on an image revoke).
     val document by key(displayed, showDocument, wantDark, paper, allowProxy) {
@@ -297,7 +307,7 @@ fun MessageContent(
             if (prepared.isNullOrBlank()) htmlFailed = true else value = prepared
         }
     }
-    // Text-only mail, in-body search, and devices without a usable WebView keep
+    // Text-only mail, case-sensitive search, and devices without a usable WebView keep
     // the selectable native reader. Do not parse a rich document twice on open.
     val blocks by key(displayed, paper, plain, allowProxy, empty, showDocument, selectAll) {
         produceState<List<ReaderBlock>?>(null) {
@@ -354,6 +364,13 @@ fun MessageContent(
     val searchResult = remember(blocks, search, matchCase) {
         readerSearch(blocks.orEmpty(), search, matchCase)
     }
+    val documentFind = remember(document, search, showDocument) {
+        if (showDocument && document != null && search.isNotBlank()) MailDocumentFind(search) else null
+    }
+    // Compose the document even when a long sender card fills the initial viewport.
+    LaunchedEffect(documentFind) {
+        if (documentFind != null) scroll.scrollToItem(1)
+    }
     val matches = searchResult.matches
     var position by remember(search, matchCase, blocks) { mutableIntStateOf(0) }
     val match = matches.getOrNull(position)
@@ -361,20 +378,28 @@ fun MessageContent(
         val firstBlock = match?.parts?.firstOrNull()?.first
         if (firstBlock != null) scroll.scrollToItem(firstBlock + if (plainTruncated) 2 else 1)
     }
-    LaunchedEffect(findCommand, matches.size) {
+    val count = documentFind?.count ?: matches.size
+    fun move(step: Int) {
+        if (documentFind != null) documentFind.move(step > 0)
+        else if (matches.isNotEmpty()) position = (position + step + matches.size) % matches.size
+    }
+    LaunchedEffect(findCommand, count) {
         if (findCommand != handledCommand) {
             val step = if (findCommand > handledCommand) 1 else -1
             handledCommand = findCommand
-            if (matches.isNotEmpty()) position = (position + step + matches.size) % matches.size
+            move(step)
         }
     }
     Column(modifier.fillMaxSize()) {
         if (search.isNotBlank()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (matches.isEmpty()) tr("일치하는 내용이 없습니다.") else
-                        "${position + 1} / ${matches.size}${if (searchResult.truncated) "+" else ""}", Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall)
+                    val counter = when {
+                        count < 0 || (showDocument && document == null) -> tr("검색 중…")
+                        count == 0 -> tr("일치하는 내용이 없습니다.")
+                        else -> "${(documentFind?.position ?: position) + 1} / $count${if (searchResult.truncated) "+" else ""}"
+                    }
+                    Text(counter, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                     TextButton({ matchCase = !matchCase }, Modifier.semantics {
                         contentDescription = tr("대소문자 구분")
                     }) {
@@ -382,11 +407,11 @@ fun MessageContent(
                             textDecoration = if (matchCase) TextDecoration.Underline else null,
                             color = if (matchCase) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    BarIcon(Icons.Outlined.KeyboardArrowUp, tr("이전 검색 결과"), matches.size > 1) {
-                        position = (position - 1 + matches.size) % matches.size
+                    BarIcon(Icons.Outlined.KeyboardArrowUp, tr("이전 검색 결과"), count > 1) {
+                        move(-1)
                     }
-                    BarIcon(Icons.Outlined.KeyboardArrowDown, tr("다음 검색 결과"), matches.size > 1) {
-                        position = (position + 1) % matches.size
+                    BarIcon(Icons.Outlined.KeyboardArrowDown, tr("다음 검색 결과"), count > 1) {
+                        move(1)
                     }
                 }
                 if (searchResult.truncated) Text(tr("검색 결과가 2,000개를 넘어 앞부분만 표시됩니다."),
@@ -448,7 +473,7 @@ fun MessageContent(
             if (showDocument && rendered != null) item(key = "mail-document") {
                 DisableSelection {
                     MailHtmlView(rendered, api, message.id, allowProxy,
-                        onLink = { destination = it }, onFailure = { htmlFailed = true })
+                        onLink = { destination = it }, onFailure = { htmlFailed = true }, find = documentFind)
                 }
             }
             if (!showDocument) itemsIndexed(blocks.orEmpty()) { index, block ->
@@ -957,10 +982,14 @@ private fun SenderInfo(
                             if (email.isNotBlank()) TextButton({ onCompose(email) }) { Text(tr("새 메일 쓰기")) }
                             TextButton(onHeaders) { Text(tr("메일 헤더")) }
                             TextButton(onClick = onSaveRaw, enabled = canSave) { Text(tr("원본 저장 (.eml)")) }
-                            if (darkBody != null) TextButton(toggleDark) {
+                            if (darkBody != null) TextButton(toggleDark, enabled = !contrastFallback) {
                                 Icon(if (darkBody) Icons.Outlined.LightMode else Icons.Outlined.DarkMode, null)
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (darkBody) tr("밝은 본문") else tr("어두운 본문"))
+                                Text(when {
+                                    contrastFallback -> tr("텍스트를 읽기 어렵게 만들지 않고는 이 이메일을 어둡게 표시할 수 없습니다")
+                                    darkBody -> tr("밝은 본문")
+                                    else -> tr("어두운 본문")
+                                })
                             }
                             if (body.str("text").isNotBlank() && body.str("html").isNotBlank()) {
                                 TextButton(togglePlain) { Text(if (plain) tr("서식 있는 본문") else tr("일반 텍스트")) }
@@ -975,7 +1004,7 @@ private fun SenderInfo(
 }
 
 @Composable
-private fun HeaderDialog(api: MailApi, message: JSONObject, onSubjectResolved: (String) -> Unit, close: () -> Unit) {
+internal fun HeaderDialog(api: MailApi, message: JSONObject, onSubjectResolved: (String) -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var headers by remember { mutableStateOf<String?>(null) }

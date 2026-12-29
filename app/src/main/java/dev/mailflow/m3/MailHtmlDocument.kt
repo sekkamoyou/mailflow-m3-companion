@@ -1,5 +1,6 @@
 package dev.mailflow.m3
 
+import androidx.compose.ui.graphics.Color
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Comment
 import org.jsoup.nodes.Document
@@ -7,6 +8,7 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 
 private const val SCALE_WRAPPER = "mf-scale-wrapper"
+private data class MailStyleSheet(val media: String, val css: String)
 
 private val hexColor = Regex("#[0-9a-fA-F]{6}")
 private val droppedTags = setOf(
@@ -58,7 +60,7 @@ internal fun mailHtmlDocument(
     val source = Jsoup.parseBodyFragment(html)
     source.outputSettings(Document.OutputSettings().prettyPrint(false).charset(Charsets.UTF_8))
     val body = source.body()
-    val styles = mutableListOf<String>()
+    val styles = mutableListOf<MailStyleSheet>()
     val children = body.childNodes().toList()
     for (child in children) {
         when (child) {
@@ -68,8 +70,6 @@ internal fun mailHtmlDocument(
             else -> child.remove()
         }
     }
-    val content = body.html()
-    val emailStyles = styles.joinToString("")
 
     val effectiveDark = dark && !lightOnly
     val darkBackground = safeColor(background, "#0f0f11")
@@ -81,6 +81,22 @@ internal fun mailHtmlDocument(
     val senderCss = if (!lightOnly && !closingStyleTag.containsMatchIn(darkCss)) {
         sealStyleText(sanitizeCss(unwrapXhtmlStyle(darkCss), id, allowProxy))
     } else ""
+
+    // Without the sender's own dark design, recolor literal inline/stylesheet colors the
+    // same way the web recolors computed colors. This keeps dark bodies readable without
+    // running scripts in the isolated WebView.
+    val recolor = effectiveDark && senderCss.isBlank()
+    val darkSurface = parseReaderColor(darkBackground) ?: Color(0xff0f0f11)
+    if (recolor) recolorHtmlForDark(body, darkSurface)
+    normalizeLinkTitles(body)
+    val content = body.html()
+    val emailStyles = styles.joinToString("") { sheet ->
+        val css = if (recolor) recolorCssForDark(sheet.css, darkSurface, darkSurface) else sheet.css
+        val element = Element("style")
+        if (sheet.media.isNotBlank()) element.attr("media", sheet.media)
+        element.appendChild(org.jsoup.nodes.DataNode(sealStyleText(css)))
+        element.outerHtml()
+    }
 
     val csp = listOf(
         "default-src 'none'",
@@ -99,7 +115,7 @@ internal fun mailHtmlDocument(
 
     return buildString {
         append("<!DOCTYPE html><html translate=\"yes\"><head><meta charset=\"utf-8\">")
-        append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+        append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,minimum-scale=0.25\">")
         append("<meta name=\"color-scheme\" content=\"")
         append(if (effectiveDark) "dark" else "only light")
         append("\"><meta http-equiv=\"Content-Security-Policy\" content=\"")
@@ -139,12 +155,17 @@ private fun frameBaseCss(): String = """<style>
 html, body { height: auto !important; min-height: 0 !important; width: 100%; }
 html { overflow-x: auto; overflow-y: visible; }
 body { margin: 0 !important; padding: 0 !important;
-       overflow-x: auto; overflow-y: visible;
+       overflow: visible !important;
        font-family: -apple-system, Arial, sans-serif;
        font-size: 14px; line-height: 1.6;
        word-wrap: break-word; overflow-wrap: break-word; }
 img { max-width: 100% !important; height: auto !important; }
-#mf-scale-wrapper { width: 100%; max-width: 100%; }
+video { max-width: 100% !important; height: auto !important; }
+#mf-scale-wrapper { width: 100%; max-width: 100%; overflow-wrap: anywhere; }
+#mf-scale-wrapper table, #mf-scale-wrapper div, #mf-scale-wrapper center,
+#mf-scale-wrapper section, #mf-scale-wrapper article {
+  max-width: 100% !important;
+}
 #mf-scale-wrapper > table, #mf-scale-wrapper > center > table,
 #mf-scale-wrapper > div > table, #mf-scale-wrapper > center > div > table {
   max-width: 100% !important;
@@ -160,7 +181,7 @@ private fun sanitizeElement(
     depth: Int,
     id: String,
     allowProxy: Boolean,
-    styles: MutableList<String>
+    styles: MutableList<MailStyleSheet>
 ) {
     if (depth > 256) {
         element.remove()
@@ -180,11 +201,7 @@ private fun sanitizeElement(
         val css = sanitizeCss(raw, id, allowProxy)
         if (css.isNotBlank()) {
             // A print-only or narrow-only stylesheet must not become unconditional.
-            val media = element.attr("media")
-            val sheet = Element("style")
-            if (media.isNotBlank()) sheet.attr("media", media)
-            sheet.appendChild(org.jsoup.nodes.DataNode(sealStyleText(css)))
-            styles.add(sheet.outerHtml())
+            styles.add(MailStyleSheet(element.attr("media"), css))
         }
         element.remove()
         return
@@ -239,6 +256,8 @@ private fun sanitizeElement(
             else -> clean[name] = attribute.value
         }
     }
+    if (tag == "img" && "src" !in clean && "srcset" !in clean &&
+        reserveBlockedImage(element, clean)) return
     val keys = element.attributes().asList().map { it.key }
     for (key in keys) element.removeAttr(key)
     for ((key, value) in clean) element.attr(key, value)
@@ -257,6 +276,37 @@ private fun sanitizeElement(
             else -> child.remove()
         }
     }
+}
+
+// blockRemoteImages on the server sends this exact placeholder. Extract only
+// bounded dimensions. Neither the SVG nor the unfiltered attributes reach Chromium.
+private val blockedImageRect = Regex(
+    """<svg xmlns="http://www[.]w3[.]org/2000/svg" width="([1-9][0-9]{0,3})" height="([1-9][0-9]{0,3})"><rect width="100%" height="100%" fill="#e8e8e8"/></svg>"""
+)
+
+private fun reserveBlockedImage(image: Element, clean: Map<String, String>): Boolean {
+    val source = image.attr("src")
+    val prefix = "data:image/svg+xml,"
+    if (source.length > 384 || !source.startsWith(prefix)) return false
+    val decoded = try {
+        java.net.URLDecoder.decode(source.substring(prefix.length), "UTF-8")
+    } catch (_: IllegalArgumentException) { return false }
+    val rect = blockedImageRect.matchEntire(decoded) ?: return false
+    val width = rect.groupValues[1].toInt()
+    val height = rect.groupValues[2].toInt()
+    if (height > width * 16) return false
+    // Percentage padding also works on WebViews predating CSS aspect-ratio.
+    val box = Element("span").attr("data-mf-placeholder", "")
+    for (key in listOf("class", "id", "hidden", "title", "dir")) clean[key]?.let { box.attr(key, it) }
+    val label = clean["aria-label"] ?: clean["alt"]
+    if (!label.isNullOrBlank()) box.attr("role", "img").attr("aria-label", label)
+    else box.attr("aria-hidden", "true")
+    val originalWidth = clean["width"]?.takeIf { it.matches(Regex("[0-9]{1,3}%")) } ?: "${width}px"
+    box.attr("style", "display:inline-block;width:$originalWidth;${clean["style"].orEmpty()};" +
+        "max-width:100%!important;height:auto!important;background-color:#e8e8e8")
+    box.appendElement("span").attr("style", "display:block;padding-top:${height * 100.0 / width}%")
+    image.replaceWith(box)
+    return true
 }
 
 private fun replaceWithSvgText(element: Element) {

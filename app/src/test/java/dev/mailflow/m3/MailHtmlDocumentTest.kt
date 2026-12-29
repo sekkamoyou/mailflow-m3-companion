@@ -277,4 +277,22 @@ class MailHtmlDocumentTest {
         assertTrue(out.contains("before"))
         assertTrue(out.contains("after"))
     }
+
+    @Test fun blockedRemoteImagesReserveTheirSlotWithoutAcceptingArbitrarySvg() {
+        // The server uses encodeURIComponent on a fixed blank rectangle in blockRemoteImages.
+        fun rect(w: Int, h: Int, extra: String = "") = "data:image/svg+xml," + encode(
+            """<svg xmlns="http://www.w3.org/2000/svg" width="$w" height="$h"><rect width="100%" height="100%" fill="#e8e8e8"/>$extra</svg>""")
+        val html = """<img src="${rect(600, 200)}" alt="Banner" onload="oops()">
+            <img src="${rect(300, 150)}" style="width:100%;display:block">
+            <img src="${rect(600, 200, "<image href='https://example.invalid'/>")}">
+            <img src="${rect(600, 0)}"><img src="${rect(1, 99999)}">"""
+        val doc = Jsoup.parse(document(html, allowProxy = false))
+        val slots = doc.select("[data-mf-placeholder]")
+        assertEquals(2, slots.size)
+        assertEquals("Banner", slots[0].attr("aria-label"))
+        assertTrue(slots[0].attr("style").contains("width:600px"))
+        assertTrue(slots[1].attr("style").contains("width:100%"))
+        assertFalse(doc.outerHtml().contains("oops"))
+        assertTrue(doc.select("svg, [src], [srcset]").isEmpty())
+    }
 }
