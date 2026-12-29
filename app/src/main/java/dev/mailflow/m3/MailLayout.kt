@@ -94,7 +94,7 @@ internal val LocalRightSidebar = staticCompositionLocalOf<MailRightSidebar?> { n
 
 /** The visible handle sits over the seam. It is the only part of the gutter that consumes touches. */
 @Composable
-internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Unit, reader: @Composable () -> Unit) {
+internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Unit, reader: @Composable () -> Unit, fold: PaneBoundary? = null) {
     val context = LocalContext.current
     val store = remember { context.getSharedPreferences("mail-panes", 0) }
     val density = LocalDensity.current.density
@@ -113,19 +113,19 @@ internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Un
         val min = if (stacked) 260f else 296f
         val max = (extent - if (stacked) 332f else 364f).coerceAtLeast(min)
         val ideal = when (layout) {
-            "focused" -> 300f
-            "compact" -> 332f
-            "wide" -> 548f
-            "vertical" -> extent * .4f
-            else -> 380f
+            "focused" -> 296f
+            "compact" -> 300f
+            "wide" -> 560f
+            "vertical" -> extent * .42f
+            else -> 360f
         }
         var custom by remember(layout) { mutableFloatStateOf(store.getFloat(layout, 0f)) }
-        val size = (custom.takeIf { it > 0 } ?: ideal).coerceIn(min, max)
+        val size = fold?.before ?: (custom.takeIf { it > 0 } ?: ideal).coerceIn(min, max)
         fun save(value: Float) {
             custom = value.coerceIn(min, max)
             store.edit { putFloat(layout, custom) }
         }
-        val gutter = 16.dp
+        val gutter = fold?.gap?.dp ?: 2.dp
         val panelApplicable = !stacked && split == Split.SIDE && sidebar?.applicable() == true
         val available = extent - size - gutter.value
         val panelFits = sidebar != null && rightSidebarFits(available, sidebar.width)
@@ -153,7 +153,7 @@ internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Un
         } else if (panelApplicable && sidebar != null) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(size.dp).fillMaxHeight()) { inbox() }
-                Spacer(Modifier.width(gutter))
+                Spacer(Modifier.width(gutter).fillMaxHeight().background(androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant))
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     if (panelFits && !panelCollapsed) {
                         Row(Modifier.fillMaxSize()) {
@@ -193,10 +193,11 @@ internal fun MailPanes(layout: String, split: Split, inbox: @Composable () -> Un
         } else {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(size.dp).fillMaxHeight()) { inbox() }
-                Spacer(Modifier.width(gutter))
+                Spacer(Modifier.width(gutter).fillMaxHeight().background(androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant))
                 Box(Modifier.weight(1f).fillMaxHeight()) { reader() }
             }
         }
+        if (fold != null) return@BoxWithConstraints
         val position = (size + gutter.value / 2 - 24).dp
         val modifier = if (stacked) Modifier.align(Alignment.TopCenter).offset(y = position)
             else Modifier.align(Alignment.CenterStart).offset(x = position)

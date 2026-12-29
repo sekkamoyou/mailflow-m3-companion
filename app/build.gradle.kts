@@ -80,6 +80,7 @@ dependencies {
     implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.animation:animation")
     implementation("org.jsoup:jsoup:1.21.2")
+    implementation("androidx.window:window:1.5.0")
     implementation("androidx.browser:browser:1.9.0")
     implementation("androidx.exifinterface:exifinterface:1.4.2")
     implementation("com.materialkolor:material-kolor:3.0.1")

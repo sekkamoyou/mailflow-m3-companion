@@ -29,6 +29,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -60,7 +62,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
             when {
                 pref != null && pref in 160f..400f -> pref
                 stored in 160f..400f -> stored
-                else -> 300f
+                else -> 280f
             }
         )
     }
@@ -68,7 +70,19 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
     val dragController = remember { InboxDragController() }
     val scrollMemory = remember { mutableStateMapOf<String, InboxScrollPosition>() }
     val view = mail.query
+    val search = remember(mail) { MailSearchState(mail) }
+    val gtd = rememberInboxGtd(mail)
     val message = mail.current
+    LaunchedEffect(mail.searchRequested) {
+        if (mail.searchRequested) {
+            mail.searchRequested = false
+            search.open(context)
+        }
+    }
+    LaunchedEffect(message?.id, view.account, view.folder, mail.rowSelectionActive()) {
+        if (message != null || mail.rowSelectionActive()) search.dismiss()
+    }
+    LaunchedEffect(view.account, view.folder) { search.dismiss() }
     val scroll = rememberLazyListState()
     val motion = MaterialTheme.motionScheme
     val spatial = motion.defaultSpatialSpec<IntOffset>()
@@ -126,12 +140,14 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
             drawer.isOpen -> scope.launch { drawer.close() }
             mail.rowSelectionActive() -> mail.endRowSelection()
             message != null -> mail.closeMessage()
+            search.editing -> search.dismiss(clear = true)
+            gtd.active -> gtd.clear()
             mail.expandedId != null -> mail.collapseThread()
             view.search.isNotBlank() -> mail.closeSearch()
             else -> mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized))
         }
     }
-    BackHandler(drawer.isOpen || mail.rowSelectionActive() || message != null || mail.expandedId != null ||
+    BackHandler(drawer.isOpen || search.editing || gtd.active || mail.rowSelectionActive() || message != null || mail.expandedId != null ||
         !inboxAtRoot(view, mail.categorized)) { back() }
     if (switching) AccountSwitcher(mail, { switching = false }, onLogout)
     MailCommands(mail) {
@@ -141,7 +157,6 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
     ModalNavigationDrawer(
         drawerState = drawer,
         modifier = Modifier.onPreviewKeyEvent { event ->
-            // A collapsed SearchBar may retain keyboard focus after its full-screen dialog closes.
             !mail.findingText && mail.page == Page.MAIL && mail.composing == null &&
                 mail.keyHandler?.invoke(event.nativeKeyEvent) == true
         },
@@ -154,13 +169,18 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         Box(Modifier.fillMaxSize()) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
                 val layout = mailLayout(mail.prefs.str("layout"))
-                val split = mailSplit(layout, maxWidth.value, maxHeight.value)
-                val fixedLeft = maxWidth >= 960.dp && maxHeight >= 480.dp
+                val insets = WindowInsets.safeDrawing
+                val density = LocalDensity.current
+                val fold = rememberMailFold(maxWidth.value, maxHeight.value,
+                    insets.getLeft(density, LocalLayoutDirection.current), insets.getTop(density))
+                val split = fold?.split ?: mailSplit(layout, maxWidth.value, maxHeight.value)
+                val desktop = fold == null && maxWidth >= 840.dp && maxHeight >= 480.dp
+                val fixedLeft = desktop && maxWidth >= 1200.dp
                 SideEffect {
                     fixedLeftState = fixedLeft
                     mail.markSinglePane(split == Split.NONE)
                 }
-                val rail = !fixedLeft && maxWidth >= 840.dp && maxHeight >= 480.dp && split != Split.NONE
+                val rail = desktop && !fixedLeft
                 val menuAction: (() -> Unit)? = when {
                     rail -> null
                     fixedLeft -> if (leftCollapsed) ({ setLeftCollapsed(false) }) else null
@@ -176,7 +196,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                 val showInboxCompose = !fixedLeft && !rail
                 val list: @Composable () -> Unit = {
                     Inbox(
-                        mail, scroll, split != Split.NONE, fixedLeft, showInboxCompose, layout, menuAction,
+                        mail, scroll, desktop, fixedLeft, showInboxCompose, layout, menuAction, search, gtd,
                         { switching = true }, dragController, rememberScroll
                     )
                 }
@@ -184,109 +204,106 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                     ReaderPane(mail, spatial, effects)
                 }
                 val maxPane = (maxWidth.value - 720f).coerceIn(280f, 400f)
-                if (fixedLeft) {
-                    Row(
-                        Modifier.fillMaxSize()
-                            .padding(end = if (split != Split.NONE) 12.dp else 0.dp, bottom = 8.dp)
-                    ) {
-                        if (leftCollapsed) {
-                            InboxCollapsedLeftRail(
-                                onExpand = { setLeftCollapsed(false) },
-                                onCompose = { mail.compose() },
-                                onSettings = { mail.page = Page.SETTINGS }
-                            )
-                        } else {
-                            val bounded = leftWidth.coerceIn(280f, maxPane)
-                            Surface(
-                                Modifier.width(bounded.dp).fillMaxHeight(),
-                                shape = MaterialTheme.shapes.extraLarge,
-                                color = MaterialTheme.colorScheme.surfaceContainer
-                            ) {
-                                Column(Modifier.fillMaxSize()) {
-                                    Box(Modifier.weight(1f).fillMaxWidth()) {
-                                        InboxSidebarContent(
-                                            mail, close = {}, onLock = onLock, onLogout = onLogout,
-                                            onCollapse = { setLeftCollapsed(true) },
-                                            controller = dragController,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    }
-                                    Box(
-                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
+                Column(Modifier.fillMaxSize()) {
+                    if (desktop) GlobalMailSearch(
+                        mail, search, rememberScroll,
+                        if (fixedLeft && !leftCollapsed) leftWidth.coerceIn(280f, maxPane).dp else 80.dp,
+                        if (fixedLeft) ({ setLeftCollapsed(!leftCollapsed) }) else null, { switching = true })
+                    if (fixedLeft) {
+                        Row(
+                            Modifier.fillMaxSize()
+                                .padding(end = if (split != Split.NONE) 12.dp else 0.dp, bottom = 8.dp)
+                        ) {
+                            if (leftCollapsed) {
+                                InboxCollapsedLeftRail(
+                                    onExpand = { setLeftCollapsed(false) },
+                                    onCompose = { mail.compose() },
+                                    onSettings = { mail.page = Page.SETTINGS }
+                                )
+                            } else {
+                                val bounded = leftWidth.coerceIn(280f, maxPane)
+                                Surface(
+                                    Modifier.width(bounded.dp).fillMaxHeight(),
+                                    shape = MaterialTheme.shapes.extraLarge,
+                                    color = MaterialTheme.colorScheme.surfaceContainer
+                                ) {
+                                    Column(Modifier.fillMaxSize()) {
                                         ExtendedFloatingActionButton(
                                             onClick = { mail.compose() },
-                                            expanded = true,
-                                            icon = { Icon(Icons.Outlined.Edit, tr("메일 쓰기")) },
-                                            text = { Text(tr("편지쓰기")) },
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                            modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 12.dp),
+                                            icon = { Icon(Icons.Outlined.EditNote, null) },
+                                            text = { Text(tr("메일 쓰기")) }
+                                        )
+                                        InboxSidebarContent(
+                                            mail, close = {}, onLock = onLock, onLogout = onLogout,
+                                            pinned = true, controller = dragController,
+                                            modifier = Modifier.weight(1f).fillMaxWidth()
                                         )
                                     }
                                 }
+                                InboxLeftPaneResizeHandle(
+                                    width = bounded, min = 280f, max = maxPane,
+                                    onWidth = { leftWidth = it },
+                                    onCommit = {
+                                        paneStore.edit { putFloat("width", leftWidth) }
+                                        mail.savePrefs(json("sidebarWidth" to leftWidth.roundToInt().coerceIn(160, 400).toString()))
+                                    }
+                                )
                             }
-                            InboxLeftPaneResizeHandle(
-                                width = bounded, min = 280f, max = maxPane,
-                                onWidth = { leftWidth = it },
-                                onCommit = {
-                                    paneStore.edit { putFloat("width", leftWidth) }
-                                    mail.savePrefs(json("sidebarWidth" to leftWidth.roundToInt().coerceIn(160, 400).toString()))
+                            if (split != Split.NONE) {
+                                MailPanes(layout, split, list, reader)
+                            } else {
+                                SinglePane(mail, message, list, spatial, effects)
+                            }
+                        }
+                    } else if (split != Split.NONE || rail) {
+                        Row(Modifier.fillMaxSize().padding(end = if (rail) 16.dp else 0.dp, bottom = if (rail) 16.dp else 0.dp)) {
+                            if (rail) NavigationRail(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                windowInsets = WindowInsets(0),
+                                header = {
+                                    BarIcon(Icons.Outlined.Menu, tr("메뉴 열기")) { scope.launch { drawer.open() } }
+                                    Spacer(Modifier.height(4.dp))
+                                    FloatingActionButton({ mail.compose() }) {
+                                        Icon(Icons.Outlined.Edit, tr("메일 쓰기"))
+                                    }
+                                    Spacer(Modifier.height(20.dp))
                                 }
-                            )
-                        }
-                        if (split != Split.NONE) {
-                            MailPanes(layout, split, list, reader)
-                        } else {
-                            SinglePane(mail, message, list, spatial, effects)
-                        }
-                    }
-                } else if (split != Split.NONE) {
-                    Row(Modifier.fillMaxSize().padding(end = if (rail) 12.dp else 0.dp, bottom = 8.dp)) {
-                        if (rail) NavigationRail(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            windowInsets = WindowInsets(0),
-                            header = {
-                                BarIcon(Icons.Outlined.Menu, tr("메뉴 열기")) { scope.launch { drawer.open() } }
-                                Spacer(Modifier.height(4.dp))
-                                FloatingActionButton({ mail.compose() }, containerColor = MaterialTheme.colorScheme.primary) {
-                                    Icon(Icons.Outlined.Edit, tr("메일 쓰기"))
+                            ) {
+                                val scheduled = scheduledSidebarCounts(mail)
+                                val pending = scheduled?.pending ?: 0
+                                val attention = scheduled?.attention ?: 0
+                                for ((page, icon, title) in listOf(
+                                    Triple(Page.MAIL, Icons.Outlined.Mail, tr("메일")),
+                                    Triple(Page.SCHEDULED, Icons.Outlined.Schedule, tr("예약")),
+                                    Triple(Page.CONTACTS, Icons.Outlined.Contacts, tr("연락처")),
+                                    Triple(Page.SETTINGS, Icons.Outlined.Settings, tr("설정"))
+                                )) {
+                                    NavigationRailItem(selected = page == Page.MAIL, onClick = {
+                                        if (page == Page.MAIL) mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) else mail.page = page
+                                    }, icon = {
+                                        if (page == Page.SCHEDULED && (pending > 0 || attention > 0)) {
+                                            BadgedBox(badge = {
+                                                Badge(
+                                                    containerColor = if (attention > 0) MaterialTheme.colorScheme.error
+                                                    else MaterialTheme.colorScheme.primary
+                                                ) {
+                                                    Text(
+                                                        if (attention > 0) (if (attention > 99) "99+" else attention.toString())
+                                                        else if (pending > 99) "99+" else pending.toString()
+                                                    )
+                                                }
+                                            }) { Icon(icon, null) }
+                                        } else Icon(icon, null)
+                                    }, label = { Text(title) })
                                 }
-                                Spacer(Modifier.height(20.dp))
                             }
-                        ) {
-                            val scheduled = scheduledSidebarCounts(mail)
-                            val pending = scheduled?.pending ?: 0
-                            val attention = scheduled?.attention ?: 0
-                            for ((page, icon, title) in listOf(
-                                Triple(Page.MAIL, Icons.Outlined.Mail, tr("메일")),
-                                Triple(Page.SCHEDULED, Icons.Outlined.Schedule, tr("예약")),
-                                Triple(Page.CONTACTS, Icons.Outlined.Contacts, tr("연락처")),
-                                Triple(Page.SETTINGS, Icons.Outlined.Settings, tr("설정"))
-                            )) {
-                                NavigationRailItem(selected = page == Page.MAIL, onClick = {
-                                    if (page == Page.MAIL) mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) else mail.page = page
-                                }, icon = {
-                                    if (page == Page.SCHEDULED && (pending > 0 || attention > 0)) {
-                                        BadgedBox(badge = {
-                                            Badge(
-                                                containerColor = if (attention > 0) MaterialTheme.colorScheme.error
-                                                else MaterialTheme.colorScheme.primary
-                                            ) {
-                                                Text(
-                                                    if (attention > 0) (if (attention > 99) "99+" else attention.toString())
-                                                    else if (pending > 99) "99+" else pending.toString()
-                                                )
-                                            }
-                                        }) { Icon(icon, null) }
-                                    } else Icon(icon, null)
-                                }, label = { Text(title) })
-                            }
+                            if (split != Split.NONE) MailPanes(layout, split, list, reader, fold)
+                            else SinglePane(mail, message, list, spatial, effects)
                         }
-                        MailPanes(layout, split, list, reader)
+                    } else {
+                        SinglePane(mail, message, list, spatial, effects)
                     }
-                } else {
-                    SinglePane(mail, message, list, spatial, effects)
                 }
             }
             InboxDragOverlay(dragController)
@@ -323,8 +340,8 @@ private fun ReaderPane(
     effects: FiniteAnimationSpec<Float>
 ) {
     Surface(
-        Modifier.fillMaxSize().padding(top = 8.dp),
-        shape = MaterialTheme.shapes.extraLarge,
+        Modifier.fillMaxSize(),
+        shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
         color = MaterialTheme.colorScheme.surface
     ) {
         AnimatedContent(
@@ -335,7 +352,13 @@ private fun ReaderPane(
             contentKey = { it?.id }, label = "Reading pane"
         ) { selected ->
             if (selected == null) Box(contentAlignment = Alignment.Center) {
-                StatusPanel(Icons.Outlined.Drafts, tr("읽을 메일을 선택하세요"), "")
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLowest) {
+                        Icon(Icons.Outlined.Email, null, Modifier.padding(12.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(tr("읽을 메일을 선택하세요"), style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             } else Reader(mail, selected)
         }
     }
@@ -350,6 +373,8 @@ private fun Inbox(
     showComposeFab: Boolean,
     layout: String,
     menu: (() -> Unit)?,
+    search: MailSearchState,
+    gtd: InboxGtdState,
     accounts: () -> Unit,
     dragController: InboxDragController,
     onBeforeSearch: () -> Unit
@@ -357,25 +382,32 @@ private fun Inbox(
     val view = mail.query
     val colors = MaterialTheme.colorScheme
     val selecting = mail.rowSelectionActive()
-    val atTop by remember { derivedStateOf { scroll.firstVisibleItemIndex == 0 } }
+    val scope = rememberCoroutineScope()
+    val threshold = with(LocalDensity.current) { 400.dp.toPx() }
+    val showTop by remember(scroll, threshold) {
+        derivedStateOf {
+            val items = scroll.layoutInfo.visibleItemsInfo
+            val average = if (items.isEmpty()) 0 else items.sumOf { it.size } / items.size
+            scroll.firstVisibleItemIndex * average + scroll.firstVisibleItemScrollOffset > threshold
+        }
+    }
     val motion = MaterialTheme.motionScheme
-    val showFab = showComposeFab && !selecting && mail.current == null
-    Box(Modifier.fillMaxSize()) {
-        Column {
-            AnimatedContent(selecting, transitionSpec = {
-                (fadeIn(motion.defaultEffectsSpec()) + slideInVertically(motion.defaultSpatialSpec()) { -it / 3 }) togetherWith
-                    fadeOut(motion.fastEffectsSpec())
-            }, label = "Selection tools") { selected ->
-                if (selected) Box(Modifier.heightIn(min = 72.dp), contentAlignment = Alignment.Center) {
-                    if (mail.selection.isEmpty()) InboxEmptySelectionBar(mail) else SelectionBar(mail)
-                } else MailSearch(mail, menu, accounts, onBeforeSearch)
+    val showFab = showComposeFab && !selecting && mail.current == null && !search.editing
+    val surface = if (wide) Modifier.clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)) else Modifier
+    Box(Modifier.fillMaxSize().then(surface).background(colors.surface)) {
+        Column(Modifier.fillMaxSize()) {
+            if (selecting) {
+                if (mail.selection.isEmpty()) InboxEmptySelectionBar(mail) else SelectionBar(mail)
+            } else {
+                InboxHeading(mail, wide, layout, menu, accounts, search, gtd, onBeforeSearch)
+                if (!search.editing) InboxFilters(mail, gtd)
+                if (!search.waiting) InboxSearchScopeBar(mail)
             }
-            val rounded = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-            Column(Modifier.weight(1f).clip(rounded).background(colors.surface)) {
-                if (!selecting) {
-                    InboxHeading(mail, wide || fixedLeft, layout)
-                    InboxSearchScopeBar(mail)
-                }
+            if (gtd.active && !search.editing) {
+                InboxGtdContent(gtd, Modifier.weight(1f).fillMaxWidth())
+            } else if (search.waiting) {
+                Spacer(Modifier.weight(1f))
+            } else Column(Modifier.weight(1f)) {
                 if (mail.mutating || (mail.loading && mail.messages.isNotEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
                 PullToRefreshBox(
                     isRefreshing = mail.loading && mail.messages.isEmpty(),
@@ -384,7 +416,7 @@ private fun Inbox(
                 ) {
                     LazyColumn(
                         state = scroll, modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = if (wide) 12.dp else 96.dp)
+                        contentPadding = PaddingValues(bottom = if (wide) 68.dp else 120.dp)
                     ) {
                         // A stable first item lets a live arrival appear when already at the top.
                         item(key = "top") { Spacer(Modifier.height(1.dp)) }
@@ -443,15 +475,21 @@ private fun Inbox(
                     }
                 }
             }
+            if (!gtd.active && !search.waiting) InboxPagination(mail)
         }
-        AnimatedVisibility(showFab, Modifier.align(Alignment.BottomEnd).padding(16.dp),
-            enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.defaultSpatialSpec()),
-            exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec())) {
-            ExtendedFloatingActionButton(
-                onClick = { mail.compose() }, expanded = atTop,
-                icon = { Icon(Icons.Outlined.Edit, tr("메일 쓰기")) }, text = { Text(tr("편지쓰기")) },
-                containerColor = colors.primary, contentColor = colors.onPrimary
-            )
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = if (mail.paginated && (mail.more || mail.pageStart > 0)) 62.dp else 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            AnimatedVisibility(showTop && !gtd.active && !selecting && !search.waiting) {
+                FilledTonalIconButton({ scope.launch { scroll.animateScrollToItem(0) } }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.KeyboardArrowUp, tr("맨 위로"))
+                }
+            }
+            AnimatedVisibility(showFab, enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.defaultSpatialSpec()),
+                exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec())) {
+                FloatingActionButton(onClick = { mail.compose() }) {
+                    Icon(Icons.Outlined.EditNote, tr("메일 쓰기"))
+                }
+            }
         }
     }
 }
@@ -469,136 +507,159 @@ internal fun StatusPanel(icon: ImageVector, title: String, detail: String, actio
     }
 }
 
+internal fun mobileUnread(
+    view: MailQuery, counts: org.json.JSONObject,
+    folders: Map<String, List<org.json.JSONObject>>, roles: List<org.json.JSONObject>
+): Int {
+    fun unread(id: String, path: String) = inboxFolderRow(folders[id].orEmpty(), path)
+        ?.optInt("unread_count")?.coerceAtLeast(0) ?: 0
+    return when {
+        view.search.isNotBlank() || view.folder == "Snoozed" -> 0
+        view.roleView -> roles.sumOf { unread(it.str("accountId"), it.str("path")) }
+        view.account.isEmpty() -> counts.optInt("total")
+        view.folder == "INBOX" -> counts.optJSONObject("byAccount")?.optInt(view.account) ?: 0
+        else -> unread(view.account, view.folder)
+    }
+}
+
 @Composable
-private fun InboxHeading(mail: Mailbox, wide: Boolean, layout: String) {
-    var sorting by remember { mutableStateOf(false) }
-    var viewSettings by remember { mutableStateOf(false) }
+private fun InboxHeading(
+    mail: Mailbox, desktop: Boolean, layout: String, menu: (() -> Unit)?, accounts: () -> Unit,
+    search: MailSearchState, gtd: InboxGtdState, onBeforeSearch: () -> Unit
+) {
     val view = mail.query
-    val account = mail.accounts.find { it.id == view.account }
     val colors = MaterialTheme.colorScheme
-    val count = if (account == null) mail.counts.optInt("total") else mail.counts.optJSONObject("byAccount")?.optInt(account.id) ?: 0
-    val headerCount = inboxHeaderCount(view, mail.accounts, mail.folders, mail.counts, mail.total, mail.categorized)
+    val context = LocalContext.current
+    var viewSettings by remember { mutableStateOf(false) }
     val orderSummary = inboxOrderSummary(view)
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(start = 20.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (view.search.isNotBlank()) tr("검색 결과") else view.title, Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+    val count = mobileUnread(view, mail.counts, mail.folders, mail.roleViewFolders)
+    val header = if (desktop) inboxHeaderCount(view, mail.accounts, mail.folders, mail.counts, mail.total, mail.categorized) else null
+    if (!desktop && search.editing) {
+        MailSearchField(mail, search, onBeforeSearch, Modifier.heightIn(min = 64.dp))
+    } else BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val roomy = maxWidth >= (if (menu != null) 380.dp else 328.dp)
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (!desktop && view.search.isNotBlank()) {
+                BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("검색 닫기")) { mail.closeSearch() }
+            } else if (menu != null) BarIcon(Icons.Outlined.Menu, tr("탐색 메뉴"), action = menu)
+            Column(Modifier.weight(1f).clickable(onClickLabel = tr("계정 전환"), onClick = accounts)
+                .heightIn(min = 48.dp).padding(start = if (menu == null) 12.dp else 4.dp),
+                verticalArrangement = Arrangement.Center) {
+                Text(view.title, style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (orderSummary.isNotBlank()) Text(orderSummary, style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (wide && headerCount != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        headerCount.text,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (headerCount.unknown || headerCount.stale) colors.onSurfaceVariant else colors.onSurface,
-                        modifier = Modifier.semantics { contentDescription = headerCount.description }
-                    )
-                } else if (count > 0 && view.folder == "INBOX" && view.search.isEmpty()) {
-                    Spacer(Modifier.width(8.dp))
-                    Badge(containerColor = colors.secondaryContainer, contentColor = colors.onSecondaryContainer) {
-                        Text(if (count > 999) "999+" else count.toString())
-                    }
-                }
             }
-            if (orderSummary.isNotBlank()) {
-                Text(orderSummary, style = MaterialTheme.typography.labelSmall,
-                    color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (header != null && !gtd.active) Text(header.text,
+                style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+                modifier = Modifier.semantics { contentDescription = header.description })
+            else if (!desktop && count > 0 && !gtd.active) Text(
+                if (count > 999) "999+" else count.toString(), style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant)
+            if (desktop) BarIcon(Icons.Outlined.Sync, tr("새로고침"), !mail.loading) {
+                if (gtd.active) gtd.reload() else mail.refresh(sync = true)
+            } else BarIcon(Icons.Outlined.Search, tr("메일 검색")) { search.open(context) }
+            if (!gtd.active) {
+                val select = { mail.endRowSelection(); mail.startRowSelection() }
+                if (roomy) TextButton(select, Modifier.semantics { contentDescription = tr("메일 선택") },
+                    contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Icon(Icons.Outlined.Checklist, null, Modifier.size(20.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("선택"), maxLines = 1)
+                } else BarIcon(Icons.Outlined.Checklist, tr("메일 선택"), action = select)
             }
-            if (account != null) Text(account.str("email_address"), style = MaterialTheme.typography.labelSmall,
-                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BarIcon(Icons.Outlined.Tune, tr("보기 옵션")) { viewSettings = true }
         }
-        TextButton({ mail.navigate(view.copy(unread = !view.unread)) }) {
-            if (view.unread) Icon(Icons.Outlined.Check, null, Modifier.size(18.dp))
-            Text(tr("안 읽음"))
-        }
-        BarIcon(Icons.Outlined.SelectAll, tr("메일 선택")) {
-            mail.endRowSelection()
-            mail.startRowSelection()
-        }
-        Box {
-            BarIcon(Icons.Outlined.Tune, tr("보기 옵션")) { sorting = true }
-            DropdownMenu(sorting, { sorting = false }) {
-                DropdownMenuItem(text = { Text(tr("전체 선택")) }, enabled = mail.messages.isNotEmpty(),
-                    leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
-                    onClick = { sorting = false; mail.selectAllRows() })
-                if (view.search.isEmpty() && view.folder != "Snoozed") {
-                    listOf("date" to tr("날짜순"), "from" to tr("보낸 사람순"), "subject" to tr("제목순")).forEach { (key, label) ->
-                        DropdownMenuItem(text = { Text(label) }, trailingIcon = {
-                            if (view.sort == key) Icon(Icons.Outlined.Check, null)
-                        }, onClick = { sorting = false; mail.sort(view.copy(sort = key, ascending = if (key == view.sort) view.ascending else key != "date")) })
+    }
+    HorizontalDivider(color = colors.outlineVariant)
+    if (viewSettings) InboxPreferences(mail, layout, gtd.active, accounts) { viewSettings = false }
+}
+
+@Composable
+private fun InboxPreferences(mail: Mailbox, layout: String, taskTab: Boolean, accounts: () -> Unit, close: () -> Unit) {
+    val view = mail.query
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text(tr("목록 보기 설정")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!taskTab && view.search.isEmpty() && view.folder != "Snoozed") {
+                    Text(tr("정렬"), style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("date" to tr("날짜순"), "from" to tr("보낸 사람순"), "subject" to tr("제목순")).forEach { (key, label) ->
+                            FilterChip(view.sort == key, { mail.sort(view.copy(sort = key,
+                                ascending = if (key == view.sort) view.ascending else key != "date")) }, { Text(label) })
+                        }
                     }
-                    DropdownMenuItem(text = { Text(if (view.ascending) tr("내림차순으로 변경") else tr("오름차순으로 변경")) },
-                        onClick = { sorting = false; mail.sort(view.copy(ascending = !view.ascending)) })
-                    DropdownMenuItem(text = { Text(tr("별표 메일 먼저")) },
-                        trailingIcon = { if (view.starredFirst) Icon(Icons.Outlined.Check, null) },
-                        onClick = { sorting = false; mail.sort(view.copy(starredFirst = !view.starredFirst)) })
-                    DropdownMenuItem(text = { Text(tr("정렬 초기화")) }, enabled = !view.isDefaultOrder,
-                        leadingIcon = { Icon(Icons.Outlined.Refresh, null) },
-                        onClick = { sorting = false; mail.sort(view.resetOrder()) })
+                    TextButton({ mail.sort(view.copy(ascending = !view.ascending)) }) {
+                        Icon(if (view.ascending) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward, null)
+                        Text(if (view.ascending) tr("내림차순으로 변경") else tr("오름차순으로 변경"))
+                    }
+                    DirectorySwitch(tr("별표 메일 먼저"), view.starredFirst, true) { mail.sort(view.copy(starredFirst = it)) }
+                    TextButton({ mail.sort(view.resetOrder()) }, enabled = !view.isDefaultOrder) { Text(tr("정렬 초기화")) }
                     HorizontalDivider()
                 }
-                DropdownMenuItem(text = { Text(tr("목록 보기 설정")) }, leadingIcon = { Icon(Icons.Outlined.Tune, null) },
-                    onClick = { sorting = false; viewSettings = true })
-                DropdownMenuItem(text = { Text(tr("첨부파일이 있는 메일")) }, leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
-                    onClick = { sorting = false; mail.navigate(MailQuery(view.account, search = "has:attachment")) })
-                DropdownMenuItem(text = { Text(tr("새로고침")) }, leadingIcon = { Icon(Icons.Outlined.Sync, null) },
-                    onClick = { sorting = false; mail.refresh(sync = true) })
-                DropdownMenuItem(text = { Text(tr("설정")) }, leadingIcon = { Icon(Icons.Outlined.Settings, null) },
-                    onClick = { sorting = false; mail.page = Page.SETTINGS })
+                if (!taskTab) DirectorySwitch(tr("안 읽음"), view.unread, true) { mail.navigate(view.copy(unread = it)) }
+                Text(tr("페이지당 메시지"), style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (size in INBOX_PAGE_SIZES) FilterChip(mail.prefs.optInt("pageSize", PAGE_SIZE) == size,
+                        { mail.savePrefs(json("pageSize" to size)) }, { Text(tr("{1}개", size)) }, enabled = !mail.updatingPrefs)
+                }
+                Text(tr("레이아웃"), style = MaterialTheme.typography.titleSmall)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((key, label) in layouts) FilterChip(layout == key,
+                        { mail.savePrefs(json("layout" to key)) }, { Text(label) }, enabled = !mail.updatingPrefs)
+                }
+                HorizontalDivider()
+                if (!taskTab) {
+                    TextButton({ close(); mail.selectAllRows() }) { Text(tr("전체 선택")) }
+                    TextButton({ close(); mail.navigate(MailQuery(view.account, search = "has:attachment")) }) {
+                        Text(tr("첨부파일이 있는 메일"))
+                    }
+                }
+                TextButton({ close(); accounts() }) { Text(tr("계정 전환")) }
+                TextButton({ close(); mail.page = Page.SETTINGS }) { Text(tr("설정")) }
+            }
+        },
+        dismissButton = { TextButton({ close(); mail.refresh(sync = true) }, enabled = !mail.loading) { Text(tr("새로고침")) } },
+        confirmButton = { TextButton(close) { Text(tr("닫기")) } }
+    )
+}
+
+@Composable
+private fun InboxFilters(mail: Mailbox, gtd: InboxGtdState) {
+    val view = mail.query
+    if (mail.categorized && view.folder == "INBOX" && view.search.isEmpty()) {
+        val active = inboxCategorySelection(view, true)
+        val totals = mail.categoryCounts.optJSONObject("totals")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            categories.forEach { (key, label) ->
+                val unread = mail.categoryCounts.optJSONObject("counts")?.optInt(key) ?: 0
+                val total = totals?.optInt(key) ?: 0
+                FilterChip(!gtd.active && active == key, {
+                    gtd.clear()
+                    mail.navigate(view.copy(category = key))
+                }, label = { Text(label) }, trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.semantics { contentDescription = tr("전체 {1}개, 안 읽음 {2}개", total, unread) }) {
+                        if (totals?.has(key) == true) Text(if (total > 9999) "9999+" else total.toString(),
+                            style = MaterialTheme.typography.labelSmall)
+                        if (unread > 0) Badge(containerColor = MaterialTheme.colorScheme.primary) {
+                            Text(if (unread > 99) "99+" else unread.toString())
+                        }
+                    }
+                })
             }
         }
     }
-    if (viewSettings) {
-        AlertDialog(
-            onDismissRequest = { viewSettings = false },
-            title = { Text(tr("목록 보기 설정")) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(tr("페이지당 메시지"), style = MaterialTheme.typography.titleSmall)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val currentSize = mail.prefs.optInt("pageSize", PAGE_SIZE).coerceIn(10, INBOX_MAX_PAGE_SIZE)
-                        for (size in INBOX_PAGE_SIZES) {
-                            FilterChip(currentSize == size, {
-                                if (!mail.updatingPrefs) mail.savePrefs(json("pageSize" to size))
-                            }, { Text(tr("{1}개", size)) }, enabled = !mail.updatingPrefs)
-                        }
-                    }
-                    Text(tr("레이아웃"), style = MaterialTheme.typography.titleSmall)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((key, label) in layouts) {
-                            FilterChip(layout == key, {
-                                if (!mail.updatingPrefs) mail.savePrefs(json("layout" to key))
-                            }, { Text(label) }, enabled = !mail.updatingPrefs)
-                        }
-                    }
-                    Text(tr("정렬"), style = MaterialTheme.typography.titleSmall)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(view.unread, {
-                            viewSettings = false
-                            mail.navigate(view.copy(unread = !view.unread))
-                        }, { Text(tr("안 읽음")) })
-                        FilterChip(view.starredFirst, {
-                            if (view.search.isEmpty() && view.folder != "Snoozed") {
-                                viewSettings = false
-                                mail.sort(view.copy(starredFirst = !view.starredFirst))
-                            }
-                        }, { Text(tr("별표 메일 먼저")) }, enabled = view.search.isEmpty() && view.folder != "Snoozed")
-                        TextButton({
-                            if (view.search.isEmpty() && view.folder != "Snoozed") {
-                                viewSettings = false
-                                mail.sort(view.resetOrder())
-                            }
-                        }, enabled = !view.isDefaultOrder && view.search.isEmpty() && view.folder != "Snoozed") {
-                            Text(tr("정렬 초기화"))
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton({ viewSettings = false }) { Text(tr("닫기")) } }
-        )
-    }
+    if (gtd.visible) InboxGtdTabs(gtd)
+}
+
+
+@Composable
+private fun InboxPagination(mail: Mailbox) {
     if (mail.paginated && (mail.more || mail.pageStart > 0)) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             val range = "${mail.pageStart + 1}–${mail.pageStart + mail.messages.size}"
@@ -607,24 +668,6 @@ private fun InboxHeading(mail: Mailbox, wide: Boolean, layout: String) {
                 mail.turnPage(false)
             }
             BarIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, tr("다음 페이지"), !mail.loading && mail.more) { mail.turnPage(true) }
-        }
-    }
-    if (mail.categorized && view.folder == "INBOX" && view.search.isEmpty()) {
-        val activeCategory = inboxCategorySelection(view, true)
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            categories.forEach { (key, label) ->
-                val unread = mail.categoryCounts.optJSONObject("counts")?.optInt(key) ?: 0
-                val total = mail.categoryCounts.optJSONObject("totals")?.optInt(key) ?: 0
-                FilterChip(activeCategory == key, { mail.navigate(view.copy(category = key)) },
-                    label = { Text(label) },
-                    trailingIcon = if (total == 0 && unread == 0) null else { {
-                        Text(if (unread > 0) unread.toString() else total.toString(),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (unread > 0) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.semantics { contentDescription = tr("전체 {1}개, 안 읽음 {2}개", total, unread) })
-                    } })
-            }
         }
     }
 }

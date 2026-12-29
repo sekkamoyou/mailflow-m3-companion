@@ -3022,5 +3022,6 @@
   "지원하지 않음": "Nieobsługiwane",
   "체험 모드 · 서버에 연결하지 않음": "Tryb demo · Brak połączenia z serwerem",
   "확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 먼저 비밀번호로 로그인한 뒤 설정의 보안 메뉴에서 통합 로그인을 연결하거나 관리자에게 사용자 이름 확인을 요청하세요.": "Niezweryfikowanych nazw użytkowników nie można automatycznie powiązać z logowaniem jednokrotnym. Najpierw zaloguj się hasłem, a następnie powiąż logowanie jednokrotne w menu Zabezpieczenia w Ustawieniach lub poproś administratora o weryfikację nazwy użytkownika.",
-  "확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 비밀번호 로그인이 꺼져 있으므로 관리자에게 사용자 이름 확인을 요청하세요.": "Niezweryfikowanych nazw użytkowników nie można automatycznie powiązać z logowaniem jednokrotnym. Logowanie hasłem jest wyłączone, więc poproś administratora o weryfikację nazwy użytkownika."
+  "확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 비밀번호 로그인이 꺼져 있으므로 관리자에게 사용자 이름 확인을 요청하세요.": "Niezweryfikowanych nazw użytkowników nie można automatycznie powiązać z logowaniem jednokrotnym. Logowanie hasłem jest wyłączone, więc poproś administratora o weryfikację nazwy użytkownika.",
+  "맨 위로": "Wróć na górę"
 }

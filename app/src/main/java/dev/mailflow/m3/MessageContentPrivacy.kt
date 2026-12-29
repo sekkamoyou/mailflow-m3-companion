@@ -159,7 +159,7 @@ internal fun MessageImageControls(
 }
 
 @Composable
-fun MessageContentPrivacy(mail: Mailbox) {
+fun MessageContentPrivacy(mail: Mailbox, showAllowlist: Boolean = true) {
     val blocked = mail.prefs.optBoolean("blockRemoteImages", true)
     val whitelist = mail.prefs.optJSONObject("imageWhitelist")
     var allow by remember { mutableStateOf(false) }
@@ -174,7 +174,7 @@ fun MessageContentPrivacy(mail: Mailbox) {
         confirmButton = { TextButton({ allow = false; mail.savePrefs(json("blockRemoteImages" to false)) }) { Text(tr("허용")) } },
         dismissButton = { TextButton({ allow = false }) { Text(tr("취소")) } }
     )
-    if (!mail.api.demo) {
+    if (showAllowlist && !mail.api.demo) {
         val count = listOf("addresses", "domains").sumOf { whitelist?.optJSONArray(it)?.length() ?: 0 }
         DirectoryAction(tr("이미지 허용 목록"), Icons.Outlined.Image, !mail.updatingPrefs, tr("주소 및 도메인 {1}개", count)) { edit = true }
     }

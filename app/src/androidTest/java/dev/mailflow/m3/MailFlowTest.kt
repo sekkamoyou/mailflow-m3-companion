@@ -22,7 +22,9 @@ class MailFlowTest {
     }
 
     @Test fun openReplyAndReturnToFilteredInbox() {
-        text("안 읽음").performClick()
+        action("보기 옵션")
+        text("안 읽음").performScrollTo().performClick()
+        text("닫기").performClick()
         text("스튜디오 레터").assertDoesNotExist()
         text("디자인 검토 일정").performClick()
         action("답장")
@@ -55,8 +57,8 @@ class MailFlowTest {
 
     @Test fun searchAndAttachmentSaveRequireExplicitChoice() {
         action("메일 검색")
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("촬영")
-        ui.onNode(hasContentDescription("검색 실행") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).performTextInput("촬영")
+        ui.onNode(hasContentDescription("검색 실행")).performClick()
         text("촬영 장소와 준비물").performClick()
         text("준비물.txt").performScrollTo().performClick()
         text("저장 위치 선택").assertIsDisplayed()
@@ -79,11 +81,11 @@ class MailFlowTest {
         ui.waitForIdle()
         key(android.view.KeyEvent.KEYCODE_SLASH)
         ui.waitUntil(5000) {
-            ui.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog())).fetchSemanticsNodes().size == 1
+            ui.onAllNodes(hasSetTextAction() and hasContentDescription("메일 검색")).fetchSemanticsNodes().size == 1
         }
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("compose")
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).assertTextContains("compose")
-        ui.onNode(hasContentDescription("뒤로") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).performTextInput("compose")
+        ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).assertTextContains("compose")
+        action("검색 닫기")
         ui.waitForIdle()
         key(android.view.KeyEvent.KEYCODE_C)
         text("새 메일").assertIsDisplayed()
@@ -92,7 +94,7 @@ class MailFlowTest {
     @Test fun conversationCanExpandInListAndInReader() {
         fun setMode(label: String) {
             action("보기 옵션")
-            ui.onNode(hasText("설정") and hasAnyAncestor(isPopup())).performClick()
+            ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
             text("대화형 보기").performScrollTo().performClick()
             ui.onNode(hasText(label) and hasAnyAncestor(isDialog())).performClick()
             action("뒤로")
@@ -321,7 +323,7 @@ class MailFlowTest {
 
     @Test fun appearanceAndCategoriesUseTheMobileProfile() {
         action("보기 옵션")
-        ui.onNode(hasText("설정") and hasAnyAncestor(isPopup())).performClick()
+        ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         text("모바일 화면 설정 분리").performScrollTo().performClick()
         text("다크").performScrollTo().performClick()
         action("청록")

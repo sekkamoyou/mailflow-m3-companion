@@ -3022,5 +3022,6 @@
   "지원하지 않음": "Not supported",
   "체험 모드 · 서버에 연결하지 않음": "Demo mode · Not connected to server",
   "확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 먼저 비밀번호로 로그인한 뒤 설정의 보안 메뉴에서 통합 로그인을 연결하거나 관리자에게 사용자 이름 확인을 요청하세요.": "An unverified username cannot be automatically linked to single sign-on. First sign in with your password, then link single sign-on in the Security menu in Settings, or ask your administrator to verify your username.",
-  "확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 비밀번호 로그인이 꺼져 있으므로 관리자에게 사용자 이름 확인을 요청하세요.": "An unverified username cannot be automatically linked to single sign-on. Password sign-in is disabled, so ask your administrator to verify your username."
+  "확인되지 않은 사용자 이름은 통합 로그인에 자동으로 연결할 수 없습니다. 비밀번호 로그인이 꺼져 있으므로 관리자에게 사용자 이름 확인을 요청하세요.": "An unverified username cannot be automatically linked to single sign-on. Password sign-in is disabled, so ask your administrator to verify your username.",
+  "맨 위로": "Back to top"
 }

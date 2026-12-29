@@ -116,7 +116,8 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val seed = paletteSeedColor(profile.palette)?.let { Color(it) }
                         ?: Color(accents[profile.palette]?.light ?: 0xff6750a4)
-                    dynamicColorScheme(seedColor = seed, isDark = dark)
+                    if (profile.palette == "purple") mailFlowPurple(dark)
+                    else dynamicColorScheme(seedColor = seed, isDark = dark)
                 }
             }
             SideEffect {

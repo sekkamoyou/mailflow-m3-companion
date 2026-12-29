@@ -50,6 +50,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     var ruleSender by mutableStateOf("")
     internal var keyHandler: ((android.view.KeyEvent) -> Boolean)? = null
     internal var commandMode by mutableStateOf("")
+    internal var searchFieldFocused = false
     internal var searchRequested by mutableStateOf(false)
     internal var findingText = false
     internal var showImageConfirm by mutableStateOf("")
