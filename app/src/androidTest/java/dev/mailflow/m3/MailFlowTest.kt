@@ -301,9 +301,18 @@ class MailFlowTest {
 
     @Test fun deleteCanBeDismissedAndMoveTargetsTheRightFolder() {
         text("디자인 검토 일정").performClick()
-        action("삭제")
-        text("취소").performClick()
-        action("이동")
+        fun readerAction(label: String) {
+            if (ui.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty()) {
+                ui.onNodeWithContentDescription(label).assertIsDisplayed().performClick()
+            } else {
+                action("더보기")
+                ui.onNode(hasText(label) and hasAnyAncestor(isPopup()))
+                    .performScrollTo().assertIsDisplayed().performClick()
+            }
+        }
+        readerAction("삭제")
+        text("취소").assertIsDisplayed().performClick()
+        readerAction("이동")
         text("프로젝트").performClick()
         text("디자인 검토 일정").assertDoesNotExist()
         action("탐색 메뉴")
