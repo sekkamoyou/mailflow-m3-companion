@@ -37,7 +37,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = 4
-        versionName = "0.4.0"
+        versionName = "0.4.0-alpha.1"
         buildConfigField("String", "BUILD_SHA", "\"$buildSha\"")
         testInstrumentationRunner = "dev.mailflow.m3.MailFlowTestRunner"
     }
