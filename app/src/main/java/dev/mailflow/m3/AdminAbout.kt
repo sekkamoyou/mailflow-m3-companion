@@ -1,0 +1,108 @@
+package dev.mailflow.m3
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import org.json.JSONObject
+
+internal const val MAILFLOW_WEBSITE_URL = "https://mailflow.sh"
+internal const val MAILFLOW_PRICING_URL = "https://mailflow.sh/#pricing"
+internal const val MAILFLOW_KOFI_URL = "https://ko-fi.com/mailflow"
+internal const val MAILFLOW_SPONSORS_URL = "https://github.com/sponsors/maathimself"
+internal const val MAILFLOW_FRONTEND_SOURCE_URL =
+    "https://github.com/sekkamoyou/mailflow-m3/tree/mailflow-m3/frontend-material"
+internal const val MAILFLOW_BACKEND_SOURCE_URL =
+    "https://github.com/sekkamoyou/mailflow-m3/tree/mailflow-m3/backend"
+internal const val MAILFLOW_LICENSE_FALLBACK_URL =
+    "https://github.com/sekkamoyou/mailflow-m3/blob/mailflow-m3/LICENSE"
+
+internal fun mailflowLicenseUrl(origin: String): String =
+    if (origin.isBlank()) MAILFLOW_LICENSE_FALLBACK_URL else "${origin.trimEnd('/')}/licenses/AGPL-3.0.txt"
+
+internal fun shortBuildId(sha: String?): String =
+    if (sha != null && Regex("^[a-f0-9]{7,64}$", RegexOption.IGNORE_CASE).matches(sha)) sha.take(7) else "—"
+
+internal fun backendVersionLabel(version: String?): String =
+    if (version != null && Regex("^\\d").containsMatchIn(version)) "v${version.replace(Regex("-m3$"), "")}-m3" else "—"
+
+@Composable
+private fun InfoLinkRow(label: String, value: String, url: String, onError: (String) -> Unit) {
+    val uri = LocalUriHandler.current
+    Row(
+        Modifier.fillMaxWidth().clickable(enabled = url.isNotBlank()) {
+            runCatching { uri.openUri(url) }.onFailure { onError(tr("링크를 열 수 없습니다.")) }
+        }.padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+// Shared by the admin About screen and the Settings hook (AD-130): every signed-in user can
+// reach the project website, AGPL text, source repos, sponsorship and business-license pages.
+@Composable
+internal fun AppInfoLinks(origin: String = "") {
+    var error by remember { mutableStateOf("") }
+    val fail: (String) -> Unit = { error = it }
+    Column(Modifier.fillMaxWidth()) {
+        InfoLinkRow(tr("웹사이트"), "mailflow.sh", MAILFLOW_WEBSITE_URL, fail)
+        InfoLinkRow(tr("라이선스"), "AGPL-3.0", mailflowLicenseUrl(origin), fail)
+        InfoLinkRow(tr("프런트엔드 소스"), "MailFlow M3", MAILFLOW_FRONTEND_SOURCE_URL, fail)
+        InfoLinkRow(tr("백엔드 소스"), "MailFlow backend", MAILFLOW_BACKEND_SOURCE_URL, fail)
+        HorizontalDivider(Modifier.padding(vertical = 6.dp))
+        InfoLinkRow(tr("Ko-fi"), "ko-fi.com/mailflow", MAILFLOW_KOFI_URL, fail)
+        InfoLinkRow(tr("GitHub Sponsors"), "github.com/sponsors/maathimself", MAILFLOW_SPONSORS_URL, fail)
+        InfoLinkRow(tr("비즈니스 라이선스"), "mailflow.sh/#pricing", MAILFLOW_PRICING_URL, fail)
+        if (error.isNotEmpty()) AdminNote(error, danger = true)
+    }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+internal fun AppVersionInfo(mail: Mailbox) {
+    var info by remember(mail.api) { mutableStateOf<JSONObject?>(null) }
+    LaunchedEffect(mail.api) {
+        // /version is public and non-sensitive; never call admin-only endpoints from app info.
+        info = if (mail.api.demo) JSONObject() else try {
+            mail.api.request("GET", "/version") as? JSONObject ?: JSONObject()
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { JSONObject() }
+    }
+    InfoRow(tr("클라이언트 버전"), BuildConfig.VERSION_NAME)
+    InfoRow(tr("클라이언트 빌드"), shortBuildId(BuildConfig.BUILD_SHA))
+    val status = info
+    InfoRow(tr("서버 버전"), if (status == null) "…" else backendVersionLabel(status.str("version")))
+    InfoRow(tr("서버 빌드"), if (status == null) "…" else shortBuildId(status.str("sha")))
+}
+
+@Composable
+internal fun AdminAbout(mail: Mailbox, back: () -> Unit, openDiagnostics: () -> Unit) {
+    val actions = rememberAdminActions()
+    val origin = (mail.api as? HttpMailApi)?.origin.orEmpty()
+    AdminFrame(tr("앱 정보"), back, actions) {
+        Text("MailFlow M3", style = MaterialTheme.typography.headlineSmall)
+        AdminNote(tr("오픈 소스 자체 호스팅 이메일 클라이언트"))
+        AdminHeading(tr("버전 정보"))
+        AppVersionInfo(mail)
+        AdminHeading(tr("링크 및 후원"))
+        AppInfoLinks(origin)
+        AdminHeading(tr("진단"))
+        AdminNote(tr("이메일 주소, 이름, 메시지 내용, 비밀 정보가 없는 공유 가능한 진단 보고서를 만듭니다."))
+        OutlinedButton({ openDiagnostics() }, enabled = !actions.busy) { Text(tr("진단 보고서 생성")) }
+    }
+}

@@ -1,0 +1,574 @@
+package dev.mailflow.m3
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.*
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+@Composable
+private fun ReaderDragPreview(mail: Mailbox, row: JSONObject, forward: Boolean, modifier: Modifier = Modifier) {
+    SwipeDragPreview(mail, row, forward, modifier)
+}
+
+@Composable
+fun Reader(mail: Mailbox, message: JSONObject) {
+    val context = LocalContext.current
+    var find by remember { mutableStateOf(false) }
+    var findCommand by remember { mutableIntStateOf(0) }
+    var unsubscribe by remember(message.id) { mutableStateOf(false) }
+    DisposableEffect(find) {
+        mail.findingText = find
+        onDispose { mail.findingText = false }
+    }
+    var term by remember { mutableStateOf("") }
+    var drag by remember(message.id) { mutableFloatStateOf(0f) }
+    val active = mail.current?.id == message.id
+    val body = mail.body.takeIf { active }
+    LaunchedEffect(active, body, message.id) {
+        if (active && body != null) ReaderSelectionStore.remember(context, mail, message.id)
+    }
+    val ready = body != null
+    val draft = mail.isDraft(message)
+    val view = mail.messages
+    val index = view.indexOfFirst { it.id == message.id || it.str("thread_id").isNotEmpty() && it.str("thread_id") == message.str("thread_id") }
+    val dragTarget = if (drag == 0f || index < 0) null
+        else view.getOrNull(index + if (drag < 0) 1 else -1)
+    BackHandler(find) { find = false; term = "" }
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().pointerInput(message.id, view, index) {
+        var distance = 0f
+        detectHorizontalDragGestures(
+            onDragStart = { distance = 0f; drag = 0f },
+            onDragEnd = {
+                drag = 0f
+                if (index >= 0 && kotlin.math.abs(distance) > size.width * .35f) {
+                    view.getOrNull(index + if (distance < 0) 1 else -1)?.let { mail.open(it) }
+                }
+            },
+            onDragCancel = { distance = 0f; drag = 0f }
+        ) { _, delta -> distance += delta; drag = distance }
+    }) {
+        if (find) {
+            TextField(term, { term = it }, Modifier.fillMaxWidth().onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown &&
+                    (event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
+                        event.nativeKeyEvent.keyCode == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                    findCommand += if (event.isShiftPressed) -1 else 1
+                    true
+                } else false
+            }, singleLine = true,
+                placeholder = { Text(tr("본문에서 찾기")) },
+                leadingIcon = { BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("검색 종료")) { find = false; term = "" } },
+                trailingIcon = { BarIcon(Icons.Outlined.Clear, tr("지우기")) { term = "" } })
+        } else MessageActions(mail, listOf(message), reader = true, onSearch = { find = true })
+        if (ready && !find && canShowUnsubscribeNotice(message, mail.unsubscribedLocally)) {
+            Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(tr("이 메일링 리스트의 구독을 취소할 수 있습니다."), Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton({ unsubscribe = true }) { Text(tr("구독 취소")) }
+                }
+            }
+        }
+        Surface(Modifier.weight(1f).fillMaxWidth(), color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.extraLarge) {
+            Column {
+                val draftStatus = mail.replyDrafts[message.id]
+                if (replyDraftVisible(message, mail.query.folder, draftStatus)) {
+                    val retry = !draftStatus?.error.isNullOrBlank()
+                    OutlinedButton(
+                        onClick = { mail.replyDraft(message) },
+                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)
+                            .heightIn(min = 36.dp)
+                            .semantics {
+                                contentDescription = if (retry) tr("답장 초안 다시 찾기") else tr("답장 초안 열기")
+                            }
+                    ) {
+                        Icon(Icons.Outlined.Drafts, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("답장 초안"))
+                    }
+                }
+                TagLabels(mail.tags[message.id], Modifier.padding(horizontal = 16.dp))
+                when {
+                    body != null -> MessageContent(mail.api, message, body, { mail.openMailtoTarget(it) }, Modifier.weight(1f),
+                        thread = { Conversation(mail, message) },
+                        onStar = { mail.flag(listOf(message), "star", !(message.starred || message.optBoolean("others_starred"))) },
+                        search = term, mail = mail, findCommand = findCommand,
+                        onRetryBody = { mail.open(message) },
+                        onSubjectResolved = { mail.applyResolvedSubject(message.id, it) })
+                    mail.bodyError.isNotBlank() -> StatusPanel(Icons.Outlined.CloudOff, tr("본문을 불러올 수 없습니다"),
+                        mail.bodyError, tr("다시 시도")) { mail.open(message) }
+                    else -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+        }
+        AnimatedVisibility(ready && !find) {
+            Row(Modifier.padding(12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (draft) {
+                    FilledTonalButton({ mail.compose("draft") }, Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Icon(Icons.Outlined.Edit, tr("임시 메일 편집"))
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("임시 메일 편집"))
+                    }
+                } else {
+                    val replyAll = mail.prefs.str("replyDefault") == "replyAll"
+                    val label = if (replyAll) tr("전체 답장") else tr("답장")
+                    OutlinedButton({ mail.compose(if (replyAll) "replyAll" else "reply") },
+                        Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(8.dp)) {
+                        Icon(if (replyAll) Icons.AutoMirrored.Outlined.ReplyAll else Icons.AutoMirrored.Outlined.Reply, label)
+                        Spacer(Modifier.width(8.dp))
+                        Text(label)
+                    }
+                    OutlinedButton({ mail.compose("forward") }, Modifier.weight(1f).heightIn(min = 48.dp), contentPadding = PaddingValues(8.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.Forward, tr("전달"))
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("전달"))
+                    }
+                    var tools by remember { mutableStateOf(false) }
+                    FilledTonalIconButton({ tools = true }, Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.AutoAwesome, tr("메일 도구"))
+                    }
+                    if (tools && body != null) MessageTools(mail, message, body) { tools = false }
+                }
+            }
+        }
+    }
+    dragTarget?.let { target ->
+        ReaderDragPreview(mail, target, drag < 0,
+            Modifier.align(if (drag < 0) Alignment.CenterEnd else Alignment.CenterStart))
+    }
+    }
+    if (unsubscribe) Unsubscribe(mail, message) { unsubscribe = false }
+}
+
+@Composable
+private fun Conversation(mail: Mailbox, message: JSONObject) {
+    val rows = mail.conversation
+    if (rows.size < 2) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var expanded by remember { mutableStateOf(false) }
+    var openBodies by remember(rows.map { it.id }) { mutableStateOf(setOf<String>()) }
+    var loadingBodies by remember(rows.map { it.id }) { mutableStateOf(setOf<String>()) }
+    var bodyErrors by remember(rows.map { it.id }) { mutableStateOf(emptyMap<String, String>()) }
+    var aiRow by remember(rows.map { it.id }) { mutableStateOf<Pair<JSONObject, JSONObject>?>(null) }
+    var todoistRow by remember(rows.map { it.id }) { mutableStateOf<JSONObject?>(null) }
+    fun bodyFor(row: JSONObject): JSONObject? =
+        mail.cachedReaderBody(row.id) ?: mail.body?.takeIf { mail.current?.id == row.id }
+
+    fun loadBody(row: JSONObject, onLoaded: (JSONObject) -> Unit) {
+        val cached = bodyFor(row)
+        if (cached != null) { onLoaded(cached); return }
+        if (row.id in loadingBodies) return
+        loadingBodies = loadingBodies + row.id
+        bodyErrors = bodyErrors - row.id
+        scope.launch {
+            try {
+                val fetched = fetchMessageBodyWithRetry(mail.api, row.id)
+                mail.cacheReaderBody(row.id, fetched)
+                onLoaded(fetched)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                bodyErrors = bodyErrors + (row.id to e.userMessage())
+            } finally {
+                loadingBodies = loadingBodies - row.id
+            }
+        }
+    }
+
+    fun toggleBody(row: JSONObject) {
+        if (row.id in openBodies) { openBodies = openBodies - row.id; return }
+        if (openBodies.size >= 4) {
+            mail.show(tr("한 번에 최대 4개 대화 본문을 펼칠 수 있습니다."))
+            return
+        }
+        if (row.id in loadingBodies) return
+        val cached = bodyFor(row)
+        if (cached != null) { openBodies = openBodies + row.id; return }
+        loadingBodies = loadingBodies + row.id
+        bodyErrors = bodyErrors - row.id
+        scope.launch {
+            try {
+                val fetched = fetchMessageBodyWithRetry(mail.api, row.id)
+                mail.cacheReaderBody(row.id, fetched)
+                openBodies = openBodies + row.id
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                bodyErrors = bodyErrors + (row.id to e.userMessage())
+            } finally {
+                loadingBodies = loadingBodies - row.id
+            }
+        }
+    }
+
+    fun composeRow(row: JSONObject, mode: String) {
+        loadBody(row) { body -> mail.compose(mode, source = row, content = body) }
+    }
+
+    fun printRow(row: JSONObject) {
+        loadBody(row) { body ->
+            runCatching { printMail(context, row, body, mail.api) }
+                .onFailure { mail.show(tr("인쇄 서비스를 열 수 없습니다.")) }
+        }
+    }
+
+    TextButton({ expanded = !expanded }) {
+        Icon(Icons.Outlined.Forum, null)
+        Text(tr("대화 {1}개", rows.size), Modifier.padding(start = 8.dp))
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+    }
+    AnimatedVisibility(expanded) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            rows.forEach { row ->
+                val body = bodyFor(row)
+                val open = row.id in openBodies && body != null
+                val starred = row.starred || row.optBoolean("others_starred")
+                val loading = row.id in loadingBodies
+                Surface(shape = MaterialTheme.shapes.medium,
+                    color = if (row.id == message.id) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f).clickable { mail.open(row, inThread = true) }) {
+                                Text(row.sender + " · " + messageDate(row.str("date"), clock = mail.prefs.str("timeFormat")),
+                                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(row.str("snippet"), maxLines = if (open) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            BarIcon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                if (open) tr("본문 접기") else tr("본문 펼치기")) { toggleBody(row) }
+                        }
+                        TagLabels(mail.tags[row.id])
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (!mail.isDraft(row)) {
+                                TextButton({ composeRow(row, "reply") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(tr("답장")) }
+                                TextButton({ composeRow(row, "replyAll") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(tr("전체 답장")) }
+                                TextButton({ composeRow(row, "forward") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) { Text(tr("전달")) }
+                            }
+                            TextButton({ mail.flag(listOf(row), "read", !row.read) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                Text(if (row.read) tr("안 읽음으로 표시") else tr("읽음으로 표시"))
+                            }
+                            BarIcon(if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                                if (starred) tr("별표 삭제") else tr("별표 추가")) {
+                                mail.flag(listOf(row), "star", !starred)
+                            }
+                            BarIcon(Icons.Outlined.Print, tr("메일 인쇄")) { printRow(row) }
+                            BarIcon(Icons.Outlined.AutoAwesome, tr("AI 도구")) {
+                                loadBody(row) { loaded -> aiRow = row to loaded }
+                            }
+                            if (!mail.api.demo) {
+                                BarIcon(Icons.Outlined.TaskAlt, tr("Todoist에 추가")) {
+                                    todoistRow = row
+                                }
+                            }
+                        }
+                        bodyErrors[row.id]?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (open && body != null) {
+                            Surface(Modifier.fillMaxWidth().height(320.dp), shape = MaterialTheme.shapes.small) {
+                                MessageContent(mail.api, row, body, { mail.openMailtoTarget(it) }, Modifier.fillMaxSize(),
+                                    onStar = { mail.flag(listOf(row), "star", !starred) }, mail = mail,
+                                    onRetryBody = { mail.open(row) },
+                                    onSubjectResolved = { mail.applyResolvedSubject(row.id, it) })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    aiRow?.let { (row, body) ->
+        AiMessageSheet(mail, row, body) { aiRow = null }
+    }
+    todoistRow?.let { row ->
+        TodoistTask(mail, row) { todoistRow = null }
+    }
+}
+
+@Composable
+fun SelectionBar(mail: Mailbox) {
+    val rows = mail.messages.filter { it.id in mail.selection }
+    if (rows.isNotEmpty()) MessageActions(mail, rows, reader = false)
+}
+
+private data class Action(val icon: ImageVector, val label: String, val enabled: Boolean = true, val run: () -> Unit)
+
+@Composable
+private fun MessageActions(mail: Mailbox, rows: List<JSONObject>, reader: Boolean, onSearch: () -> Unit = {}) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val first = rows.first()
+    val oneAccount = rows.all { it.str("account_id") == first.str("account_id") }
+    val star = rows.any { !it.starred && !it.optBoolean("others_starred") }
+    val read = rows.any { !it.read }
+    val spam = mail.selectionSpam(rows)
+    val missingFolders = rows.map { it.str("account_id") }.distinct().filter { mail.spamPaths(it) == null }
+    LaunchedEffect(missingFolders.joinToString(","), rows.size) {
+        missingFolders.forEach { id -> if (mail.spamPaths(id) == null) mail.getFolders(id) }
+    }
+    var menu by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf("") }
+    val draft = reader && mail.isDraft(first)
+    val address = first.str("reply_from_email").ifBlank { first.str("from_email") }.trim()
+    val subject = first.str("reply_subject").ifBlank { first.str("subject") }.trim()
+    fun copyText(label: String, value: String) {
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
+        if (android.os.Build.VERSION.SDK_INT < 33) mail.show(tr("복사했습니다."))
+    }
+    val actions = buildList {
+        if (!draft) add(Action(Icons.Outlined.Archive, tr("보관")) { mail.change(rows, "archive") })
+        add(Action(Icons.Outlined.Delete, tr("삭제")) { dialog = "delete" })
+        add(Action(if (read) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread,
+            if (read) tr("읽음으로 표시") else tr("안 읽음으로 표시")) {
+            mail.flag(rows, "read", read)
+            if (!read && reader) mail.closeMessage()
+        })
+        if (oneAccount) add(Action(Icons.AutoMirrored.Outlined.DriveFileMove, tr("이동")) { dialog = "move" })
+        if (!reader) add(Action(if (star) Icons.Outlined.StarOutline else Icons.Filled.Star, if (star) tr("별표 추가") else tr("별표 삭제")) {
+            mail.flag(rows, "star", star)
+        })
+        if (rows.size > 1) {
+            add(Action(Icons.Outlined.Report, if (spam.action == "ham") tr("스팸 해제") else tr("스팸 신고"), spam.enabled) {
+                dialog = spam.action
+            })
+        }
+        if (rows.size == 1) {
+            add(Action(Icons.AutoMirrored.Outlined.Label, tr("태그 관리")) { dialog = "tags" })
+            if (first.str("thread_id").isNotBlank()) add(Action(Icons.Outlined.Forum, tr("대화 작업")) { dialog = "thread" })
+            if (reader && !draft && mail.body != null) {
+                val replyAll = mail.prefs.str("replyDefault") != "replyAll"
+                add(Action(if (replyAll) Icons.AutoMirrored.Outlined.ReplyAll else Icons.AutoMirrored.Outlined.Reply,
+                    if (replyAll) tr("전체 답장") else tr("답장")) { mail.compose(if (replyAll) "replyAll" else "reply") })
+            }
+            if (!draft) add(Action(Icons.Outlined.AttachEmail, tr("첨부파일로 전달")) {
+                mail.composeForwardAsAttachment(first)
+            })
+            if (reader) add(Action(Icons.Outlined.FindInPage, tr("본문에서 찾기"), true, onSearch))
+            if (reader) mail.body?.let { body ->
+                add(Action(Icons.AutoMirrored.Outlined.OpenInNew, tr("새 창에서 열기")) { mail.detach(first, body) })
+                add(Action(Icons.Outlined.Print, tr("인쇄 및 PDF 저장")) {
+                    runCatching { printMail(context, first, body, mail.api) }.onFailure { mail.show(tr("인쇄 서비스를 열 수 없습니다.")) }
+                })
+                if (first.str("thread_id").isNotBlank()) add(Action(Icons.Outlined.Print, tr("대화 전체 인쇄")) {
+                    scope.launch {
+                        try {
+                            val result = collectConversationPrintResult(mail, first, body)
+                            if (result.entries.isNotEmpty()) printConversation(context, result.entries, mail.api)
+                            if (result.failed.isNotEmpty()) mail.show(conversationPrintFailureNotice(result.failed))
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            mail.show(e.userMessage())
+                        }
+                    }
+                })
+                add(Action(Icons.Outlined.Share, tr("메일 본문 공유")) {
+                    runCatching { shareMail(context, first, body) }.onFailure { mail.show(tr("공유 창을 열 수 없습니다.")) }
+                })
+            }
+            if (mail.api is HttpMailApi) add(Action(Icons.Outlined.Link, tr("메일 링크 복사")) {
+                copyText("MailFlow", messageLink(mail.api.origin, first))
+            })
+            if (subject.isNotBlank()) {
+                add(Action(Icons.Outlined.ContentCopy, tr("제목 복사")) { copyText(tr("제목"), subject) })
+                add(Action(Icons.Outlined.Search, tr("같은 제목의 메일 찾기")) {
+                    mail.navigate(relatedMail(first.str("account_id"), "subject", subject))
+                })
+            }
+            if (address.isNotBlank()) {
+                add(Action(Icons.Outlined.ContentCopy, tr("보낸 사람 주소 복사")) { copyText(tr("보낸 사람"), address) })
+                add(Action(Icons.Outlined.PersonSearch, tr("이 사람이 보낸 메일 찾기")) {
+                    mail.navigate(relatedMail(first.str("account_id"), "from", address))
+                })
+            }
+            if (first.snoozed) {
+                add(Action(Icons.Outlined.AlarmOff, tr("다시 알림 취소")) { mail.change(rows, "unsnooze") })
+                add(Action(Icons.Outlined.Schedule, tr("다시 알림 변경")) { dialog = "resnooze" })
+            } else add(Action(Icons.Outlined.Schedule, tr("다시 알림")) { dialog = "snooze" })
+            add(Action(Icons.Outlined.ContentCopy, tr("폴더에 복사")) { dialog = "copy" })
+            if (mail.categorized) {
+                add(Action(Icons.Outlined.Category, tr("분류 변경")) { dialog = "category" })
+                add(Action(Icons.Outlined.FilterAlt, tr("이 발신자 자동 분류")) { dialog = "sender" })
+            }
+            if (address.matches(directoryAddress) && !isOwnMail(first, mail.accounts, mail.folders)) {
+                add(Action(Icons.Outlined.Block, tr("발신자 차단")) { dialog = "block" })
+            }
+            val ruleFrom = address.ifBlank { first.str("from_name").trim() }
+            if (ruleFrom.isNotBlank()) {
+                add(Action(Icons.AutoMirrored.Outlined.Rule, tr("발신자 기준 규칙 만들기")) {
+                    mail.ruleSender = ruleFrom
+                    mail.page = Page.RULES
+                })
+            }
+            if (canShowUnsubscribeNotice(first, mail.unsubscribedLocally)) add(Action(Icons.Outlined.Unsubscribe, tr("구독 취소")) { dialog = "unsubscribe" })
+            if (spam.action == "ham") {
+                add(Action(Icons.Outlined.Report, tr("스팸 해제")) { dialog = "ham" })
+            } else if (!mail.spamPaths(first.str("account_id")).isNullOrEmpty()) {
+                add(Action(Icons.Outlined.Report, tr("스팸 신고")) { dialog = "spam" })
+            }
+            if (!mail.api.demo) add(Action(Icons.Outlined.Policy, tr("스팸 판정 정보")) { dialog = "explain" })
+            if (reader) {
+                val i = mail.messages.indexOfFirst { it.id == first.id }
+                if (i > 0) add(Action(Icons.Outlined.KeyboardArrowUp, tr("이전 메일")) { mail.messages.getOrNull(i - 1)?.let { mail.open(it) } })
+                if (i >= 0 && i < mail.messages.lastIndex)
+                    add(Action(Icons.Outlined.KeyboardArrowDown, tr("다음 메일")) { mail.messages.getOrNull(i + 1)?.let { mail.open(it) } })
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val available = maxWidth - if (reader) 64.dp else 136.dp
+        val visible = (available.value.toInt() / 48 - 1).coerceIn(0, 4)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).heightIn(min = 64.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (reader) BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("목록으로"), action = mail::closeMessage)
+            else {
+                BarIcon(Icons.Outlined.Close, tr("선택 취소")) { mail.selection = emptySet() }
+                Text(tr("{1}개", rows.size), style = MaterialTheme.typography.titleMedium, maxLines = 1)
+            }
+            Spacer(Modifier.weight(1f))
+            actions.take(visible).forEach { action -> BarIcon(action.icon, action.label, !mail.mutating && action.enabled, action.run) }
+            Box {
+                BarIcon(Icons.Outlined.MoreVert, tr("더보기"), !mail.mutating) { menu = true }
+                DropdownMenu(menu, { menu = false }) {
+                    if (!reader) DropdownMenuItem(text = { Text(tr("전체 선택")) }, leadingIcon = { Icon(Icons.Outlined.SelectAll, null) },
+                        onClick = { menu = false; mail.selection = mail.messages.take(500).map { it.id }.toSet() })
+                    actions.drop(visible).forEach { action ->
+                        DropdownMenuItem(text = { Text(action.label) }, leadingIcon = { Icon(action.icon, null) },
+                            enabled = action.enabled, onClick = { menu = false; action.run() })
+                    }
+                }
+            }
+        }
+    }
+    if (mail.mutating && reader) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (dialog.isNotBlank()) MailActionDialog(mail, rows, dialog) { dialog = "" }
+}
+
+@Composable
+fun MailActionDialog(mail: Mailbox, rows: List<JSONObject>, dialog: String, close: () -> Unit) {
+    val first = rows.first()
+    when (dialog) {
+        "tags" -> TagDialog(mail, first.id, close)
+        "block" -> BlockSenderDialog(mail, first.str("reply_from_email").ifBlank { first.str("from_email") }.trim(), close)
+        "thread" -> key(first.id) { ThreadActionDialog(mail, first, close) }
+        "sender" -> CategorySenderRule(mail, first, close)
+        "explain" -> SpamExplanation(mail, first.id, close)
+        "unsubscribe" -> Unsubscribe(mail, first, close)
+        "snooze", "resnooze" -> SnoozePicker(close) {
+            mail.change(rows, if (first.snoozed) "resnooze" else "snooze", it.toString())
+            close()
+        }
+        "delete", "spam", "ham" -> {
+            val label = when (dialog) { "delete" -> tr("삭제"); "ham" -> tr("스팸 해제"); else -> tr("스팸 신고") }
+            AlertDialog(onDismissRequest = close,
+                title = { Text(tr("메일 {1}개를 {2}할까요?", rows.size, label)) },
+                text = { Text(if (dialog == "delete") tr("휴지통에 있거나 휴지통이 없는 계정의 메일은 영구 삭제될 수 있습니다.")
+                    else first.subject) },
+                confirmButton = { TextButton({ mail.change(rows, dialog); close() }) { Text(label) } },
+                dismissButton = { TextButton(close) { Text(tr("취소")) } })
+        }
+        "move", "copy" -> MailFolderDialog(mail, rows, dialog, close) { path ->
+            mail.change(rows, dialog, path)
+            close()
+        }
+        "category" -> {
+            AlertDialog(onDismissRequest = close,
+                title = { Text(tr("분류 변경")) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        categories.forEach { (key, title) ->
+                            Text(title, Modifier.fillMaxWidth().clickable {
+                                mail.change(rows, dialog, key)
+                                close()
+                            }.padding(vertical = 16.dp), style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                },
+                confirmButton = { TextButton(close) { Text(tr("취소")) } })
+        }
+    }
+}
+
+@Composable
+private fun Unsubscribe(mail: Mailbox, row: JSONObject, close: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var target by remember { mutableStateOf("") }
+    AlertDialog(onDismissRequest = { if (!busy) close() },
+        title = { Text(if (target.isBlank()) tr("구독을 취소할까요?") else tr("외부 앱에서 계속할까요?")) },
+        text = { Text(target.ifBlank { row.str("from_email") }) },
+        dismissButton = { TextButton(close, enabled = !busy) { Text(tr("닫기")) } },
+        confirmButton = {
+            TextButton({
+                scope.launch {
+                    busy = true
+                    try {
+                        if (target.isNotBlank()) {
+                            val safe = safeUnsubscribeTarget(target) ?: error(tr("구독 취소에 실패했습니다."))
+                            val opened = runCatching {
+                                when (safe) {
+                                    is UnsubscribeTarget.Browser -> openMailBrowser(context, safe.url)
+                                    is UnsubscribeTarget.Mail -> context.startActivity(Intent(Intent.ACTION_SENDTO, safe.mailto.toUri()))
+                                }
+                            }.isSuccess
+                            if (!opened) { mail.show(tr("외부 앱을 열 수 없습니다.")); return@launch }
+                            mail.show(if (safe is UnsubscribeTarget.Mail) tr("메일 앱에서 구독 취소 메시지를 열었습니다. 보내면 완료됩니다.")
+                                else tr("구독 취소 페이지를 열었습니다. 그곳에서 확인해 주세요."))
+                            close()
+                        } else {
+                            val response = mail.api.request("POST", "/mail/messages/${encode(row.id)}/unsubscribe") as JSONObject
+                            val outcome = unsubscribeOutcome(response)
+                            when (outcome.kind) {
+                                "done" -> { mail.showUnsubscribed(row); close() }
+                                "open" -> {
+                                    val safe = safeUnsubscribeTarget(outcome.target)
+                                    if (safe == null) { mail.show(tr("구독 취소에 실패했습니다.")); close() }
+                                    else target = outcome.target
+                                }
+                                else -> { mail.show(tr("구독 취소에 실패했습니다.")); close() }
+                            }
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { mail.show(e.userMessage()); close() }
+                    finally { busy = false }
+                }
+            }, enabled = !busy) { Text(if (target.isEmpty()) tr("구독 취소") else tr("열기")) }
+        })
+}

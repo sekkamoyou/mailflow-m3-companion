@@ -1,0 +1,1693 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package dev.mailflow.m3
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.automirrored.outlined.ReplyAll
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.edit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+
+@Composable
+fun ComposerScreen(
+    api: MailApi, accounts: List<JSONObject>, seed: ComposeSeed,
+    onClose: () -> Unit, onComplete: (String) -> Unit,
+    workScope: CoroutineScope = rememberCoroutineScope(),
+    undoSeconds: Int = 10,
+    mail: Mailbox? = null,
+    windowed: Boolean = false,
+    canWindow: Boolean = false,
+    onToggleWindow: (() -> Unit)? = null
+) {
+    val options = remember(accounts) { senders(accounts) }
+    val appContext = LocalContext.current.applicationContext
+    val composePrefs = remember(appContext) { appContext.getSharedPreferences("mailflow-compose", Context.MODE_PRIVATE) }
+    var loadError by remember(seed) { mutableStateOf("") }
+    var retry by remember(seed) { mutableIntStateOf(0) }
+    val source = seed.recovered ?: seed
+    LaunchedEffect(source, retry, options) {
+        if (source.session != null) return@LaunchedEffect
+        loadError = ""
+        try {
+            if (source.restore == null && !seed.checkedReplyDraft && source.mode.startsWith("reply") && seed.text.isEmpty() &&
+                mail?.prefs?.optBoolean("autoOpenReplyDrafts") == true && source.message != null) {
+                val existing = openReplyDraft(api, source.message)
+                seed.checkedReplyDraft = true
+                if (existing != null) {
+                    seed.recovered = existing
+                    return@LaunchedEffect
+                }
+            }
+            // body.bccAddresses can be empty for an unsynced draft. Only /bcc checks the IMAP headers.
+            val bcc = when {
+                source.mode != "draft" -> JSONArray()
+                api.demo -> source.body?.optJSONArray("bccAddresses") ?: JSONArray()
+                source.message?.has("bcc_addresses") == true && !source.message.isNull("bcc_addresses") ->
+                    source.message.getJSONArray("bcc_addresses")
+                else -> {
+                    val id = requireNotNull(source.message).getString("id")
+                    (api.request("GET", "/mail/messages/${encode(id)}/bcc") as JSONObject).getJSONArray("bcc")
+                }
+            }
+            val lastUsed = source.lastUsedAccountId.ifBlank {
+                composePrefs.getString("lastFromAccount", "").orEmpty()
+            }
+            val working = if (lastUsed.isBlank() || source.lastUsedAccountId == lastUsed) source
+                else source.copy(lastUsedAccountId = lastUsed)
+            val bodyData = if (working.restore != null) working.body
+                else withContext(Dispatchers.IO) { working.forwardBodyForCompose(api) }
+            source.session = ComposerSession(withContext(Dispatchers.Default) {
+                working.initialForm(options, bcc, bodyData, mail?.folders.orEmpty())
+            }).also {
+                it.deferredNames = needsDeferredNames(it.form)
+                if (source.mode == "scheduled") it.schedule(Instant.parse(source.message!!.str("sendAt")))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            loadError = e.userMessage()
+        }
+    }
+    val state = source.session
+    if (state == null) {
+        fun leave() {
+            if (source.mode == "scheduled") workScope.launch { runCatching { releaseSchedule(api, source.message!!) } }
+            onClose()
+        }
+        BackHandler { leave() }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            if (loadError.isBlank()) CircularProgressIndicator() else {
+                Text(loadError, color = MaterialTheme.colorScheme.error)
+                TextButton({ retry++ }) { Text(tr("다시 시도")) }
+                if (!seed.checkedReplyDraft && source.mode.startsWith("reply")) TextButton({
+                    seed.checkedReplyDraft = true
+                    retry++
+                }) { Text(tr("새 답장 작성")) }
+            }
+            TextButton(::leave) { Text(tr("닫기")) }
+        }
+        return
+    }
+    val resolver = appContext.contentResolver
+    val form = state.form
+    val plaintext = mail?.prefs?.optBoolean("plaintextEmail") == true
+    val reserveWindowResize = LocalComposeWindowResizeClearance.current
+    val scheduled = source.message?.takeIf { source.mode == "scheduled" }
+    val enabled = !state.busy && state.completed.isEmpty()
+    val cursor = remember(state) { ComposeCursor() }
+    var formatting by remember { mutableStateOf(false) }
+    var templateSelection by remember(state) { mutableStateOf<TextRange?>(null) }
+    var writing by remember { mutableStateOf(false) }
+    var signatureEditor by remember { mutableStateOf(false) }
+    var quoteEditor by remember { mutableStateOf(false) }
+    var aiReplacement by remember { mutableStateOf<String?>(null) }
+    var quoteExpanded by remember { mutableStateOf(false) }
+    var discard by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Boolean?>(null) }
+    var confirmCloseAfter by remember { mutableStateOf(true) }
+    var copies by remember { mutableStateOf(form.cc.isNotBlank() || form.bcc.isNotBlank()) }
+    var fromMenu by remember { mutableStateOf(false) }
+    var replyMenu by remember { mutableStateOf(false) }
+    var scheduling by remember { mutableStateOf(false) }
+    var priorities by remember { mutableStateOf(false) }
+    var formatFocus by remember { mutableIntStateOf(0) }
+    var savedNotice by remember { mutableStateOf("") }
+    var draftAttachConfirm by remember { mutableStateOf(false) }
+    var draftSaveCloseAfter by remember { mutableStateOf(false) }
+    var scheduledDraftConfirm by remember { mutableStateOf(false) }
+    var scheduledDraftCloseAfter by remember { mutableStateOf(false) }
+    var deleteDraftConfirm by remember { mutableStateOf(false) }
+    var scheduledNotice by remember(state) { mutableStateOf<ScheduledCreationNotice?>(null) }
+    var scheduledNoticeBusy by remember(state) { mutableStateOf(false) }
+    var scheduledNoticeError by remember(state) { mutableStateOf("") }
+    var restoring by remember(state) { mutableStateOf(false) }
+    var clockNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var sentResult by remember(state) { mutableStateOf<JSONObject?>(null) }
+    var holdLost by remember(state) { mutableStateOf(false) }
+    var holdReady by remember(state) { mutableStateOf(scheduled == null) }
+    var dueClose by remember { mutableStateOf(false) }
+    var dueCloseDiscarded by remember { mutableStateOf(false) }
+    var dropActive by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val editHold = remember(state, scheduled?.str("id"), scheduled?.str("editToken")) {
+        scheduled?.let { row ->
+            ScheduledEditHold(
+                id = row.str("id"), version = row.optInt("version"),
+                initialToken = row.str("editToken").takeIf { it.isNotBlank() }, api = api,
+                isDue = { scheduledHoldDue(row) },
+                onLost = { error ->
+                    holdLost = true
+                    holdReady = false
+                    state.error = scheduleErrorText(error)
+                }
+            )
+        }
+    }
+    val canSubmit = enabled && form.sender != null &&
+        (scheduled == null || (holdReady && !holdLost && editHold?.isHeld() == true))
+    val canSave = canSubmit && !state.autosaving
+    val ccFocus = remember { FocusRequester() }
+    val bccFocus = remember { FocusRequester() }
+    val subjectFocus = remember { FocusRequester() }
+    val bodyFocus = remember { FocusRequester() }
+    val toFocus = remember { FocusRequester() }
+    var initialFocusDone by remember(state) { mutableStateOf(false) }
+    LaunchedEffect(state) {
+        if (initialFocusDone) return@LaunchedEffect
+        val target = if (initialComposeFocus(source) == ComposeFocus.EDITOR) bodyFocus else toFocus
+        withFrameNanos { }
+        runCatching { target.requestFocus() }
+        initialFocusDone = true
+    }
+    LaunchedEffect(state) { state.stopMinimizedDeliveryNotice(mail) }
+    val dialogOpen by rememberUpdatedState(discard || confirm != null || templateSelection != null || writing ||
+        scheduling || signatureEditor || quoteEditor || aiReplacement != null ||
+        scheduledNotice != null || scheduledNoticeBusy || scheduledDraftConfirm)
+    val firstRecipient = recipientEmail(recipientParts(form.to).first()).orEmpty()
+    LaunchedEffect(state.deferredNames, firstRecipient) {
+        if (!state.deferredNames || !firstRecipient.matches(directoryAddress)) return@LaunchedEffect
+        delay(500)
+        val recipient = firstRecipient
+        try {
+            val contact = lookupTemplateContact(api, state.form.to)
+            if (state.busy || recipientEmail(recipientParts(state.form.to).first()).orEmpty() != recipient) {
+                return@LaunchedEffect
+            }
+            if (contact == null) {
+                if (!needsDeferredNames(state.form)) state.deferredNames = false
+                return@LaunchedEffect
+            }
+            val current = state.form
+            val filled = applyDeferredContactNames(current, contact)
+            if (filled != current) {
+                val selection = cursor.selection
+                cursor.selection = TextRange(
+                    selection.start.coerceAtMost(filled.text.length),
+                    selection.end.coerceAtMost(filled.text.length)
+                )
+                state.edit(filled)
+            }
+            if (!needsDeferredNames(state.form)) state.deferredNames = false
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { state.error = e.userMessage() }
+    }
+    LaunchedEffect(state, scheduled, editHold) {
+        if (scheduled == null || editHold == null) return@LaunchedEffect
+        val started = editHold.start(takeover = false)
+        holdReady = started.ok
+        if (!started.ok) {
+            holdLost = true
+            state.error = started.error?.let { scheduleErrorText(it) } ?: tr("예약 편집 권한을 확인하지 못했습니다.")
+        }
+    }
+    if (scheduled != null && editHold != null) LaunchedEffect(state, scheduled, editHold) {
+        while (isActive) {
+            if (!holdLost) {
+                if (!editHold.renew()) break
+            }
+            delay(SCHEDULE_HOLD_RENEW_MS)
+        }
+    }
+    val scheduledId = scheduled?.str("id")
+    if (scheduledId != null && editHold != null && mail != null) {
+        val hold = editHold
+        LaunchedEffect(scheduledId, hold, mail) {
+            var handledRevision = mail.scheduleRevision
+            var pendingRevision = handledRevision
+            snapshotFlow {
+                Triple(
+                    mail.scheduleRevision,
+                    state.busy || state.autosaving,
+                    holdReady && !holdLost && hold.isHeld()
+                )
+            }.collect { (revision, blocked, active) ->
+                if (revision != handledRevision) pendingRevision = maxOf(pendingRevision, revision)
+                if (pendingRevision == handledRevision || blocked || !active) return@collect
+                val target = pendingRevision
+                val stillHeld = hold.check()
+                handledRevision = target
+                if (pendingRevision == target) pendingRevision = handledRevision
+                holdReady = if (stillHeld) hold.isHeld() else false
+            }
+        }
+    }
+    DisposableEffect(lifecycleOwner, editHold, scheduled) {
+        if (scheduled == null || editHold == null) {
+            onDispose { }
+        } else {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_START) {
+                    workScope.launch {
+                        if (!holdLost) {
+                            if (!editHold.check()) holdReady = false else holdReady = editHold.isHeld()
+                        }
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+    }
+    DisposableEffect(scheduled, editHold) {
+        onDispose {
+            if (scheduled != null && editHold != null) {
+                workScope.launch { runCatching { editHold.release(unloading = true) } }
+            }
+        }
+    }
+    LaunchedEffect(scheduledNotice) {
+        if (scheduledNotice == null) return@LaunchedEffect
+        while (isActive) {
+            clockNow = System.currentTimeMillis()
+            if (!scheduledNotice!!.undoAvailable(clockNow)) break
+            delay(250)
+        }
+    }
+    val autosave = !api.demo && scheduled == null && mail?.prefs?.optBoolean("autosaveDrafts", true) == true
+    fun saveAutomatically(minimizing: Boolean = false): Job? {
+        if (!autosave || !state.canAutosaveNow(source, dialogOpen, minimizing = minimizing)) return null
+        val snapshot = state.form
+        state.autosaving = true
+        // A server append may already have happened when the editor is minimized or rotated.
+        // Track it in the retained scope and never race it with a second save. Background autosave
+        // never uploads unsaved attachments; those stay dirty with their warning until sent or
+        // explicitly saved.
+        val job = workScope.launch {
+            try {
+                state.saveDraft(source, api, resolver, snapshot, includeAttachments = false)
+                state.autosaveError = ""
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                state.autosaveError = tr("자동 저장 실패 · ") + e.userMessage()
+                state.lastSaveAt = System.nanoTime()
+                if (minimizing) mail?.show(state.autosaveError)
+            } finally { state.autosaving = false }
+        }
+        state.autosaveJob = job
+        return job
+    }
+    fun minimizeComposer() {
+        val target = mail ?: return
+        if (scheduledNoticeBusy) return
+        if (state.isDeliveryPending) {
+            target.minimizeEditor(seed)
+            if (target.editors.any { it === seed }) state.startMinimizedDeliveryNotice(target, workScope)
+            return
+        }
+        if (state.busy) return
+        val block = state.minimizeBlockMessage(source)
+        if (block != null) {
+            state.error = block
+            return
+        }
+        if (state.pendingSubmit != null) {
+            state.error = tr("전송을 준비하는 중에는 최소화할 수 없습니다.")
+            return
+        }
+        if (!autosave || !state.dirty) {
+            target.minimizeEditor(seed)
+            return
+        }
+        // A switch owns what is on screen: wait for the autosave (or write it now) before
+        // minimizing, and keep the composer open if it could not be saved.
+        workScope.launch {
+            if (state.autosaving) state.autosaveJob?.join()
+            else if (state.canAutosaveNow(source, dialogOpen, minimizing = true)) {
+                saveAutomatically(minimizing = true)?.join()
+            }
+            if (target.composing !== seed) return@launch
+            if (state.pendingSubmit != null) {
+                state.error = tr("전송을 준비하는 중에는 최소화할 수 없습니다.")
+                return@launch
+            }
+            if (state.dirty) {
+                val blockNow = state.minimizeBlockMessage(source)
+                if (blockNow != null) {
+                    state.error = blockNow
+                    return@launch
+                }
+                if (state.autosaveError.isBlank() && state.canAutosaveNow(source, dialogOpen, minimizing = true)) {
+                    saveAutomatically(minimizing = true)?.join()
+                }
+            }
+            if (state.dirty || state.autosaveError.isNotBlank()) {
+                state.error = state.autosaveError.ifBlank { tr("저장하지 않은 변경 사항이 있습니다. 저장한 뒤 최소화하세요.") }
+                return@launch
+            }
+            if (target.composing === seed) target.minimizeEditor(seed)
+        }
+    }
+    LaunchedEffect(state, autosave) {
+        if (!autosave) return@LaunchedEffect
+        while (isActive) {
+            delay(1000)
+            saveAutomatically()
+        }
+    }
+    DisposableEffect(lifecycleOwner, state, autosave) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && autosave) {
+                workScope.launch { saveAutomatically(minimizing = true) }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun attachUris(uris: List<Uri>) {
+        val usable = uris.filter { it.scheme == "content" }.distinct()
+        if (usable.isEmpty() || state.busy) return
+        workScope.launch {
+            state.busy = true
+            try {
+                val files = withContext(Dispatchers.IO) { usable.map { resolver.mailFile(it) } }
+                state.busy = false
+                if (files.isNotEmpty()) {
+                    state.edit(state.form.copy(files = addMailFiles(state.form.files, files)))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.busy = false
+                state.error = e.userMessage()
+            } finally {
+                state.busy = false
+            }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty() || state.busy) return@rememberLauncherForActivityResult
+        attachUris(uris)
+    }
+    val dropTarget = remember(resolver, state) {
+        object : DragAndDropTarget {
+            private fun droppedUris(event: DragAndDropEvent): List<Uri> {
+                val clip = event.toAndroidDragEvent().clipData ?: return emptyList()
+                return (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+            }
+            override fun onEntered(event: DragAndDropEvent) { dropActive = true }
+            override fun onExited(event: DragAndDropEvent) { dropActive = false }
+            override fun onEnded(event: DragAndDropEvent) { dropActive = false }
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                dropActive = false
+                val uris = droppedUris(event)
+                if (uris.isEmpty()) return false
+                attachUris(uris)
+                return true
+            }
+        }
+    }
+    fun leave(keepPaused: Boolean? = null) {
+        if (scheduledNoticeBusy) return
+        if (scheduled == null) {
+            if (state.savedCopy != null || source.mode == "draft") {
+                if (source.mode == "draft") mail?.closeMessage()
+                mail?.refresh()
+            }
+            onClose()
+            return
+        }
+        if (editHold == null) { onClose(); return }
+        state.busy = true
+        workScope.launch {
+            try {
+                if (holdLost || !editHold.isHeld()) {
+                    editHold.settle()
+                    state.busy = false
+                    onClose()
+                    return@launch
+                }
+                editHold.handBack(keepPaused = keepPaused ?: scheduledHoldDue(scheduled))
+                editHold.settle()
+                state.busy = false
+                onClose()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val failure = scheduledApiFailure(e)
+                state.busy = false
+                if (failure != null && failure.status in setOf(404, 409)) {
+                    editHold.settle()
+                    onClose()
+                } else {
+                    state.error = scheduleErrorText(e)
+                }
+            }
+        }
+    }
+    fun revertScheduledChanges() {
+        if (scheduled == null) return
+        state.form = state.saved
+        val original = runCatching { Instant.parse(scheduled.str("sendAt")) }.getOrNull()
+        if (original != null && state.sendAt != original) state.schedule(original)
+    }
+    fun discardAndClose() {
+        discard = false
+        if (scheduled != null) {
+            if (state.dirty || state.sendAt != Instant.parse(scheduled.str("sendAt"))) {
+                revertScheduledChanges()
+                if (scheduledHoldDue(scheduled)) {
+                    dueCloseDiscarded = true
+                    dueClose = true
+                } else leave()
+            } else if (scheduledHoldDue(scheduled)) {
+                dueCloseDiscarded = false
+                dueClose = true
+            } else leave()
+            return
+        }
+        val pointer = state.savedCopy ?: source.message?.takeIf {
+            source.mode == "draft" && it.str("account_id").isNotBlank() &&
+                it.optLong("uid") > 0 && it.str("folder").isNotBlank()
+        }?.let {
+            json("uid" to it.optLong("uid"), "folder" to it.str("folder"), "account_id" to it.str("account_id"))
+        }
+        if (pointer == null) {
+            leave()
+            return
+        }
+        if (state.busy) return
+        state.busy = true
+        workScope.launch {
+            try {
+                deleteSavedDraft(api, pointer)
+                state.savedCopy = null
+                state.busy = false
+                leave()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                state.busy = false
+                state.error = tr("임시 메일을 삭제하지 못했습니다. 다시 시도하세요.")
+            }
+        }
+    }
+    fun sendNowOnClose() {
+        dueClose = false
+        if (scheduled == null || state.busy) return
+        state.busy = true
+        state.error = ""
+        workScope.launch {
+            try {
+                val token = editHold?.token() ?: scheduled.str("editToken")
+                val payload = scheduledSendNowPayload(confirmed = needsSendConfirmation(scheduled), editToken = token)
+                val hold = editHold
+                if (hold != null) hold.exclusive {
+                    api.request("POST", "${scheduled.schedulePath}/send-now", payload)
+                    hold.settle()
+                } else api.request("POST", "${scheduled.schedulePath}/send-now", payload)
+                state.busy = false
+                onClose()
+                mail?.refresh()
+                mail?.show(tr("지금 보내는 중입니다."))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val failure = scheduledApiFailure(e)
+                if (failure?.code == "hold_lost") {
+                    editHold?.markLost()
+                    holdLost = true
+                    holdReady = false
+                }
+                state.busy = false
+                state.error = scheduledActionErrorText(e)
+            }
+        }
+    }
+    fun close() {
+        if (scheduledNoticeBusy || scheduledNotice != null) return
+        if (!enabled || state.busy || state.autosaving) return
+        if (scheduled != null) {
+            val timeChanged = state.sendAt != Instant.parse(scheduled.str("sendAt"))
+            if (state.dirty || timeChanged) {
+                discard = true
+                return
+            }
+            if (scheduledHoldDue(scheduled)) {
+                dueCloseDiscarded = false
+                dueClose = true
+            } else leave()
+            return
+        }
+        val restoredPossiblyEmpty = source.restore != null && (
+            form.to.isNotBlank() || form.cc.isNotBlank() || form.bcc.isNotBlank() ||
+            form.subject.isNotBlank() || form.text.isNotBlank() || form.files.isNotEmpty())
+        if (!state.dirty && state.savedCopy == null && !restoredPossiblyEmpty &&
+            source.files.isEmpty() && source.text.isEmpty() && form.files.isEmpty()) leave()
+        else if (!state.dirty && state.savedCopy != null) leave()
+        else discard = true
+    }
+    fun submit(save: Boolean, closeAfter: Boolean = true, includeAttachments: Boolean = true) {
+        confirm = null
+        discard = false
+        if (!canSubmit || state.busy || state.completed.isNotBlank()) return
+        if (scheduled != null && (!holdReady || holdLost || editHold?.isHeld() != true)) {
+            if (!holdLost) state.error = tr("예약 편집 권한을 확인하는 중입니다.")
+            return
+        }
+        if (state.autosaving) {
+            if (save) return
+            state.pendingSubmit = PendingComposerSend(
+                save = false, closeAfter = closeAfter, includeAttachments = includeAttachments, confirmed = true)
+            return
+        }
+        val preserveDraftFiles = draftOverwriteBlocked(source, form) ||
+            (scheduled == null && state.saved.files.isNotEmpty() && form.files.isNotEmpty())
+        if (save && !includeAttachments && preserveDraftFiles) {
+            state.error = tr("첨부파일이 있는 기존 임시 메일은 본문만 저장할 수 없습니다. 첨부를 포함해 저장하거나 첨부를 해제하세요.")
+            return
+        }
+        val senderId = form.sender?.id.orEmpty()
+        state.pendingSubmit = null
+        state.busy = true
+        state.error = ""
+        if (save) savedNotice = ""
+        workScope.launch {
+            try {
+                if (save) {
+                    val token = editHold?.token() ?: scheduled?.str("editToken").orEmpty()
+                    val hold = editHold
+                    val result = if (scheduled != null && hold != null) {
+                        hold.exclusive {
+                            val saved = if (state.savedCopy != null && !state.dirty && !state.uncertainSave && includeAttachments)
+                                state.savedCopy!!
+                            else state.saveDraft(source, api, resolver, form, includeAttachments, token)
+                            hold.settle()
+                            saved
+                        }
+                    } else {
+                        val saved = if (state.savedCopy != null && !state.dirty && !state.uncertainSave && includeAttachments)
+                            state.savedCopy!!
+                        else state.saveDraft(source, api, resolver, form, includeAttachments, token)
+                        if (scheduled != null) hold?.settle()
+                        saved
+                    }
+                    state.recordResult(result, true, api.demo)
+                    if (closeAfter) {
+                        // recordResult marks completion; the completion effect closes the composer.
+                    } else {
+                        state.completed = ""
+                        savedNotice = if (api.demo) tr("데모 임시보관함에 저장됨") else tr("임시 저장됨")
+                    }
+                    return@launch
+                }
+                val payload = withContext(Dispatchers.Default) { form.payload(source, false, state.savedCopy) }
+                form.attach(payload, false, api, resolver, source, state.draftParts)
+                if (scheduled != null) {
+                    val row = JSONObject(scheduled.toString())
+                    val token = editHold?.token() ?: row.str("editToken")
+                    if (token.isNotBlank()) row.put("editToken", token)
+                    val data = editedSchedulePayload(row, payload, state.sendAt, confirmed = needsSendConfirmation(scheduled))
+                    val hold = editHold
+                    val result = if (hold != null) hold.exclusive {
+                        (api.request("PUT", scheduled.schedulePath, data) as JSONObject).also { hold.settle() }
+                    } else (api.request("PUT", scheduled.schedulePath, data) as JSONObject)
+                    state.finishScheduledEdit(api, row, result)
+                    return@launch
+                }
+                if (state.sendAt != null) {
+                    val sendAt = state.sendAt!!
+                    val activeReply = form.reply
+                    val scheduledMode = when {
+                        activeReply != null -> if (activeReply.all) "replyAll" else "reply"
+                        source.mode == "forward" || form.files.any { it.originalId.isNotBlank() } -> "forward"
+                        else -> source.mode
+                    }
+                    val request = state.scheduledPayload(payload, source.mode, source.message)
+                    val contextAccount = accounts.firstOrNull { it.str("id") == source.message?.str("account_id") }
+                        ?: form.sender?.account
+                    val context = scheduledComposeContextFor(
+                        scheduledMode, source.message, contextAccount, mail?.folders.orEmpty()
+                    )
+                    if (context != null) request.put("compose", context) else request.remove("compose")
+                    val result = api.request("POST", "/mail/scheduled", request) as JSONObject
+                    if (!api.demo && senderId.isNotBlank()) {
+                        composePrefs.edit { putString("lastFromAccount", senderId) }
+                    }
+                    state.recordResult(result, false, api.demo)
+                    if (!api.demo && result.str("id").isNotBlank()) {
+                        scheduledNotice = scheduledCreationNotice(
+                            result.str("id"), sendAt, form.subject,
+                            restore = captureComposeRestore(source, form))
+                    }
+                } else {
+                    payload.put("undoSeconds", if (api.demo) 0 else undoSeconds)
+                    val response = api.request("POST", "/mail/send", payload, state.key) as JSONObject
+                    if (!api.demo && senderId.isNotBlank()) {
+                        composePrefs.edit { putString("lastFromAccount", senderId) }
+                    }
+                    val outcome = state.reconcilePendingSend(api, response)
+                    val minimized = mail != null && mail.composing !== seed && mail.editors.any { it === seed }
+                    when (outcome.phase) {
+                        SendPhase.SENT -> {
+                            val result = outcome.result ?: JSONObject()
+                            sentResult = result
+                            state.recordResult(result, false, api.demo)
+                            if (minimized) {
+                                val target = mail!!
+                                state.stopMinimizedDeliveryNotice(target)
+                                state.detachMinimizedSeed(target, seed)
+                                val summary = listOf(state.completed, state.deliveryWarning)
+                                    .filter { it.isNotBlank() }.joinToString("\n")
+                                    .ifBlank { tr("메시지가 전송되었습니다") }
+                                notifyMinimizedSendResult(target, summary, result, senderId)
+                                if (target.composing == null) target.refresh()
+                            }
+                        }
+                        SendPhase.CANCELLED -> {
+                            state.clearSendKey()
+                            if (minimized) {
+                                state.stopMinimizedDeliveryNotice(mail)
+                                notifyMinimizedSendResult(mail!!, tr("보내기를 취소했습니다."), null, senderId)
+                            }
+                        }
+                        SendPhase.FAILED, SendPhase.UNKNOWN -> {
+                            if (outcome.resetKey) state.clearSendKey()
+                            state.error = outcome.error
+                            if (minimized) {
+                                state.stopMinimizedDeliveryNotice(mail)
+                                notifyMinimizedSendResult(mail!!, outcome.error, null, senderId)
+                            }
+                        }
+                        else -> {}
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (scheduled != null || state.sendAt != null) {
+                    val failure = scheduledApiFailure(e)
+                    if (scheduled != null && failure?.code == "hold_lost") {
+                        editHold?.markLost()
+                        holdLost = true
+                        holdReady = false
+                    }
+                    state.error = scheduleErrorText(e)
+                } else {
+                    state.error = e.userMessage()
+                }
+            } finally {
+                state.busy = false
+            }
+        }
+    }
+    val simplified = form.document.needsReview
+    val emptyReply = source.mode.startsWith("reply") && form.text.isBlank() && form.files.isEmpty()
+    fun requestSubmit(save: Boolean, closeAfter: Boolean = true, skipAttachWarning: Boolean = false) {
+        discard = false
+        if (scheduled != null && (!holdReady || holdLost || editHold?.isHeld() != true)) {
+            if (!holdLost) state.error = tr("예약 편집 권한을 확인하는 중입니다.")
+            return
+        }
+        if (state.autosaving) {
+            if (save) return
+            state.pendingSubmit = PendingComposerSend(
+                save = false, closeAfter = closeAfter, skipAttachWarning = skipAttachWarning, confirmed = false)
+            return
+        }
+        state.pendingSubmit = null
+        if (save && source.mode == "draft" && !state.dirty && !state.uncertainSave) {
+            if (closeAfter) leave() else savedNotice = tr("임시 저장됨")
+            return
+        }
+        if (save && scheduled != null && !skipAttachWarning) {
+            if (scheduledDraftSaveWarning(form) != null) {
+                scheduledDraftCloseAfter = true
+                scheduledDraftConfirm = true
+                return
+            }
+        }
+        if (save && scheduled == null && form.files.isNotEmpty() && !skipAttachWarning) {
+            draftSaveCloseAfter = closeAfter
+            draftAttachConfirm = true
+            return
+        }
+        if (scheduled != null || simplified || state.uncertainSave || !save &&
+            (source.externallyShared || source.mailtoLink || emptyReply || form.subject.isBlank() ||
+                attachmentReminderNeeded(form))) {
+            confirmCloseAfter = if (save && scheduled != null) true else closeAfter
+            confirm = save
+        } else submit(save, closeAfter)
+    }
+    LaunchedEffect(state.autosaving, state.pendingSubmit, state.busy, state.completed, state.form) {
+        val pending = state.pendingSubmit ?: return@LaunchedEffect
+        if (state.completed.isNotEmpty()) {
+            state.pendingSubmit = null
+            return@LaunchedEffect
+        }
+        if (state.autosaving || state.busy) return@LaunchedEffect
+        state.pendingSubmit = null
+        if (pending.confirmed) submit(pending.save, pending.closeAfter, pending.includeAttachments)
+        else requestSubmit(pending.save, pending.closeAfter, pending.skipAttachWarning)
+    }
+    BackHandler {
+        if (formatting) formatting = false
+        else if (scheduledNotice == null && !scheduledNoticeBusy) close()
+    }
+    LaunchedEffect(savedNotice) {
+        if (savedNotice.isBlank()) return@LaunchedEffect
+        delay(3000)
+        savedNotice = ""
+    }
+    LaunchedEffect(state.completed, state.deliveryWarning, scheduledNotice) {
+        if (!restoring && state.completed.isNotEmpty() && state.deliveryWarning.isEmpty() && scheduledNotice == null) {
+            val message = state.completed
+            val result = sentResult
+            val accountId = state.form.sender?.id.orEmpty()
+            onComplete(message)
+            if (mail != null && result != null && result.str("sentFolder").isNotBlank() &&
+                result.str("messageId").isNotBlank() && accountId.isNotBlank()) {
+                mail.scope.launch {
+                    delay(150)
+                    mail.snackbar.currentSnackbarData?.dismiss()
+                    val action = mail.snackbar.showSnackbar(message, actionLabel = tr("보기"), duration = SnackbarDuration.Long)
+                    if (action == SnackbarResult.ActionPerformed) {
+                        launchSentCopy(mail, accountId, result) { mail.show(tr("보낸 편지함에서 메시지를 찾을 수 없습니다.")) }
+                    }
+                }
+            }
+        }
+    }
+    val selection = templateSelection
+    if (selection != null) {
+        // Disposing the body TextField collapses the selection when focus leaves it.
+        // Use the exact range captured when opening the library.
+        TemplatesLibrary(
+            api = api,
+            back = { cursor.selection = selection; templateSelection = null },
+            form = form,
+            insert = { snippet ->
+                cursor.selection = selection
+                cursor.record(form.document)
+                val nextForm = form.copy(
+                    document = cursor.insert(form.document, snippet.content),
+                    subject = form.subject.ifBlank { snippet.subject }
+                )
+                state.edit(nextForm)
+                state.deferredNames = needsDeferredNames(nextForm)
+                templateSelection = null
+            },
+            selection = selection,
+            plainText = mail?.prefs?.optBoolean("plaintextEmail") == true
+        )
+        return
+    }
+    fun applyAi(text: String) {
+        cursor.record(form.document)
+        cursor.place(text.length)
+        state.edit(form.copy(document = MailDocument(text)))
+        aiReplacement = null
+    }
+    if (writing && mail != null) {
+        val account = form.sender?.account
+        val alias = account?.optJSONArray("aliases")?.objects()?.find { it.str("id") == form.sender?.aliasId }
+        val senderName = alias?.str("name").orEmpty().ifBlank {
+            account?.str("sender_name").orEmpty().ifBlank { account?.str("name").orEmpty() }
+        }
+        val replyContext = source.mode == "reply" || source.mode == "replyAll"
+        WritingAssist(
+            mail = mail,
+            original = form.text,
+            close = { writing = false },
+            context = WritingAssistContext(
+                subject = form.subject,
+                to = form.to,
+                senderName = senderName.ifBlank { null },
+                signatureHtml = form.editedSignature ?: form.sender?.signatureHtml.orEmpty(),
+                signatureEnabled = form.signature,
+                plaintextEmail = mail.prefs.optBoolean("plaintextEmail"),
+                replyMessage = source.message?.takeIf { replyContext },
+                replyBody = source.body?.takeIf { replyContext },
+                replyBodyText = form.quote?.text ?: source.body?.str("text")?.takeIf { replyContext }
+            )
+        ) {
+            if (form.document.rich) aiReplacement = it else applyAi(it)
+        }
+    }
+    aiReplacement?.let { response ->
+        AlertDialog(onDismissRequest = { aiReplacement = null },
+            title = { Text(tr("작성한 본문을 바꿀까요?")) },
+            text = { Text(tr("기존 본문의 서식, 표와 이미지가 AI가 작성한 일반 텍스트로 바뀝니다.")) },
+            confirmButton = { TextButton({ applyAi(response) }) { Text(tr("바꾸기")) } },
+            dismissButton = { TextButton({ aiReplacement = null }) { Text(tr("취소")) } })
+    }
+    if (signatureEditor) {
+        RegionEditor(tr("이 메일의 서명"), form.editedSignature ?: form.sender?.signatureHtml.orEmpty(), { signatureEditor = false }) {
+            state.edit(form.copy(editedSignature = it.toHtml(), signature = it.text.isNotBlank()))
+            signatureEditor = false
+        }
+    }
+    if (quoteEditor) form.quote?.let { quote ->
+        RegionEditor(tr("인용문 편집"), quote.html, { quoteEditor = false }) {
+            state.edit(form.copy(quote = if (it.text.isBlank()) null else MailQuote("\n\n" + it.text, it.toHtml())))
+            quoteEditor = false
+        }
+    }
+    val scheduledMeta = remember(scheduled) { scheduled?.let(::scheduledComposeMeta) }
+    val replyMode = form.reply != null || source.mode == "reply" || source.mode == "replyAll"
+    val replyAll = form.reply?.all ?: (source.mode == "replyAll")
+    val title = when {
+        scheduled != null && scheduledMeta?.isForward == true -> tr("전달")
+        scheduled != null && replyMode -> if (replyAll) tr("전체 답장") else tr("답장")
+        source.mode == "scheduled" -> tr("예약 메일 수정")
+        replyMode -> if (replyAll) tr("전체 답장") else tr("답장")
+        source.mode == "forward" -> tr("전달")
+        source.mode == "draft" -> tr("임시 메일")
+        else -> tr("새 메일")
+    }
+    val sendLabel = when {
+        scheduled != null && state.sendAt != null -> tr("예약 저장")
+        scheduled != null -> tr("바로 보내기")
+        state.sendAt != null -> tr("예약 전송")
+        api.demo -> tr("데모 보내기")
+        else -> tr("보내기")
+    }
+    val sendIcon = if (state.sendAt != null) Icons.AutoMirrored.Outlined.ScheduleSend else Icons.AutoMirrored.Outlined.Send
+    val rootModifier = Modifier.fillMaxSize()
+        .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount > 0) {
+                return@onPreviewKeyEvent false
+            }
+            when (composerShortcut(
+                ctrl = event.isCtrlPressed, meta = event.isMetaPressed,
+                shift = event.isShiftPressed, alt = event.isAltPressed,
+                enter = event.key == Key.Enter, f10 = event.key == Key.F10,
+                dialogOpen = dialogOpen
+            )) {
+                ComposerShortcut.FORMAT_TOOLBAR -> {
+                    if (!plaintext) formatFocus++
+                    !plaintext
+                }
+                ComposerShortcut.SEND -> if (canSubmit) { requestSubmit(false); true } else false
+                ComposerShortcut.SCHEDULE -> if (canSubmit) {
+                    if (form.to.isBlank()) requestSubmit(false) else scheduling = true
+                    true
+                } else false
+                null -> false
+            }
+        }
+        .dragAndDropTarget(
+            { event ->
+                val clip = event.toAndroidDragEvent().clipData ?: return@dragAndDropTarget false
+                (0 until clip.itemCount).any { clip.getItemAt(it).uri?.scheme == "content" }
+            },
+            dropTarget
+        )
+    Scaffold(modifier = rootModifier, topBar = {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val measurer = rememberTextMeasurer()
+            val titleWidth = measurer.measure(title, MaterialTheme.typography.titleLarge).size.width
+            val labelWidth = measurer.measure(sendLabel, MaterialTheme.typography.labelLarge).size.width
+            // Reserve the icon targets, bar insets, button padding and icon before measuring the label.
+            val windowControl = canWindow && onToggleWindow != null
+            val fixed = (if (mail != null && scheduled == null) 228.dp else 180.dp) +
+                if (windowControl) 48.dp else 0.dp
+            val showText = with(LocalDensity.current) { fixed + (titleWidth + labelWidth).toDp() <= maxWidth }
+            TopAppBar(
+                windowInsets = if (windowed) WindowInsets(0) else TopAppBarDefaults.windowInsets,
+                title = {
+                    if (replyMode && form.reply != null) {
+                        Box {
+                            TextButton(onClick = { replyMenu = true }, enabled = enabled,
+                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleLarge)
+                                Icon(Icons.Outlined.ArrowDropDown, tr("답장 방식 선택"))
+                            }
+                            DropdownMenu(replyMenu, { replyMenu = false }) {
+                                for (all in listOf(false, true)) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (all) tr("전체 답장") else tr("답장")) },
+                                        leadingIcon = { Icon(if (all) Icons.AutoMirrored.Outlined.ReplyAll
+                                            else Icons.AutoMirrored.Outlined.Reply, null) },
+                                        trailingIcon = { if (replyAll == all) Icon(Icons.Outlined.Check, null) },
+                                        onClick = {
+                                            replyMenu = false
+                                            val next = form.toggleReplyType(all)
+                                            state.edit(next)
+                                            if (next.cc.isNotBlank() || next.bcc.isNotBlank()) copies = true
+                                        })
+                                }
+                            }
+                        }
+                    } else Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+                navigationIcon = { IconButton(::close, enabled = enabled && !state.autosaving) { Icon(Icons.Outlined.Close, tr("닫기")) } },
+                actions = {
+                    if (windowControl) {
+                        BarIcon(
+                            if (windowed) Icons.Outlined.FullscreenExit else Icons.AutoMirrored.Outlined.OpenInNew,
+                            if (windowed) tr("전체 화면으로 복원") else tr("창 모드로 열기"),
+                            enabled && !state.busy
+                        ) { onToggleWindow?.invoke() }
+                    }
+                    if (mail != null && scheduled == null) {
+                        val canMinimize = (enabled && !state.autosaving) || state.autosaving || state.isDeliveryPending
+                        BarIcon(Icons.Outlined.Remove, tr("최소화"), canMinimize) { minimizeComposer() }
+                    }
+                    if (scheduled == null && (source.mode == "draft" || state.savedCopy != null)) {
+                        IconButton({ deleteDraftConfirm = true }, enabled = enabled && !state.autosaving) {
+                            Icon(Icons.Outlined.Delete, tr("임시 메일 삭제"))
+                        }
+                    }
+                    IconButton({ picker.launch(arrayOf("*/*")) }, enabled = enabled && (holdReady || scheduled == null) && !holdLost) {
+                        Icon(Icons.Outlined.AttachFile, tr("파일 첨부"))
+                    }
+                    if (showText) {
+                        Button({ requestSubmit(false) }, enabled = canSubmit,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                            Icon(sendIcon, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(sendLabel, maxLines = 1)
+                        }
+                    } else FilledIconButton({ requestSubmit(false) }, enabled = canSubmit) {
+                        Icon(sendIcon, sendLabel)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                }
+            )
+        }
+    }) { padding ->
+        Box(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
+            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.error.isNotBlank()) Text(state.error, Modifier.padding(16.dp, 8.dp),
+                color = MaterialTheme.colorScheme.error, maxLines = 4, overflow = TextOverflow.Ellipsis)
+            if (state.autosaveError.isNotBlank()) Text(state.autosaveError, Modifier.padding(16.dp, 6.dp),
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                Box {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = enabled && options.isNotEmpty()) { fromMenu = true }
+                        .heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(tr("보낸 사람"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(form.sender?.label ?: if (options.isEmpty()) tr("메일 계정을 추가하세요") else tr("계정 선택"),
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                        Icon(Icons.Outlined.ArrowDropDown, tr("발신 계정 선택"))
+                    }
+                    DropdownMenu(fromMenu, { fromMenu = false }) {
+                        options.forEach { sender ->
+                            DropdownMenuItem(text = { Text(sender.label) }, onClick = {
+                                fromMenu = false
+                                val next = form.from(sender)
+                                state.edit(next)
+                                if (next.cc.isNotEmpty() || next.bcc.isNotEmpty()) copies = true
+                            })
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Recipient(api, tr("받는 사람"), form.to, enabled, { state.edit(form.copy(to = it)) },
+                    focus = toFocus, next = if (copies) ccFocus else subjectFocus) {
+                    IconButton({ copies = !copies }) {
+                        if (copies) Icon(Icons.Outlined.ExpandLess, tr("참조 접기"))
+                        else Icon(Icons.Outlined.ExpandMore, tr("참조 및 숨은참조"))
+                    }
+                }
+                AnimatedVisibility(copies) {
+                    Column {
+                        Recipient(api, tr("참조"), form.cc, enabled, { state.edit(form.copy(cc = it)) }, ccFocus, bccFocus)
+                        Recipient(api, tr("숨은참조"), form.bcc, enabled, { state.edit(form.copy(bcc = it)) }, bccFocus, subjectFocus)
+                    }
+                }
+                if (!copies && (form.cc.isNotBlank() || form.bcc.isNotBlank())) {
+                    TextButton({ copies = true }, Modifier.padding(horizontal = 8.dp)) {
+                        Text(listOfNotNull(
+                            form.cc.takeIf(String::isNotBlank)?.let { tr("참조 {1}명", recipientParts(it).count(String::isNotBlank)) },
+                            form.bcc.takeIf(String::isNotBlank)?.let { tr("숨은참조 {1}명", recipientParts(it).count(String::isNotBlank)) }
+                        ).joinToString(" · "))
+                    }
+                }
+                TextField(form.subject, { state.edit(form.copy(subject = it)) }, Modifier.fillMaxWidth().focusRequester(subjectFocus),
+                    readOnly = !enabled, singleLine = true, placeholder = { Text(tr("제목")) }, colors = editorColors(),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { bodyFocus.requestFocus() }))
+                HorizontalDivider()
+                form.files.forEachIndexed { i, file ->
+                    Row(Modifier.padding(start = 16.dp, end = 4.dp).heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.AttachFile, null, tint = MaterialTheme.colorScheme.primary)
+                        Column(Modifier.weight(1f).padding(start = 8.dp, end = 8.dp)) {
+                            Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            file.size?.let {
+                                Text(formatBytes(it), style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        IconButton({ state.edit(form.copy(files = form.files.filterIndexed { j, _ -> j != i })) }, enabled = enabled) {
+                            Icon(Icons.Outlined.Close, tr("첨부 해제 {1}", file.name))
+                        }
+                    }
+                }
+                RichField(form.document, cursor, enabled, entry = bodyFocus) { state.edit(form.copy(document = it)) }
+                val signature = form.editedSignature ?: form.sender?.signatureHtml.orEmpty()
+                if (form.signature && signature.isNotBlank()) {
+                    val display by produceState<MailDocument?>(null, signature) {
+                        value = withContext(Dispatchers.Default) { runCatching { MailDocument.fromHtml(signature) }.getOrNull() }
+                    }
+                    Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { signatureEditor = true }
+                        .padding(start = 16.dp, end = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                            Text(tr("서명"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            display?.let {
+                                Text(it.visual(MaterialTheme.colorScheme.primary), maxLines = 5, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Icon(Icons.Outlined.Edit, tr("서명 편집"))
+                    }
+                }
+                form.quote?.let { quote ->
+                    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton({ quoteExpanded = !quoteExpanded }) {
+                            Icon(if (quoteExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.MoreHoriz, null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (quoteExpanded) tr("원본 접기") else tr("원본 보기"))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        BarIcon(Icons.Outlined.Edit, tr("인용문 편집"), enabled) { quoteEditor = true }
+                        BarIcon(Icons.Outlined.Close, tr("인용문 삭제"), enabled) { state.edit(form.copy(quote = null)) }
+                    }
+                    AnimatedVisibility(quoteExpanded) {
+                        Text(quote.text.trim(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (state.savedCopy != null || state.autosaving || savedNotice.isNotBlank() ||
+                    (state.dirty && form.files.isNotEmpty())) Text(
+                    if (state.autosaving) tr("임시 저장 중…")
+                    else if (savedNotice.isNotBlank()) savedNotice
+                    else if (state.dirty) tr("저장하지 않은 변경 사항") else tr("임시 저장됨"),
+                    Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                state.unsavedFilesWarning(source)?.let { warning ->
+                    Text(warning, Modifier.padding(16.dp, 4.dp), color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.labelSmall)
+                }
+                if (plaintext && form.document.rich)
+                    Text(tr("일반 텍스트로 보내기 설정에 따라 서식은 전송되지 않습니다."),
+                        Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+            }
+            if (!plaintext) AnimatedVisibility(formatting) {
+                FormattingBar(
+                    document = form.document,
+                    cursor = cursor,
+                    enabled = enabled,
+                    onChange = { state.edit(form.copy(document = it)) },
+                    focusToolbar = formatFocus,
+                    plainText = false,
+                    applyRememberedStyle = source.mode == "new" && form.reply == null,
+                    templatePicker = { insert, dismiss -> TemplateSourcePicker(api, form.to, insert, dismiss) }
+                )
+            }
+            state.sendAt?.let { sendAt ->
+                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(messageDate(sendAt.toString(), true), Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    BarIcon(Icons.Outlined.Edit, tr("예약 시간 변경"), enabled) { scheduling = true }
+                    BarIcon(Icons.Outlined.Close, tr("예약 시간 지우기"), enabled) { state.schedule(null) }
+                }
+            }
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = if (reserveWindowResize) 56.dp else 8.dp)
+                    .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (state.undoRemaining > 0) {
+                        Text(tr("{1}초 후 전송", state.undoRemaining), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                        FilledTonalButton(state::undo) { Text(tr("보내기 취소")) }
+                        return@Row
+                    }
+                    if (state.isDeliveryPending) {
+                        Text(state.deliveryStatusText() ?: tr("전송 상태를 확인하는 중입니다…"),
+                            Modifier.padding(horizontal = 16.dp).weight(1f), style = MaterialTheme.typography.titleSmall)
+                        return@Row
+                    }
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        if (!plaintext) IconToggleButton(formatting, { formatting = it }, enabled = enabled) {
+                            Icon(Icons.Outlined.TextFormat, tr("서식"))
+                        }
+                        BarIcon(Icons.Outlined.Schedule, tr("전송 예약"), enabled) { scheduling = true }
+                        BarIcon(Icons.Outlined.Description, tr("템플릿 삽입"), enabled && !state.autosaving) {
+                            templateSelection = cursor.selection
+                        }
+                        if (mail != null && !api.demo) BarIcon(Icons.Outlined.AutoAwesome, tr("AI 작성 도우미"), enabled) { writing = true }
+                        Box {
+                            val priority = when (form.priority) {
+                                "high" -> Icons.Outlined.PriorityHigh
+                                "low" -> Icons.Outlined.ArrowDownward
+                                else -> Icons.Outlined.Flag
+                            }
+                            BarIcon(priority, tr("중요도"), enabled) { priorities = true }
+                            DropdownMenu(priorities, { priorities = false }) {
+                                for ((key, label) in listOf("high" to tr("높음"), "normal" to tr("보통"), "low" to tr("낮음"))) {
+                                    DropdownMenuItem(text = { Text(label) }, trailingIcon = {
+                                        if (form.priority == key) Icon(Icons.Outlined.Check, null)
+                                    }, onClick = { state.edit(form.copy(priority = key)); priorities = false })
+                                }
+                            }
+                        }
+                        if (form.sender?.hasSignature == true || form.editedSignature != null) {
+                            Row(Modifier.clickable(enabled = enabled) { state.edit(form.copy(signature = !form.signature)) }
+                                .padding(horizontal = 8.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(form.signature, null, enabled = enabled)
+                                Spacer(Modifier.width(8.dp))
+                                Text(tr("서명"), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                        BarIcon(Icons.Outlined.Draw, tr("이 메일의 서명 수정"), enabled) { signatureEditor = true }
+                    }
+                    TextButton({ requestSubmit(true, closeAfter = false) }, enabled = canSave) { Text(tr("임시 저장")) }
+                }
+            }
+        }
+        if (dropActive) {
+            Box(
+                Modifier.matchParentSize()
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                    .border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.extraLarge),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(tr("여기에 놓아 첨부"), style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        }
+    }
+    if (scheduling) SchedulePicker({ scheduling = false }) { state.schedule(it); scheduling = false }
+    if (discard) AlertDialog(
+        onDismissRequest = { discard = false },
+        title = { Text(if (scheduled == null) tr("작성 중인 메일을 저장할까요?") else tr("예약 변경 사항을 저장할까요?")) },
+        text = {
+            val savedPointer = state.savedCopy != null || source.mode == "draft"
+            if (savedPointer) Text(tr("변경을 버리면 저장한 임시 메일도 삭제됩니다."))
+        },
+        confirmButton = { TextButton({ requestSubmit(scheduled == null, closeAfter = true) }, enabled = canSave) {
+            Text(if (scheduled == null) tr("임시 저장") else tr("예약 저장"))
+        } },
+        dismissButton = {
+            Row {
+                TextButton({ discardAndClose() }) { Text(tr("변경 버리기"), color = MaterialTheme.colorScheme.error) }
+                TextButton({ discard = false }) { Text(tr("계속 작성")) }
+            }
+        }
+    )
+    if (deleteDraftConfirm) AlertDialog(
+        onDismissRequest = { deleteDraftConfirm = false },
+        title = { Text(tr("임시 메일을 삭제할까요?")) },
+        text = { Text(tr("저장한 임시 메일과 작성 중인 내용이 삭제됩니다.")) },
+        confirmButton = { TextButton({
+            deleteDraftConfirm = false
+            discardAndClose()
+        }) { Text(tr("삭제"), color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton({ deleteDraftConfirm = false }) { Text(tr("취소")) } }
+    )
+    if (draftAttachConfirm) {
+        val preserveAttachments = draftOverwriteBlocked(source, form) ||
+            (scheduled == null && state.saved.files.isNotEmpty() && form.files.isNotEmpty())
+        AlertDialog(
+            onDismissRequest = { draftAttachConfirm = false },
+            title = { Text(tr("첨부파일이 있는 메일을 임시 저장할까요?")) },
+            text = {
+                Text(if (preserveAttachments) tr("이 임시 메일에 저장된 첨부파일을 보존하려면 첨부를 포함해 저장해야 합니다.")
+                    else tr("첨부파일은 임시보관함에 저장하지 않거나, 용량 제한 안에서 함께 저장할 수 있습니다."))
+            },
+            confirmButton = {
+                Row {
+                    if (!preserveAttachments) TextButton({
+                        draftAttachConfirm = false
+                        submit(save = true, closeAfter = draftSaveCloseAfter, includeAttachments = false)
+                    }, enabled = canSave) { Text(tr("본문만 저장")) }
+                    TextButton({
+                        draftAttachConfirm = false
+                        submit(save = true, closeAfter = draftSaveCloseAfter, includeAttachments = true)
+                    }, enabled = canSave) { Text(tr("첨부 포함 저장")) }
+                }
+            },
+            dismissButton = { TextButton({ draftAttachConfirm = false }) { Text(tr("취소")) } }
+        )
+    }
+    if (dueClose) AlertDialog(
+        onDismissRequest = { dueClose = false },
+        title = { Text(tr("예약 시각이 지났습니다")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (dueCloseDiscarded) tr("변경 사항을 버렸습니다. 예약 메일을 지금 보낼까요?")
+                    else tr("이 예약 메일을 지금 보내거나 새 시각으로 바꿀 수 있습니다."))
+                if (scheduled != null && needsSendConfirmation(scheduled)) Text(scheduleWarning(scheduled))
+            }
+        },
+        confirmButton = {
+            TextButton({ sendNowOnClose() }) { Text(tr("지금 보내기")) }
+        },
+        dismissButton = {
+            Row {
+                if (!dueCloseDiscarded) TextButton({ dueClose = false; scheduling = true }) { Text(tr("새 시각 선택")) }
+                TextButton({ dueClose = false; leave(keepPaused = true) }) { Text(tr("중지 유지")) }
+            }
+        }
+    )
+    scheduledNotice?.let { notice ->
+        val remaining = notice.secondsLeft(clockNow)
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(notice.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(notice.body)
+                    if (scheduledNoticeError.isNotBlank()) Text(scheduledNoticeError, color = MaterialTheme.colorScheme.error)
+                    if (scheduledNoticeBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    if (!scheduledNoticeBusy) {
+                        val message = state.completed.ifBlank { tr("전송을 예약했습니다.") }
+                        val id = notice.id
+                        scheduledNotice = null
+                        scheduledNoticeError = ""
+                        onComplete(message)
+                        if (mail != null) openScheduledMessage(mail, id)
+                    }
+                }, enabled = !scheduledNoticeBusy) { Text(tr("보기")) }
+            },
+            dismissButton = {
+                Row {
+                    if (remaining > 0) TextButton({
+                        if (!scheduledNoticeBusy) {
+                            scheduledNoticeBusy = true
+                            scheduledNoticeError = ""
+                            workScope.launch {
+                                try {
+                                    val result = undoScheduledCreation(api, notice.id, notice.restore)
+                                    if (result.restored && result.seed != null) {
+                                        restoring = true
+                                        state.completed = ""
+                                        state.deliveryWarning = ""
+                                        state.error = ""
+                                        savedNotice = ""
+                                        discard = false
+                                        confirm = null
+                                        seed.recovered = result.seed
+                                        scheduledNotice = null
+                                        scheduledNoticeError = ""
+                                        scheduledNoticeBusy = false
+                                    } else if (result.cancelled) {
+                                        // The row stays cancelled. Keep the composer and show why it
+                                        // could not reopen; never restore, hold, or offer a resend.
+                                        scheduledNoticeBusy = false
+                                        scheduledNoticeError = result.message
+                                            ?: tr("예약은 취소했지만 다시 열지 못했습니다. 예약됨에서 확인하세요.")
+                                        state.completed = scheduledNoticeError
+                                    } else {
+                                        scheduledNoticeBusy = false
+                                        scheduledNoticeError = result.message ?: tr("예약을 취소하지 못했습니다")
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    scheduledNoticeBusy = false
+                                    scheduledNoticeError = scheduleErrorText(e)
+                                }
+                            }
+                        }
+                    }, enabled = !scheduledNoticeBusy) { Text(tr("실행 취소 ({1})", remaining)) }
+                    TextButton({
+                        if (!scheduledNoticeBusy) {
+                            val message = state.completed.ifBlank { tr("전송을 예약했습니다.") }
+                            scheduledNotice = null
+                            onComplete(message)
+                        }
+                    }, enabled = !scheduledNoticeBusy) { Text(tr("닫기")) }
+                }
+            }
+        )
+    }
+    if (scheduledDraftConfirm) AlertDialog(
+        onDismissRequest = { scheduledDraftConfirm = false },
+        title = { Text(tr("임시 메일을 저장할까요?")) },
+        text = {
+            Text(listOfNotNull(
+                tr("이 메일은 예약을 취소하고 임시보관함으로 이동합니다."),
+                scheduledDraftSaveWarning(form)
+            ).joinToString("\n\n"))
+        },
+        confirmButton = { TextButton({
+            scheduledDraftConfirm = false
+            submit(save = true, closeAfter = scheduledDraftCloseAfter, includeAttachments = false)
+        }) { Text(tr("임시 저장")) } },
+        dismissButton = { TextButton({ scheduledDraftConfirm = false }) { Text(tr("계속 작성")) } }
+    )
+    confirm?.let { save ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (save) tr("임시 메일을 저장할까요?") else if (state.sendAt != null) tr("메일 전송을 예약할까요?") else tr("메일을 보낼까요?")) },
+            text = { Text(listOfNotNull(
+                if (!save && source.externallyShared) tr("다른 앱에서 공유한 메일입니다. 수신자와 첨부파일을 확인하세요.") else null,
+                if (!save && source.mailtoLink) tr("메일 본문의 링크로 채운 주소와 숨은참조를 확인하세요.") else null,
+                if (!save && (source.externallyShared || source.mailtoLink)) tr("받는 사람  {1}", form.to) else null,
+                if (!save && (source.externallyShared || source.mailtoLink) && form.cc.isNotBlank()) tr("참조  {1}", form.cc) else null,
+                if (!save && (source.externallyShared || source.mailtoLink) && form.bcc.isNotBlank()) tr("숨은참조  {1}", form.bcc) else null,
+                if (!save && (source.externallyShared || source.mailtoLink) && form.files.isNotEmpty()) tr("첨부파일  ") + form.files.joinToString { it.name } else null,
+                if (scheduled != null && save) tr("이 메일은 예약을 취소하고 임시보관함으로 이동합니다.") else null,
+                if (scheduled != null && !save && state.sendAt == null) tr("저장된 예약을 변경하고 지금 보냅니다.") else null,
+                if (!save && state.sendAt != null) messageDate(state.sendAt.toString(), true) else null,
+                if (scheduled != null && needsSendConfirmation(scheduled)) scheduleWarning(scheduled) else null,
+                if (simplified) tr("지원하지 않는 서식이나 이미지는 단순화되거나 제외됩니다.") else null,
+                if (state.uncertainSave) tr("이전 저장 결과가 불확실합니다. 임시 메일 사본이 남을 수 있습니다.") else null,
+                if (!save && form.subject.isBlank()) tr("제목이 없습니다.") else null,
+                if (!save && emptyReply) tr("답장 내용이 비어 있습니다.") else null,
+                if (!save && attachmentReminderNeeded(form)) tr("본문에 첨부를 언급했지만 첨부된 파일이 없습니다.") else null
+            ).joinToString("\n"), Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton({ submit(save, confirmCloseAfter, includeAttachments = !(save && scheduled != null)) },
+                enabled = if (save) canSave else canSubmit) {
+                Text(if (save) tr("임시 저장") else if (state.sendAt != null) tr("예약 전송") else tr("보내기"))
+            } },
+            dismissButton = { TextButton({ confirm = null }) { Text(tr("취소")) } }
+        )
+    }
+    if (state.deliveryWarning.isNotEmpty()) AlertDialog(
+        onDismissRequest = {},
+        title = { Text(tr("전송 결과 확인")) },
+        text = { Text(state.deliveryWarning, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton({ state.deliveryWarning = "" }) { Text(tr("확인")) } }
+    )
+}
+
+@Composable
+internal fun editorColors() = TextFieldDefaults.colors(
+    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
+)
+
+@Composable
+private fun Recipient(api: MailApi, label: String, value: String, enabled: Boolean,
+                      change: (String) -> Unit, focus: FocusRequester? = null, next: FocusRequester,
+                      trailing: (@Composable () -> Unit)? = null) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val inputFocus = focus ?: remember { FocusRequester() }
+    var chips by remember { mutableStateOf(recipientParts(value).map { it.trim() }.filter { it.isNotEmpty() }) }
+    var pending by remember { mutableStateOf("") }
+    var emitted by remember { mutableStateOf(value) }
+    var focused by remember { mutableStateOf(false) }
+    var suggestions by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var selectedSuggestion by remember { mutableIntStateOf(-1) }
+    var menuFor by remember { mutableStateOf<Int?>(null) }
+    val query = pending.trim()
+
+    LaunchedEffect(value) {
+        if (value != emitted) {
+            chips = recipientParts(value).map { it.trim() }.filter { it.isNotEmpty() }
+            pending = ""
+            emitted = value
+            suggestions = emptyList()
+            selectedSuggestion = -1
+        }
+    }
+    fun emit(nextChips: List<String>, nextPending: String) {
+        val combined = (nextChips + listOfNotNull(nextPending.takeIf { it.isNotBlank() })).joinToString(", ")
+        chips = nextChips
+        pending = nextPending
+        emitted = combined
+        change(combined)
+    }
+    fun clearSuggestions() {
+        suggestions = emptyList()
+        selectedSuggestion = -1
+    }
+    fun commitPending() {
+        val tokens = recipientParts(pending).map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isNotEmpty()) emit(chips + tokens, "") else emit(chips, "")
+        clearSuggestions()
+    }
+    fun chooseSuggestion(contact: JSONObject) {
+        val formatted = contactRecipient(contact)
+        if (formatted.isBlank()) return
+        emit(chips + formatted, "")
+        clearSuggestions()
+    }
+    fun removeChip(index: Int) {
+        if (index !in chips.indices) return
+        if (menuFor == index) menuFor = null
+        emit(chips.filterIndexed { i, _ -> i != index }, pending)
+    }
+    fun startEdit(index: Int) {
+        val chip = chips.getOrNull(index) ?: return
+        val rest = if (pending.trim().isNotEmpty()) chips.filterIndexed { i, _ -> i != index } + pending.trim()
+        else chips.filterIndexed { i, _ -> i != index }
+        menuFor = null
+        clearSuggestions()
+        emit(rest, chip)
+        scope.launch {
+            yield()
+            runCatching { inputFocus.requestFocus() }
+        }
+    }
+    fun copyAddress(text: String) {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("MailFlow", text))
+        if (android.os.Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(context, tr("복사했습니다."), Toast.LENGTH_SHORT).show()
+        }
+    }
+    fun commitAndNext() {
+        if (suggestions.isNotEmpty()) {
+            val chosen = suggestions.getOrNull(selectedSuggestion)
+            if (chosen != null) {
+                chooseSuggestion(chosen)
+                return
+            }
+            val typed = pending.trim()
+            if (recipientParts(typed).size > 1 || recipientEmail(typed) != null) {
+                commitPending()
+            } else {
+                suggestions.firstOrNull()?.let { chooseSuggestion(it); return }
+            }
+        } else commitPending()
+        next.requestFocus()
+    }
+    LaunchedEffect(query, focused, enabled) {
+        suggestions = emptyList()
+        selectedSuggestion = -1
+        if (focused && enabled && query.length in 2..160) {
+            delay(300)
+            try {
+                val response = api.request("GET", "/search/contacts?q=${encode(query)}") as JSONObject
+                suggestions = response.optJSONArray("contacts")?.objects().orEmpty()
+                    .filter { it.str("email").matches(directoryAddress) && !it.str("email").equals(query, true) }.take(3)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Contact suggestions are optional. The typed recipient stays editable.
+            }
+        }
+    }
+    if (chips.isNotEmpty()) FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        chips.forEachIndexed { index, address ->
+            Box {
+                val email = chipEmail(address)
+                val displayName = if ('<' in address) address.substringBefore('<').trim().trim('"') else ""
+                InputChip(
+                    selected = false,
+                    onClick = { menuFor = if (menuFor == index) null else index },
+                    enabled = enabled,
+                    label = {
+                        Column(
+                            Modifier.widthIn(max = 180.dp)
+                                .pointerInput(address) {
+                                    detectTapGestures(
+                                        onDoubleTap = { startEdit(index) },
+                                        onLongPress = { menuFor = index }
+                                    )
+                                }
+                        ) {
+                            if (displayName.isNotEmpty()) {
+                                Text(displayName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelMedium)
+                            }
+                            Text(email, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = { removeChip(index) },
+                            enabled = enabled,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.Close, tr("주소 제거"), Modifier.size(18.dp))
+                        }
+                    }
+                )
+                DropdownMenu(expanded = menuFor == index, onDismissRequest = { if (menuFor == index) menuFor = null }) {
+                    DropdownMenuItem(text = { Text(tr("편집")) }, onClick = { startEdit(index) })
+                    DropdownMenuItem(text = { Text(tr("주소 복사")) }, onClick = {
+                        menuFor = null
+                        copyAddress(chipEmail(address))
+                    })
+                    DropdownMenuItem(text = { Text(tr("모든 주소 복사")) }, onClick = {
+                        menuFor = null
+                        copyAddress(chips.joinToString(", ") { chipEmail(it) })
+                    })
+                    DropdownMenuItem(text = { Text(tr("삭제")) }, onClick = { removeChip(index) })
+                }
+            }
+        }
+    }
+    TextField(pending, { newValue ->
+        if (enabled) {
+            val parts = recipientParts(newValue)
+            if (parts.size > 1) {
+                val committed = parts.dropLast(1).map { it.trim() }.filter { it.isNotEmpty() }
+                emit(chips + committed, parts.last().trimStart())
+            } else emit(chips, newValue)
+        }
+    }, Modifier.fillMaxWidth().focusRequester(inputFocus)
+        .onFocusChanged {
+            val was = focused
+            focused = it.isFocused
+            if (was && !it.isFocused && enabled) commitPending()
+        }
+        .onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
+            if (suggestions.isNotEmpty()) {
+                when (event.key) {
+                    Key.DirectionDown -> {
+                        selectedSuggestion = (selectedSuggestion + 1).coerceAtMost(suggestions.lastIndex)
+                        return@onPreviewKeyEvent true
+                    }
+                    Key.DirectionUp -> {
+                        selectedSuggestion = (selectedSuggestion - 1).coerceAtLeast(-1)
+                        return@onPreviewKeyEvent true
+                    }
+                    Key.Escape -> {
+                        clearSuggestions()
+                        return@onPreviewKeyEvent true
+                    }
+                    Key.Enter, Key.Tab -> {
+                        val chosen = suggestions.getOrNull(selectedSuggestion)
+                        if (chosen != null) chooseSuggestion(chosen)
+                        else {
+                            val typed = pending.trim()
+                            if (recipientParts(typed).size > 1 || recipientEmail(typed) != null) {
+                                commitPending()
+                                if (event.key == Key.Tab) next.requestFocus()
+                            } else suggestions.firstOrNull()?.let(::chooseSuggestion)
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+                }
+            }
+            when {
+                event.key == Key.Backspace && pending.isEmpty() && chips.isNotEmpty() -> {
+                    emit(chips.dropLast(1), pending)
+                    true
+                }
+                event.key == Key.Tab -> {
+                    commitPending()
+                    next.requestFocus()
+                    true
+                }
+                event.key == Key.Enter -> {
+                    commitPending()
+                    next.requestFocus()
+                    true
+                }
+                else -> false
+            }
+        },
+        readOnly = !enabled, label = { Text(label) }, trailingIcon = trailing, colors = editorColors(),
+        singleLine = true,
+        keyboardActions = KeyboardActions(onNext = { commitAndNext() }),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false, imeAction = ImeAction.Next))
+    suggestions.forEachIndexed { index, contact ->
+        ListItem(
+            modifier = Modifier.fillMaxWidth().clickable { chooseSuggestion(contact) },
+            colors = ListItemDefaults.colors(
+                containerColor = if (index == selectedSuggestion) MaterialTheme.colorScheme.secondaryContainer
+                else Color.Transparent),
+            content = { Text(contact.str("email")) },
+            supportingContent = { if (contact.str("name").isNotBlank()) Text(contact.str("name")) }
+        )
+    }
+    HorizontalDivider()
+}
+@Composable
+private fun RegionEditor(title: String, initial: String, close: () -> Unit, save: (MailDocument) -> Unit) {
+    val cursor = remember { ComposeCursor() }
+    var body by remember { mutableStateOf<MailDocument?>(null) }
+    var error by remember { mutableStateOf("") }
+    LaunchedEffect(initial) {
+        try { body = withContext(Dispatchers.Default) { MailDocument.fromHtml(initial) } }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { error = e.userMessage() }
+    }
+    AlertDialog(onDismissRequest = close,
+        title = { Text(title) },
+        text = {
+            val current = body
+            if (current != null) Column(Modifier.verticalScroll(rememberScrollState())) {
+                RichField(current, cursor, true) { body = it }
+                FormattingBar(current, cursor, true, onChange = { body = it })
+                if (current.needsReview) Text(tr("지원하지 않는 서식이나 이미지는 단순화되거나 제외됩니다."),
+                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            } else if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+            else LinearProgressIndicator()
+        },
+        confirmButton = { TextButton({ body?.let(save) }, enabled = body != null) { Text(tr("적용")) } },
+        dismissButton = { TextButton(close) { Text(tr("취소")) } })
+}
