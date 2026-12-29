@@ -701,19 +701,32 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         messages = messages.map(::apply)
     }
 
-    suspend fun liveUpdates() = coroutineScope {
-        val remote = api as? HttpMailApi ?: return@coroutineScope
+    private val resumeClock = ResumeClock()
+
+    suspend fun liveUpdates() {
+        if (api !is HttpMailApi) return
+        try {
+            collectEvents(api)
+        } finally {
+            resumeClock.stop(android.os.SystemClock.elapsedRealtime())
+        }
+    }
+
+    private suspend fun collectEvents(remote: HttpMailApi) = coroutineScope {
         var backoff = 2000L
         var connected = false
         var connectedOnce = false
-        fun queueRefresh() {
+        var countsDue = false
+        fun queueRefresh(includeCounts: Boolean = true) {
+            countsDue = countsDue || includeCounts
             if (idleRefresh?.isActive == true) return
             idleRefresh = launch {
                 delay(750)
                 while (loading || mutating || selection.isNotEmpty()) delay(250)
                 if (scope.isActive) {
                     refresh()
-                    refreshCounts()
+                    if (countsDue) refreshCounts()
+                    countsDue = false
                 }
             }
         }
@@ -733,14 +746,22 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 refreshLoadedFolders()
             }
         }
-        // Returning to STARTED restarts liveUpdates: resync list, counts and loaded folders once.
-        val resume = launch {
-            if (!loading && accounts.isNotEmpty()) {
-                queueRefresh()
-                refreshCounts()
-                refreshLoadedFolders()
+        var resume: Job? = null
+        fun resync(reconnected: Boolean): Boolean {
+            if (!resumeClock.due(android.os.SystemClock.elapsedRealtime(), reconnected)) return false
+            resume?.cancel()
+            resume = launch {
+                if (accounts.isEmpty() && !loading && error.isNotBlank()) load()
+                resumeUntilOnline {
+                    if (accounts.isNotEmpty()) queueRefresh(includeCounts = false)
+                    refreshLoadedFolders()
+                    refreshCategories()
+                    updateCounts()
+                }
             }
+            return true
         }
+        resync(reconnected = false)
         while (isActive && scope.isActive) {
             remote.rawEvents().collect { data ->
                 val event = data.str("type")
@@ -790,10 +811,12 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                             show(tr("서버와의 연결이 끊어졌습니다. 작업 결과를 확인하세요."))
                         }
                         if (connectedOnce) recordDiagnosticEvent(reconnectDiagnostic())
+                        if (connectedOnce || resume?.isActive == true) {
+                            resync(reconnected = true)
+                        } else queueRefresh()
                         connectedOnce = true
                         connected = true
                         backoff = 2000L
-                        queueRefresh()
                     }
                     "new_messages", "folder_updated", "sync_complete", "message_flags", "backfill_complete",
                     "flags_synced", "drafts_changed", "snooze_wakeup" -> queueRefresh()
@@ -806,7 +829,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
         fallback.cancel()
         periodic.cancel()
-        resume.cancel()
+        resume?.cancel()
     }
 
     fun savePrefs(changes: JSONObject) {
