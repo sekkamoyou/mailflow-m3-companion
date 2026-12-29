@@ -114,9 +114,10 @@ class ComposerEditorTest {
             ComposerScreen(api, listOf(account), seed, {}, {})
         } }
         ui.waitUntil(10000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size == 3 }
-        ui.onNodeWithContentDescription("서식").performClick()
+        ui.onNodeWithContentDescription("서식").assertIsDisplayed()
         ui.onNodeWithText("Studio").performTextInputSelection(TextRange(0, 6))
         ui.onNodeWithContentDescription("굵게").performSemanticsAction(SemanticsActions.OnClick)
+        ui.onNodeWithContentDescription("추가 서식 도구").performClick()
         ui.onNodeWithText("임시 저장").performSemanticsAction(SemanticsActions.OnClick)
         ui.waitUntil(10000) { api.saved != null }
         val data = checkNotNull(api.saved)
@@ -133,6 +134,7 @@ class ComposerEditorTest {
         } }
         ui.waitUntil(10000) { ui.onAllNodesWithText("Hello").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Hello").performTextInputSelection(TextRange(0, 5))
+        ui.onNodeWithContentDescription("추가 서식 도구").performClick()
         ui.onNodeWithContentDescription("템플릿 삽입").performSemanticsAction(SemanticsActions.OnClick)
         ui.waitUntil(10000) { ui.onAllNodesWithText("일정 확인").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("일정 확인").performClick()

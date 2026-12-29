@@ -58,7 +58,8 @@ class MailFlowTest {
     @Test fun searchAndAttachmentSaveRequireExplicitChoice() {
         action("메일 검색")
         ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).performTextInput("촬영")
-        ui.onNode(hasContentDescription("검색 실행")).performClick()
+        ui.onNode(hasSetTextAction() and hasContentDescription("메일 검색")).performImeAction()
+        ui.waitUntil(5000) { text("촬영 장소와 준비물").isDisplayed() }
         text("촬영 장소와 준비물").performClick()
         text("준비물.txt").performScrollTo().performClick()
         text("저장 위치 선택").assertIsDisplayed()
@@ -95,6 +96,7 @@ class MailFlowTest {
         fun setMode(label: String) {
             action("보기 옵션")
             ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+            text("화면 및 모양").performScrollTo().performClick()
             text("대화형 보기").performScrollTo().performClick()
             ui.onNode(hasText(label) and hasAnyAncestor(isDialog())).performClick()
             action("뒤로")
@@ -135,8 +137,9 @@ class MailFlowTest {
         fields[2].performTextInput("Retained text")
         ui.activityRule.scenario.recreate()
         text("Retained text").assertExists()
-        // CO-110: the bottom 저장 button saves in place and keeps the composer open.
-        text("임시 저장").performClick()
+        // The + toolbar expands the actions without discarding the draft.
+        action("추가 서식 도구")
+        text("임시 저장").performScrollTo().performClick()
         ui.waitUntil(5000) {
             ui.onAllNodesWithText("데모 임시보관함에 저장됨").fetchSemanticsNodes().isNotEmpty() ||
                 ui.onAllNodesWithText("임시 저장됨").fetchSemanticsNodes().isNotEmpty()
@@ -194,7 +197,8 @@ class MailFlowTest {
         fields[1].performTextInput("Recipient review")
         fields[0].performTextInput("mailto:ann+test@example.org?cc=copy@example.org&bcc=hidden@example.org&subject=Ignored")
         ui.waitUntil(5000) { fields.fetchSemanticsNodes().size == 5 }
-        action("최소화")
+        action("추가 서식 도구")
+        ui.onNodeWithContentDescription("최소화").performScrollTo().performClick()
         text("Recipient review").performClick()
         val send = hasText("데모 보내기") or hasContentDescription("데모 보내기")
         ui.waitUntil(5000) { ui.onAllNodes(send).fetchSemanticsNodes().size == 1 }
@@ -213,7 +217,8 @@ class MailFlowTest {
         fields[0].performTextInput("team@example.invalid")
         fields[1].performTextInput("Keep editing")
         fields[2].performTextInput("Preserved body")
-        action("최소화")
+        action("추가 서식 도구")
+        ui.onNodeWithContentDescription("최소화").performScrollTo().performClick()
         text("촬영 장소와 준비물").performClick()
         action("목록으로")
         text("Keep editing").performClick()
@@ -339,10 +344,14 @@ class MailFlowTest {
     @Test fun appearanceAndCategoriesUseTheMobileProfile() {
         action("보기 옵션")
         ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
+        text("모바일 화면 설정 분리").assertDoesNotExist()
+        text("화면 및 모양").performScrollTo().performClick()
         text("모바일 화면 설정 분리").performScrollTo().performClick()
         text("다크").performScrollTo().performClick()
-        action("청록")
+        ui.onNodeWithContentDescription("청록").performScrollTo().performClick()
         ui.onNodeWithContentDescription("청록 선택됨").assertExists()
+        text("카테고리").performScrollTo().performClick()
+        text("모바일 화면 설정 분리").assertDoesNotExist()
         text("받은편지함 자동 분류").performScrollTo().performClick()
         action("뒤로")
         text("뉴스레터").performClick()

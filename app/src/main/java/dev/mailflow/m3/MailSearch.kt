@@ -2,6 +2,8 @@
 
 package dev.mailflow.m3
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -35,6 +37,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -76,7 +80,15 @@ internal fun inboxSearchHistoryResult(previous: List<String>, term: String, comm
 internal class MailSearchState(private val mail: Mailbox) {
     var editing by mutableStateOf(false)
         private set
-    var input by mutableStateOf("")
+    var inputValue by mutableStateOf(TextFieldValue())
+        private set
+    var input: String
+        get() = inputValue.text
+        set(value) { inputValue = TextFieldValue(value, TextRange(value.length)) }
+
+    fun edit(next: TextFieldValue) {
+        inputValue = next.copy(text = inboxSearchInput(next.text))
+    }
     var all by mutableStateOf(false)
     var hints by mutableStateOf(false)
     val waiting get() = editing && inboxSearchTerm(input) != mail.query.search
@@ -94,7 +106,7 @@ internal class MailSearchState(private val mail: Mailbox) {
         if (clear && mail.query.search.isNotBlank()) mail.closeSearch()
     }
 
-    fun search(before: () -> Unit, commit: Boolean) {
+    fun search(before: () -> Unit, commit: Boolean, keepEditing: Boolean = false) {
         val term = inboxSearchTerm(input)
         if (term.isEmpty()) {
             if (mail.query.search.isNotBlank()) mail.closeSearch()
@@ -106,12 +118,96 @@ internal class MailSearchState(private val mail: Mailbox) {
             mail.search(term, all)
             if (mail.query.search == term) mail.recentSearches = inboxSearchHistoryResult(previous, term, commit)
         } else if (commit) mail.recentSearches = inboxCommitRecentSearch(mail.recentSearches, term)
-        if (commit) dismiss()
+        if (commit && !keepEditing) dismiss()
+    }
+}
+
+// Mobile search replaces the toolbar with one row: back button and a focused, outlined
+// 48dp field (material-mobile-search in shell.css). The field stays open after submit,
+// while clearing keeps it open and focuses the input again.
+@Composable
+internal fun MailSearchField(mail: Mailbox, state: MailSearchState, before: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val focus = remember { FocusRequester() }
+    val spec = InboxMobileSearchMatchSpec
+    val keepOpen = searchMatchKeepsOpenOnCommit(desktop = false)
+    val showHints = searchMatchShowsHints(mail.recentSearches.size, mail.query.canScope)
+    DisposableEffect(mail) { onDispose { mail.searchFieldFocused = false } }
+    LaunchedEffect(state) { focus.requestFocus() }
+    LaunchedEffect(state.input) {
+        if (state.waiting) {
+            delay(INBOX_SEARCH_DEBOUNCE_MS)
+            if (state.editing) state.search(before, false)
+        }
+    }
+    Column(modifier) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = spec.rowHeightDp.dp)
+                .padding(horizontal = spec.horizontalPaddingDp.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(spec.itemGapDp.dp)
+        ) {
+            BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("검색 닫기")) { state.dismiss(clear = true) }
+            BasicTextField(
+                value = state.inputValue,
+                onValueChange = state::edit,
+                modifier = Modifier.weight(1f).height(spec.fieldHeightDp.dp).focusRequester(focus)
+                    .onFocusChanged { mail.searchFieldFocused = it.isFocused }
+                    .onPreviewKeyEvent {
+                        if (it.key == Key.Escape && it.type == KeyEventType.KeyDown &&
+                            searchMatchEscapeDismisses(state.inputValue.composition != null)) {
+                            state.dismiss(clear = true)
+                            true
+                        } else false
+                    }
+                    .semantics { contentDescription = tr("메일 검색") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { state.search(before, true, keepEditing = keepOpen) }),
+                decorationBox = { inner ->
+                    Row(
+                        Modifier.fillMaxSize()
+                            .background(colors.surfaceContainerHigh, CircleShape)
+                            .border(spec.outlineWidthDp.dp, colors.primary, CircleShape)
+                            .padding(horizontal = spec.fieldTextPaddingDp.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (state.input.isEmpty()) Text(
+                                tr("검색…"), color = colors.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyLarge, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            inner()
+                        }
+                        if (showHints) Box {
+                            IconButton(onClick = { state.hints = true }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Outlined.Tune, tr("검색 조건 추가"))
+                            }
+                            SearchHintsDropdown(mail, state, before, focus)
+                        }
+                    }
+                }
+            )
+            if (searchMatchShowsProgress(state.waiting)) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(24.dp).semantics { contentDescription = tr("검색 중…") },
+                    color = colors.primary, trackColor = colors.secondaryContainer, strokeWidth = 2.dp
+                )
+            }
+            if (searchMatchShowsClear(state.input)) {
+                BarIcon(Icons.Outlined.Clear, tr("지우기")) {
+                    state.input = ""
+                    focus.requestFocus()
+                }
+            }
+        }
     }
 }
 
 @Composable
-internal fun MailSearchField(mail: Mailbox, state: MailSearchState, before: () -> Unit, modifier: Modifier = Modifier) {
+private fun DesktopMailSearchField(mail: Mailbox, state: MailSearchState, before: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val focus = remember { FocusRequester() }
@@ -155,44 +251,52 @@ internal fun MailSearchField(mail: Mailbox, state: MailSearchState, before: () -
             }
             Box {
                 BarIcon(Icons.Outlined.Tune, tr("검색 조건 추가")) { state.hints = true }
-                DropdownMenu(state.hints, { state.hints = false }) {
-                    if (mail.query.canScope) {
-                        DropdownMenuItem(text = { Text(tr("모든 폴더 검색")) },
-                            trailingIcon = { Switch(checked = state.all, onCheckedChange = null) },
-                            onClick = {
-                                state.all = !state.all
-                                inboxSetSearchAllFolders(context, state.all)
-                                state.search(before, false)
-                                state.hints = false
-                            })
-                    }
-                    if (inboxShowsRecentSearches(state.input) && mail.recentSearches.isNotEmpty()) {
-                        DropdownMenuItem(text = { Text(tr("최근 검색")) },
-                            trailingIcon = { Text(tr("모두 지우기")) },
-                            onClick = { mail.recentSearches = emptyList() })
-                        mail.recentSearches.forEach { term ->
-                            DropdownMenuItem(text = { Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                leadingIcon = { Icon(Icons.Outlined.History, null) },
-                                onClick = { state.input = term; state.search(before, true) })
-                        }
-                        HorizontalDivider()
-                    }
-                    inboxSearchHints().forEach { hint ->
-                        DropdownMenuItem(text = { Text(hint.label) }, trailingIcon = { Text(hint.token) },
-                            onClick = {
-                                state.input = inboxSearchInput(listOf(inboxSearchTerm(state.input), hint.insert)
-                                    .filter(String::isNotBlank).joinToString(" "))
-                                state.hints = false
-                                focus.requestFocus()
-                            })
-                    }
-                    Text(tr("연산자를 키워드와 결합합니다. 예: from:amazon \"청구서\" -광고"),
-                        Modifier.widthIn(max = 264.dp).padding(16.dp), style = MaterialTheme.typography.bodySmall)
-                }
+                SearchHintsDropdown(mail, state, before, focus)
             }
             BarIcon(Icons.Outlined.Search, tr("검색 실행"), state.input.isNotBlank()) { state.search(before, true) }
         }
         if (state.waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun SearchHintsDropdown(
+    mail: Mailbox, state: MailSearchState, before: () -> Unit, focus: FocusRequester
+) {
+    val context = LocalContext.current
+    DropdownMenu(state.hints, { state.hints = false }) {
+        if (mail.query.canScope) {
+            DropdownMenuItem(text = { Text(tr("모든 폴더 검색")) },
+                trailingIcon = { Switch(checked = state.all, onCheckedChange = null) },
+                onClick = {
+                    state.all = !state.all
+                    inboxSetSearchAllFolders(context, state.all)
+                    state.search(before, false)
+                    state.hints = false
+                })
+        }
+        if (inboxShowsRecentSearches(state.input) && mail.recentSearches.isNotEmpty()) {
+            DropdownMenuItem(text = { Text(tr("최근 검색")) },
+                trailingIcon = { Text(tr("모두 지우기")) },
+                onClick = { mail.recentSearches = emptyList() })
+            mail.recentSearches.forEach { term ->
+                DropdownMenuItem(text = { Text(term, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingIcon = { Icon(Icons.Outlined.History, null) },
+                    onClick = { state.input = term; state.search(before, true) })
+            }
+            HorizontalDivider()
+        }
+        inboxSearchHints().forEach { hint ->
+            DropdownMenuItem(text = { Text(hint.label) }, trailingIcon = { Text(hint.token) },
+                onClick = {
+                    state.input = inboxSearchInput(listOf(inboxSearchTerm(state.input), hint.insert)
+                        .filter(String::isNotBlank).joinToString(" "))
+                    state.hints = false
+                    focus.requestFocus()
+                })
+        }
+        Text(tr("연산자를 키워드와 결합합니다. 예: from:amazon \"청구서\" -광고"),
+            Modifier.widthIn(max = 264.dp).padding(16.dp), style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -217,7 +321,7 @@ internal fun GlobalMailSearch(
         Box(Modifier.weight(1f).padding(horizontal = 16.dp)) {
             Surface(Modifier.widthIn(max = 720.dp).fillMaxWidth(), shape = CircleShape,
                 color = colors.surfaceContainerHighest) {
-                if (state.editing) MailSearchField(mail, state, before)
+                if (state.editing) DesktopMailSearchField(mail, state, before)
                 else Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (mail.query.search.isNotBlank()) {
                         BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("검색 닫기")) { mail.closeSearch() }

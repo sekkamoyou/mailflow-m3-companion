@@ -1,7 +1,9 @@
 package dev.mailflow.m3
 
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -20,10 +22,12 @@ import androidx.compose.material.icons.outlined.Troubleshoot
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -121,17 +125,41 @@ internal fun matchingAdminRoutes(query: String): List<AdminRoute> {
 
 @Composable
 internal fun AdminHomeSearchField(query: String, onChange: (String) -> Unit) {
-    OutlinedTextField(
+    val textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface)
+    BasicTextField(
         value = query,
         onValueChange = onChange,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        placeholder = { Text(tr("설정 검색…")) },
-        leadingIcon = { Icon(Icons.Outlined.Search, tr("설정 검색")) },
-        trailingIcon = if (query.isNotEmpty()) {
-            { IconButton({ onChange("") }) { Icon(Icons.Outlined.Close, tr("지우기")) } }
-        } else null,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).heightIn(min = 40.dp),
         singleLine = true,
-        shape = MaterialTheme.shapes.extraLarge,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+        textStyle = textStyle,
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        decorationBox = { inner ->
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                        .padding(start = 9.dp, end = if (query.isEmpty()) 9.dp else 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Search, tr("설정 검색"), Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(6.dp))
+                    Box(Modifier.weight(1f)) {
+                        if (query.isEmpty()) Text(tr("설정 검색…"), style = textStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        inner()
+                    }
+                    if (query.isNotEmpty()) {
+                        IconButton({ onChange("") }, Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.Close, tr("지우기"), Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
     )
 }

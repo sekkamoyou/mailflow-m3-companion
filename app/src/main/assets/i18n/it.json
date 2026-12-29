@@ -3083,5 +3083,18 @@
   "푸시 서비스에 등록하는 중…": "Registrazione al servizio push…",
   "푸시를 사용할 수 없어 직접 연결로 전환했습니다.": "Il push non è disponibile, quindi è stata attivata la connessione diretta.",
   "직접 WebSocket 연결을 사용 중입니다.": "Connessione WebSocket diretta in uso.",
-  "푸시 알림을 설정하지 못했습니다.": "Impossibile configurare le notifiche push."
+  "푸시 알림을 설정하지 못했습니다.": "Impossibile configurare le notifiche push.",
+  "AI 액션": "Azioni IA",
+  "개인정보 보호": "Privacy",
+  "검색…": "Cerca…",
+  "규칙": "Regole",
+  "동작": "Comportamento",
+  "수신자@example.com": "destinatario@esempio.com",
+  "언어 및 글꼴": "Lingua e font",
+  "정리": "Pulizia",
+  "제목 입력": "Aggiungi un oggetto",
+  "통합": "Integrazioni",
+  "플러그인": "Plugin",
+  "화면 및 모양": "Aspetto",
+  "환경설정": "Preferenze"
 }

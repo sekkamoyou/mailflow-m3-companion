@@ -80,7 +80,7 @@ class M3ComposeScreenTest {
         ui.waitUntil(5000) {
             ui.onAllNodesWithContentDescription("서식").fetchSemanticsNodes().isNotEmpty()
         }
-        ui.onNodeWithContentDescription("서식").performClick()
+        ui.onNodeWithContentDescription("서식").assertIsDisplayed()
         ui.waitUntil(5000) {
             ui.onAllNodesWithContentDescription("굵게").fetchSemanticsNodes().isNotEmpty()
         }

@@ -32,6 +32,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -250,7 +253,11 @@ internal fun FormattingBar(
     applyRememberedStyle: Boolean = false,
     rememberStyle: Boolean = true,
     templatePicker: (@Composable ((String) -> Unit, () -> Unit) -> Unit)? = null,
-    sourceActions: (@Composable ((String) -> Unit) -> Unit)? = null
+    sourceActions: (@Composable ((String) -> Unit) -> Unit)? = null,
+    compactHeader: Boolean = false,
+    onAttach: (() -> Unit)? = null,
+    signatureControl: (@Composable () -> Unit)? = null,
+    composeMoreActions: (@Composable () -> Unit)? = null
 ) {
     if (plainText) return
     val context = LocalContext.current
@@ -600,7 +607,91 @@ internal fun FormattingBar(
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val compactToolbar = m3ComposeToolbarIsCompact(maxWidth.value)
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+        if (compactHeader && compactToolbar && onAttach != null) {
+            val toolByKey = tools.associateBy { it.key }
+            @Composable fun CompactTool(key: String, modifier: Modifier = Modifier) {
+                val tool = toolByKey[key] ?: return
+                M3ComposeToolButton(
+                    tool.label, enabled = tool.canClick, selected = tool.selected,
+                    modifier = modifier.focusRequester(focuser(key)).onFocusChanged { if (it.isFocused) focusedKey = key },
+                    onClick = tool.action
+                ) {
+                    Icon(tool.icon, null, Modifier.size(24.dp))
+                }
+            }
+            Column(Modifier.fillMaxWidth()) {
+                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (imageError.isNotBlank()) Text(imageError, color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                Row(
+                    Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp)
+                        .semantics { contentDescription = tr("서식") }
+                        .onPreviewKeyEvent { handleToolbarKey(it, compactToolbar, showMore) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    M3ComposeToolButton(
+                        tr("굵게"), enabled = enabled, selected = Format.BOLD in active,
+                        modifier = Modifier.focusRequester(focuser("bold")).onFocusChanged { if (it.isFocused) focusedKey = "bold" },
+                        onClick = { toolByKey["bold"]?.action?.invoke() }
+                    ) { Text("B", fontWeight = FontWeight.Bold, fontSize = 14.sp) }
+                    M3ComposeToolButton(
+                        tr("기울임"), enabled = enabled, selected = Format.ITALIC in active,
+                        modifier = Modifier.focusRequester(focuser("italic")).onFocusChanged { if (it.isFocused) focusedKey = "italic" },
+                        onClick = { toolByKey["italic"]?.action?.invoke() }
+                    ) { Text("I", fontStyle = FontStyle.Italic, fontWeight = FontWeight.Medium, fontSize = 14.sp) }
+                    M3ComposeToolButton(tr("파일 첨부"), enabled = enabled, onClick = onAttach) {
+                        Icon(Icons.Outlined.AttachFile, null, Modifier.size(24.dp))
+                    }
+                    CompactTool("link")
+                    CompactTool("table")
+                    M3ComposeToolButton(tr("추가 서식 도구"), enabled = enabled, selected = showMore,
+                        onClick = {
+                            showMore = !showMore
+                            savedRange = null
+                        }
+                    ) { Icon(Icons.Outlined.Add, null, Modifier.size(24.dp)) }
+                }
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                if (showMore) {
+                    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                        composeMoreActions?.invoke()
+                        CompactTool("underline")
+                        CompactTool("strike")
+                        signatureControl?.invoke()
+                        CompactTool("styles")
+                        CompactTool("ltr")
+                        CompactTool("rtl")
+                        CompactTool("bullet")
+                        CompactTool("ordered")
+                        CompactTool("emoji")
+                        CompactTool("image")
+                        CompactTool("source")
+                        CompactTool("quote")
+                        CompactTool("code")
+                        CompactTool("codeblock")
+                        CompactTool("rule")
+                        CompactTool("paste")
+                        CompactTool("outdent")
+                        CompactTool("indent")
+                        CompactTool("clear")
+                        CompactTool("undo")
+                        CompactTool("redo")
+                        CompactTool("heading")
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+        } else Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            if (onAttach != null) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    M3ComposeToolButton(tr("파일 첨부"), enabled = enabled, onClick = onAttach) {
+                        Icon(Icons.Outlined.AttachFile, null, Modifier.size(24.dp))
+                    }
+                    signatureControl?.invoke()
+                    composeMoreActions?.invoke()
+                }
+            }
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (imageError.isNotBlank()) Text(imageError, color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))

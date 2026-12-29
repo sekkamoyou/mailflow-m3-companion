@@ -3083,5 +3083,18 @@
   "푸시 서비스에 등록하는 중…": "Registering with the push service…",
   "푸시를 사용할 수 없어 직접 연결로 전환했습니다.": "Push is unavailable, so direct connection was enabled.",
   "직접 WebSocket 연결을 사용 중입니다.": "Using direct WebSocket connection.",
-  "푸시 알림을 설정하지 못했습니다.": "Couldn't set up push notifications."
+  "푸시 알림을 설정하지 못했습니다.": "Couldn't set up push notifications.",
+  "AI 액션": "AI actions",
+  "개인정보 보호": "Privacy",
+  "검색…": "Search…",
+  "규칙": "Rules",
+  "동작": "Behavior",
+  "수신자@example.com": "recipient@example.com",
+  "언어 및 글꼴": "Language & Font",
+  "정리": "Cleanup",
+  "제목 입력": "Add a subject",
+  "통합": "Integrations",
+  "플러그인": "Plugins",
+  "화면 및 모양": "Appearance",
+  "환경설정": "Preferences"
 }

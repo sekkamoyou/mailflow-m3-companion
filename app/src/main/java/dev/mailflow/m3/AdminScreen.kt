@@ -25,12 +25,14 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -80,7 +82,7 @@ fun AdminScreen(
                     var shownGroup: AdminHomeGroup? = null
                     for (item in AdminRoute.entries) {
                         if (item.group != shownGroup) {
-                            AdminHeading(item.group.label)
+                            AdminHomeGroupHeading(item.group.label)
                             shownGroup = item.group
                         }
                         AdminRow(item.title, item.summary, item.icon) { route = item }
@@ -98,7 +100,7 @@ fun AdminScreen(
                         )
                     } else {
                         results.forEach { item ->
-                            AdminRow(item.title, item.breadcrumb, item.icon) {
+                            AdminRow(item.title, item.breadcrumb, item.icon, showIcon = false) {
                                 query = ""
                                 route = item
                             }
@@ -262,12 +264,15 @@ internal fun AdminFrame(
         if (dirty || actions.hasEdits) discard = true else back()
     }
     BackHandler { leave() }
-    Scaffold(topBar = {
+    Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainerLow, topBar = {
         TopAppBar(
             title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = {
                 IconButton(::leave, enabled = canExit) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, tr("뒤로")) }
-            }
+            },
+            colors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
         )
     }) { insets ->
         Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding(),
@@ -340,6 +345,18 @@ internal fun AdminLoad(
 }
 
 @Composable
+internal fun AdminHomeGroupHeading(title: String) {
+    Text(
+        title.uppercase(),
+        Modifier.padding(start = 4.dp, top = 12.dp, bottom = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        letterSpacing = 0.7.sp
+    )
+}
+
+@Composable
 internal fun AdminHeading(title: String) {
     Text(title, Modifier.padding(top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary)
@@ -352,17 +369,24 @@ internal fun AdminNote(value: String, danger: Boolean = false) {
 }
 
 @Composable
-internal fun AdminRow(title: String, subtitle: String, icon: ImageVector, onClick: () -> Unit) {
-    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer, shape = MaterialTheme.shapes.large) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
+internal fun AdminRow(
+    title: String, subtitle: String, icon: ImageVector, showIcon: Boolean = true, onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+            if (showIcon) Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 if (subtitle.isNotEmpty()) AdminNote(subtitle)
             }
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null)
+            if (showIcon) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null)
         }
     }
 }

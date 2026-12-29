@@ -1,7 +1,6 @@
 package dev.mailflow.m3
 
 import org.json.JSONObject
-import java.util.Locale
 
 internal sealed interface SettingsDestination {
     data class Anchor(val key: String) : SettingsDestination
@@ -15,19 +14,15 @@ internal data class SettingsEntry(
     val breadcrumb: String,
     val destination: SettingsDestination,
     val adminOnly: Boolean = false,
-    val demoHidden: Boolean = false
+    val demoHidden: Boolean = false,
+    val tab: SettingsTabId = settingsTabForEntry(id, destination)
 )
 
 internal fun matchingSettings(entries: List<SettingsEntry>, query: String, isAdmin: Boolean): List<SettingsEntry> {
-    val terms = query.trim().lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (terms.isEmpty()) return emptyList()
+    if (query.trim().isEmpty()) return emptyList()
     return entries.filter { entry ->
         if (entry.adminOnly && !isAdmin) return@filter false
-        val haystack = buildString {
-            append(entry.label).append(' ').append(entry.breadcrumb).append(' ')
-            entry.keywords.forEach { append(it).append(' ') }
-        }.lowercase(Locale.ROOT)
-        terms.all { it in haystack }
+        settingsQueryMatches(query, entry.label, entry.keywords, entry.breadcrumb)
     }
 }
 

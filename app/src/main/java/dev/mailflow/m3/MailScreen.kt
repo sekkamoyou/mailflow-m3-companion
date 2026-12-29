@@ -52,6 +52,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
+    var profileMenuOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val paneStore = remember { context.getSharedPreferences("inbox-pane", Context.MODE_PRIVATE) }
     var leftCollapsed by remember { mutableStateOf(paneStore.getBoolean("collapsed", false)) }
@@ -67,6 +68,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         )
     }
     var fixedLeftState by remember { mutableStateOf(false) }
+    var railState by remember { mutableStateOf(false) }
     val dragController = remember { InboxDragController() }
     val scrollMemory = remember { mutableStateMapOf<String, InboxScrollPosition>() }
     val view = mail.query
@@ -163,10 +165,15 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         gesturesEnabled = drawer.isOpen ||
             (message == null && !mail.rowSelectionActive() && !fixedLeftState),
         drawerContent = {
-            MailDrawer(mail, onLock, onLogout) { scope.launch { drawer.close() } }
+            MailDrawer(mail, onLock, onLogout, railState) { scope.launch { drawer.close() } }
         }
     ) {
-        Box(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val shellDesktopBg = maxWidth >= 840.dp && maxHeight >= 480.dp
+            Box(Modifier.fillMaxSize().background(
+                if (shellDesktopBg) MaterialTheme.colorScheme.surfaceContainerLow
+                else MaterialTheme.colorScheme.surface
+            )) {
             BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
                 val layout = mailLayout(mail.prefs.str("layout"))
                 val insets = WindowInsets.safeDrawing
@@ -174,13 +181,15 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                 val fold = rememberMailFold(maxWidth.value, maxHeight.value,
                     insets.getLeft(density, LocalLayoutDirection.current), insets.getTop(density))
                 val split = fold?.split ?: mailSplit(layout, maxWidth.value, maxHeight.value)
-                val desktop = fold == null && maxWidth >= 840.dp && maxHeight >= 480.dp
-                val fixedLeft = desktop && maxWidth >= 1200.dp
+                val metrics = shellMetrics(maxWidth.value, maxHeight.value, fold)
+                val desktop = metrics.desktop
+                val fixedLeft = metrics.fixedLeft
+                val rail = metrics.rail
                 SideEffect {
                     fixedLeftState = fixedLeft
+                    railState = rail
                     mail.markSinglePane(split == Split.NONE)
                 }
-                val rail = desktop && !fixedLeft
                 val menuAction: (() -> Unit)? = when {
                     rail -> null
                     fixedLeft -> if (leftCollapsed) ({ setLeftCollapsed(false) }) else null
@@ -204,110 +213,80 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                     ReaderPane(mail, spatial, effects)
                 }
                 val maxPane = (maxWidth.value - 720f).coerceIn(280f, 400f)
+                val colors = MaterialTheme.colorScheme
                 Column(Modifier.fillMaxSize()) {
-                    if (desktop) GlobalMailSearch(
+                    if (desktop) ShellMatchHeader(
                         mail, search, rememberScroll,
-                        if (fixedLeft && !leftCollapsed) leftWidth.coerceIn(280f, maxPane).dp else 80.dp,
-                        if (fixedLeft) ({ setLeftCollapsed(!leftCollapsed) }) else null, { switching = true })
+                        brandWidth = shellHeaderBrandWidth(fixedLeft, leftCollapsed, leftWidth, maxPane).dp,
+                        showBrand = fixedLeft && !leftCollapsed,
+                        onToggle = if (fixedLeft) ({ setLeftCollapsed(!leftCollapsed) }) else null
+                    )
                     if (fixedLeft) {
                         Row(
-                            Modifier.fillMaxSize()
-                                .padding(end = if (split != Split.NONE) 12.dp else 0.dp, bottom = 8.dp)
+                            Modifier.fillMaxSize().padding(end = 16.dp, bottom = 16.dp)
                         ) {
                             if (leftCollapsed) {
-                                InboxCollapsedLeftRail(
-                                    onExpand = { setLeftCollapsed(false) },
+                                ShellMatchCollapsedSidebar(
+                                    mail = mail, page = mail.page,
                                     onCompose = { mail.compose() },
-                                    onSettings = { mail.page = Page.SETTINGS }
+                                    onMail = { mail.page = Page.MAIL; mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) },
+                                    onContacts = { mail.page = Page.CONTACTS },
+                                    onSettings = { mail.page = Page.SETTINGS },
+                                    onProfile = { switching = true }
                                 )
                             } else {
                                 val bounded = leftWidth.coerceIn(280f, maxPane)
-                                Surface(
-                                    Modifier.width(bounded.dp).fillMaxHeight(),
-                                    shape = MaterialTheme.shapes.extraLarge,
-                                    color = MaterialTheme.colorScheme.surfaceContainer
-                                ) {
-                                    Column(Modifier.fillMaxSize()) {
-                                        ExtendedFloatingActionButton(
-                                            onClick = { mail.compose() },
-                                            modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 12.dp),
-                                            icon = { Icon(Icons.Outlined.EditNote, null) },
-                                            text = { Text(tr("메일 쓰기")) }
-                                        )
-                                        InboxSidebarContent(
-                                            mail, close = {}, onLock = onLock, onLogout = onLogout,
-                                            pinned = true, controller = dragController,
-                                            modifier = Modifier.weight(1f).fillMaxWidth()
-                                        )
-                                        NavigationDrawerItem(
-                                            label = { Text(mail.user.str("displayName").ifBlank { mail.user.str("username") },
-                                                maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                            selected = false, onClick = { switching = true },
-                                            icon = { ProfileBadge(mail) },
-                                            badge = { Icon(Icons.Outlined.ExpandMore, tr("계정 전환")) },
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                        )
+                                Column(Modifier.width(bounded.dp).fillMaxHeight().background(colors.surfaceContainerLow)) {
+                                    ShellMatchFab(
+                                        true, tr("메일 쓰기"), { mail.compose() },
+                                        Modifier.padding(start = 16.dp, top = 4.dp, bottom = 16.dp)
+                                    )
+                                    InboxSidebarContent(
+                                        mail, close = {}, onLock = onLock, onLogout = onLogout,
+                                        pinned = true, controller = dragController,
+                                        modifier = Modifier.weight(1f).fillMaxWidth()
+                                    )
+                                    Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 20.dp)) {
+                                        ShellMatchProfileRow(mail, onClick = { profileMenuOpen = true })
+                                        DropdownMenu(profileMenuOpen, onDismissRequest = { profileMenuOpen = false }) {
+                                            InboxUserMenu(mail, { switching = true }, onLock, onLogout) { profileMenuOpen = false }
+                                        }
                                     }
                                 }
-                                InboxLeftPaneResizeHandle(
-                                    width = bounded, min = 280f, max = maxPane,
-                                    onWidth = { leftWidth = it },
-                                    onCommit = {
-                                        paneStore.edit { putFloat("width", leftWidth) }
-                                        mail.savePrefs(json("sidebarWidth" to leftWidth.roundToInt().coerceIn(160, 400).toString()))
-                                    }
-                                )
                             }
-                            if (split != Split.NONE) {
-                                MailPanes(layout, split, list, reader)
-                            } else {
-                                SinglePane(mail, message, list, spatial, effects)
+                            Box(Modifier.weight(1f).fillMaxHeight()) {
+                                if (split != Split.NONE) {
+                                    MailPanes(layout, split, list, reader)
+                                } else {
+                                    SinglePane(mail, message, list, spatial, effects)
+                                }
+                                if (!leftCollapsed) {
+                                    val bounded = leftWidth.coerceIn(280f, maxPane)
+                                    InboxLeftPaneResizeHandle(
+                                        width = bounded, min = 280f, max = maxPane,
+                                        onWidth = { leftWidth = it },
+                                        onCommit = {
+                                            paneStore.edit { putFloat("width", leftWidth) }
+                                            mail.savePrefs(json("sidebarWidth" to leftWidth.roundToInt().coerceIn(160, 400).toString()))
+                                        },
+                                        modifier = Modifier.align(Alignment.CenterStart).offset(x = (-6).dp)
+                                    )
+                                }
                             }
                         }
                     } else if (split != Split.NONE || rail) {
                         Row(Modifier.fillMaxSize().padding(end = if (rail) 16.dp else 0.dp, bottom = if (rail) 16.dp else 0.dp)) {
-                            if (rail) NavigationRail(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                windowInsets = WindowInsets(0),
-                                header = {
-                                    BarIcon(Icons.Outlined.Menu, tr("메뉴 열기")) { scope.launch { drawer.open() } }
-                                    Spacer(Modifier.height(4.dp))
-                                    FloatingActionButton({ mail.compose() }) {
-                                        Icon(Icons.Outlined.Edit, tr("메일 쓰기"))
-                                    }
-                                    Spacer(Modifier.height(20.dp))
-                                }
-                            ) {
-                                val scheduled = scheduledSidebarCounts(mail)
-                                val pending = scheduled?.pending ?: 0
-                                val attention = scheduled?.attention ?: 0
-                                for ((page, icon, title) in listOf(
-                                    Triple(Page.MAIL, Icons.Outlined.Mail, tr("메일")),
-                                    Triple(Page.SCHEDULED, Icons.Outlined.Schedule, tr("예약")),
-                                    Triple(Page.CONTACTS, Icons.Outlined.Contacts, tr("연락처")),
-                                    Triple(Page.SETTINGS, Icons.Outlined.Settings, tr("설정"))
-                                )) {
-                                    NavigationRailItem(selected = page == Page.MAIL, onClick = {
-                                        if (page == Page.MAIL) mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) else mail.page = page
-                                    }, icon = {
-                                        if (page == Page.SCHEDULED && (pending > 0 || attention > 0)) {
-                                            BadgedBox(badge = {
-                                                Badge(
-                                                    containerColor = if (attention > 0) MaterialTheme.colorScheme.error
-                                                    else MaterialTheme.colorScheme.primary
-                                                ) {
-                                                    Text(
-                                                        if (attention > 0) (if (attention > 99) "99+" else attention.toString())
-                                                        else if (pending > 99) "99+" else pending.toString()
-                                                    )
-                                                }
-                                            }) { Icon(icon, null) }
-                                        } else Icon(icon, null)
-                                    }, label = { Text(title) })
-                                }
+                            if (rail) ShellMatchRail(
+                                page = mail.page,
+                                onMenu = { scope.launch { drawer.open() } },
+                                onMail = { mail.page = Page.MAIL; mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) },
+                                onContacts = { mail.page = Page.CONTACTS },
+                                onSettings = { mail.page = Page.SETTINGS }
+                            )
+                            Box(Modifier.weight(1f).fillMaxHeight()) {
+                                if (split != Split.NONE) MailPanes(layout, split, list, reader, fold)
+                                else SinglePane(mail, message, list, spatial, effects)
                             }
-                            if (split != Split.NONE) MailPanes(layout, split, list, reader, fold)
-                            else SinglePane(mail, message, list, spatial, effects)
                         }
                     } else {
                         SinglePane(mail, message, list, spatial, effects)
@@ -319,6 +298,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                 Box(Modifier.align(Alignment.BottomEnd).padding(bottom = 84.dp)) {
                     InboxBusinessNoticeOverlay(mail)
                 }
+            }
             }
         }
     }
@@ -400,7 +380,7 @@ private fun Inbox(
         }
     }
     val motion = MaterialTheme.motionScheme
-    val showFab = showComposeFab && !selecting && mail.current == null && !search.editing
+    val showFab = showComposeFab && !selecting && mail.current == null
     val surface = if (wide) Modifier.clip(RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)) else Modifier
     Box(Modifier.fillMaxSize().then(surface).background(colors.surface)) {
         Column(Modifier.fillMaxSize()) {
@@ -485,7 +465,7 @@ private fun Inbox(
             }
             if (!gtd.active && !search.waiting) InboxPagination(mail)
         }
-        Column(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = if (mail.paginated && (mail.more || mail.pageStart > 0)) 62.dp else 16.dp),
+        Column(Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = if (mail.paginated && (mail.more || mail.pageStart > 0)) 62.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             AnimatedVisibility(showTop && !gtd.active && !selecting && !search.waiting) {
                 FilledTonalIconButton({ scope.launch { scroll.animateScrollToItem(0) } }, modifier = Modifier.size(48.dp)) {
@@ -494,9 +474,7 @@ private fun Inbox(
             }
             AnimatedVisibility(showFab, enter = fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.defaultSpatialSpec()),
                 exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec())) {
-                FloatingActionButton(onClick = { mail.compose() }) {
-                    Icon(Icons.Outlined.EditNote, tr("메일 쓰기"))
-                }
+                ShellMatchFab(false, tr("메일 쓰기"), { mail.compose() })
             }
         }
     }
@@ -681,8 +659,10 @@ private fun InboxPagination(mail: Mailbox) {
 }
 
 @Composable
-private fun MailDrawer(mail: Mailbox, lock: () -> Unit, logout: () -> Unit, close: () -> Unit) {
+private fun MailDrawer(mail: Mailbox, lock: () -> Unit, logout: () -> Unit, rail: Boolean, close: () -> Unit) {
     ModalDrawerSheet {
+        if (rail) ShellMatchFab(true, tr("메일 쓰기"), { close(); mail.compose() },
+            Modifier.padding(start = 20.dp, top = 12.dp, bottom = 8.dp))
         InboxSidebarContent(mail, close, lock, logout)
     }
 }

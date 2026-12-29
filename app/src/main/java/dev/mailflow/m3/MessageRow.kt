@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,6 +33,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -39,6 +42,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -46,9 +50,83 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
+import java.util.Locale
 
 internal fun initial(name: String): String =
     if (name.isBlank()) "?" else name.take(name.offsetByCodePoints(0, 1)).uppercase()
+
+// Web MessageList.jsx row metrics and visibility rules. Keeping them pure makes the
+// web dimensions testable without inflating the Compose row itself.
+internal fun rowsMatchMobile(widthDp: Int): Boolean = widthDp < 840
+
+internal fun rowsMatchNarrowLayout(layout: String): Boolean = mailLayout(layout) == "focused"
+
+internal fun rowsMatchAvatarVisible(
+    mobile: Boolean,
+    narrow: Boolean,
+    showMobileAvatars: Boolean,
+    selectionMode: Boolean,
+): Boolean = (!narrow && !mobile) || (mobile && showMobileAvatars) || selectionMode
+
+internal fun rowsMatchRowPaddingY(layout: String): Int = when (mailLayout(layout)) {
+    "compact", "focused" -> 8
+    "wide", "list" -> 13
+    "vertical" -> 9
+    else -> 10
+}
+
+internal fun rowsMatchRowPaddingEnd(layout: String): Int = when (mailLayout(layout)) {
+    "focused" -> 10
+    "compact" -> 12
+    "wide" -> 16
+    "list" -> 20
+    "vertical" -> 14
+    else -> 16
+}
+
+internal fun rowsMatchRowPaddingStart(showAvatar: Boolean): Int = if (showAvatar) 24 else 40
+
+internal fun rowsMatchMenuVisible(mobile: Boolean, selectionMode: Boolean): Boolean = mobile && !selectionMode
+
+internal const val ROWS_MATCH_INLINE_TARGET = 40
+internal const val ROWS_MATCH_AVATAR_SIZE = 48
+
+// Web MessageList.jsx RowTime -> formatSnoozeUntil: time today, relative day tomorrow,
+// short weekday within six days, otherwise a short calendar date.
+internal fun rowsMatchSnoozeUntil(
+    value: String,
+    clock: String = "",
+    locale: Locale = AppLanguage.locale,
+    now: Instant = Instant.now(),
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val whenAt = runCatching { Instant.parse(value).atZone(zone) }.getOrNull() ?: return ""
+    val nowAt = now.atZone(zone)
+    val time = when {
+        clock == "24" -> whenAt.format(DateTimeFormatter.ofPattern("HH:mm", locale))
+        locale.language == "ko" -> whenAt.format(DateTimeFormatter.ofPattern("a h:mm", Locale.KOREAN))
+        clock == "12" -> whenAt.format(DateTimeFormatter.ofPattern("h:mm a", locale))
+        else -> whenAt.format(DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).withLocale(locale))
+    }
+    val days = ChronoUnit.DAYS.between(nowAt.toLocalDate(), whenAt.toLocalDate())
+    return when {
+        whenAt.toLocalDate() == nowAt.toLocalDate() -> time
+        whenAt.toLocalDate() == nowAt.toLocalDate().plusDays(1) -> tr("내일 {1}", time)
+        ChronoUnit.MILLIS.between(now, whenAt.toInstant()) < 6L * 86_400_000L -> {
+            val day = whenAt.format(DateTimeFormatter.ofPattern(if (locale.language == "ko") "E" else "EEE", locale))
+            "$day $time"
+        }
+        else -> {
+            val day = whenAt.format(DateTimeFormatter.ofPattern(if (locale.language == "ko") "M월 d일" else "MMM d", locale))
+            "$day $time"
+        }
+    }
+}
 
 private fun thumbnail(bytes: ByteArray): Bitmap? {
     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -119,7 +197,14 @@ fun MailAvatar(mail: Mailbox, row: JSONObject, name: String, selected: Boolean =
                 when {
                     marked -> Icon(Icons.Outlined.Check, null, tint = colors.onPrimary)
                     image != null -> Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    else -> Text(initial(name), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    else -> Text(
+                        initial(name),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 20.sp, lineHeight = 28.sp, letterSpacing = 0.sp
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
                 }
             }
         }
@@ -130,6 +215,39 @@ internal val swipeLabels get() = linkedMapOf(
     "star" to tr("별표 전환"), "archive" to tr("보관"), "delete" to tr("삭제"), "markRead" to tr("읽음 전환"),
     "reply" to tr("답장"), "replyAll" to tr("전체 답장"), "snooze" to tr("다시 알림"), "disabled" to tr("사용 안 함")
 )
+
+@Composable
+private fun RowInlineTarget(
+    onClick: () -> Unit,
+    label: String,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        Modifier.padding(horizontal = 4.dp).size(width = ROWS_MATCH_INLINE_TARGET.dp, height = 32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            Modifier.requiredSize(ROWS_MATCH_INLINE_TARGET.dp).clip(CircleShape)
+                .clickable(enabled = enabled, onClickLabel = label, role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = label },
+            contentAlignment = Alignment.Center
+        ) { content() }
+    }
+}
+
+@Composable
+private fun RowTagBadge(tag: JSONObject) {
+    val parsed = normalizeTagColor(tag.str("color"))?.drop(1)?.toLongOrNull(16)
+    val tint = if (parsed != null) Color(0xff000000L or parsed) else MaterialTheme.colorScheme.primary
+    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).background(tint, CircleShape))
+            Text(tag.str("name"), Modifier.padding(start = 6.dp).widthIn(max = 160.dp), maxLines = 1,
+                style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
 
 @Composable
 internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Modifier) {
@@ -149,7 +267,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     val name = rowSenderLabel(row)
     val showPreviews = mail.prefs.optBoolean("showMessagePreviews", true)
     val snippet = mail.rowSnippet(row)
-    val avatars = mail.prefs.optBoolean("showMobileAvatars", true)
+    val mobileAvatars = mail.prefs.optBoolean("showMobileAvatars", true)
     val swipePrefs = rowSwipeActions(mail.prefs)
     val left = swipePrefs.left
     val right = swipePrefs.right
@@ -166,13 +284,31 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val configuration = LocalConfiguration.current
+    val mobile = rowsMatchMobile(with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value.toInt() })
+    val layoutKey = mailLayout(mail.prefs.str("layout"))
+    val narrow = rowsMatchNarrowLayout(layoutKey)
+    val showAvatar = rowsMatchAvatarVisible(mobile, narrow, mobileAvatars, selecting)
+    val avatarInteractive = selecting || (!mobile && !narrow)
     val desktopPointer = pointer.mouse || configuration.touchscreen == Configuration.TOUCHSCREEN_NOTOUCH
     val gtdHover = LocalGtdHover.current
     val gtdStates = mail.gtdIndex.labels[row.id].orEmpty()
     val gtdDoneAvailable = mail.pluginActive("gtd") &&
         mail.accounts.any { it.id == row.str("account_id") && it.gtdActive && it.optBoolean("enabled", true) }
+    val gtdActiveHere = gtdStates.isNotEmpty() && mail.pluginActive("gtd") &&
+        mail.accounts.any { it.id == row.str("account_id") && it.gtdActive }
     val focusRequester = remember { FocusRequester() }
     val saveAction = attachmentSaveAction(mail.api, emptyList())
+    val rowPadding = rowsMatchRowPaddingY(layoutKey).dp
+    val startPadding = rowsMatchRowPaddingStart(showAvatar).dp
+    val endPadding = rowsMatchRowPaddingEnd(layoutKey).dp
+    val senderStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 24.sp, letterSpacing = 0.sp)
+    val subjectStyle = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp, letterSpacing = 0.sp)
+    val previewStyle = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp, letterSpacing = 0.sp)
+    val timeStyle = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp, letterSpacing = 0.sp)
+    val draftStatus = mail.replyDrafts[row.id]?.takeIf { replyDraftVisible(row, mail.query.folder, it) }
+    val tags = mail.tags[row.id].orEmpty()
+    val autoSpam = isAutoSpamMessage(row)
+    val snoozeUntil = row.str("snooze_until")
 
     val surface by animateColorAsState(
         when {
@@ -183,13 +319,6 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
         },
         motion.fastEffectsSpec(), label = "Selection background"
     )
-    val density = when (mailLayout(mail.prefs.str("layout"))) {
-        "compact" -> 8.dp
-        "focused" -> 8.dp
-        "wide", "list" -> 13.dp
-        "vertical" -> 9.dp
-        else -> 10.dp
-    }
 
     fun toggleSelect(withHaptic: Boolean = false) {
         if (withHaptic) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -320,109 +449,150 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
             else androidx.compose.ui.graphics.RectangleShape
             Box(Modifier.fillMaxWidth().clip(rounded).background(surface)) {
                 if (unread && !selecting) Box(
-                    Modifier.padding(start = 8.dp, top = density + 13.dp)
+                    Modifier.padding(start = if (showAvatar) 8.dp else 16.dp, top = rowPadding + 13.dp)
                         .size(6.dp).background(colors.primary, CircleShape))
-                HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = colors.outlineVariant)
-                Row(Modifier.fillMaxWidth()
-                    .hoverable(interaction)
-                    .rowPointerInput(pointer) { menuOpen = true }
-                    .focusRequester(focusRequester)
-                    .combinedClickable(
-                        onClick = ::rowClick,
-                        onClickLabel = tr("메일 열기"),
-                        onDoubleClick = if (desktopPointer) ({ if (!selecting) mail.detachRow(row) }) else null,
-                        onLongClick = { if (pointer.mouse && !selecting) menuOpen = true else toggleSelect(true) },
-                        onLongClickLabel = tr("메일 선택")
-                    )
-                    .semantics { this.selected = selected; if (unread) stateDescription = tr("안 읽음") }
-                    .padding(start = if (avatars || selecting) 24.dp else 20.dp, end = 12.dp,
-                        top = density, bottom = density), verticalAlignment = Alignment.CenterVertically) {
-                    if (avatars || selecting) {
-                        Box(Modifier.size(48.dp).clip(CircleShape).clickable(
-                            onClickLabel = if (selected) tr("선택 해제") else tr("메일 선택"),
-                            onClick = {
-                                if (selecting && pointer.shift) mail.toggleRowSelection(row, range = true)
-                                else toggleSelect()
-                            }), contentAlignment = Alignment.Center) {
-                            MailAvatar(mail, row, name, selected)
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth()
+                        .hoverable(interaction)
+                        .rowPointerInput(pointer) { menuOpen = true }
+                        .focusRequester(focusRequester)
+                        .combinedClickable(
+                            onClick = ::rowClick,
+                            onClickLabel = tr("메일 열기"),
+                            onDoubleClick = if (desktopPointer) ({ if (!selecting) mail.detachRow(row) }) else null,
+                            onLongClick = { if (pointer.mouse && !selecting) menuOpen = true else toggleSelect(true) },
+                            onLongClickLabel = tr("메일 선택")
+                        )
+                        .semantics { this.selected = selected; if (unread) stateDescription = tr("안 읽음") }
+                        .padding(start = startPadding, end = endPadding, top = rowPadding, bottom = rowPadding),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (showAvatar) {
+                            val avatarModifier = if (avatarInteractive) {
+                                Modifier.size(48.dp).clip(CircleShape).clickable(
+                                    onClickLabel = if (selected) tr("선택 해제") else tr("메일 선택"),
+                                    onClick = {
+                                        if (selecting && pointer.shift) mail.toggleRowSelection(row, range = true)
+                                        else toggleSelect()
+                                    })
+                            } else Modifier.size(48.dp)
+                            Box(avatarModifier, contentAlignment = Alignment.Center) {
+                                MailAvatar(mail, row, name, selected)
+                            }
+                            Spacer(Modifier.width(12.dp))
                         }
-                        Spacer(Modifier.width(12.dp))
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(Modifier.heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                                Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                val count = row.optInt("message_count")
-                                if (expandable) {
-                                    val toggleExpand = {
-                                        if (expanded) mail.collapseThread() else mail.expandThread(row)
+                        Column(Modifier.weight(1f)) {
+                            Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(name, Modifier.weight(1f, fill = false), style = senderStyle,
+                                        fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
+                                        color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val count = row.optInt("message_count")
+                                    if (expandable) {
+                                        val toggleExpand = {
+                                            if (expanded) mail.collapseThread() else mail.expandThread(row)
+                                        }
+                                        Box(Modifier.padding(horizontal = 4.dp).height(32.dp), contentAlignment = Alignment.Center) {
+                                            Row(Modifier.requiredHeight(40.dp).widthIn(min = 48.dp)
+                                                .clip(MaterialTheme.shapes.small)
+                                                .clickable(enabled = !selecting && !mail.mutating, onClick = toggleExpand)
+                                                .semantics { contentDescription = if (expanded) tr("대화 접기") else tr("대화 펼치기") }
+                                                .padding(horizontal = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                                    null, Modifier.size(18.dp), tint = colors.primary)
+                                                if (count > 1) Text(count.toString(),
+                                                    style = MaterialTheme.typography.labelLarge.copy(letterSpacing = 0.1.sp),
+                                                    fontWeight = FontWeight.Medium, color = colors.primary)
+                                            }
+                                        }
+                                    } else if (count > 1) {
+                                        Text(" $count", style = MaterialTheme.typography.labelMedium,
+                                            color = colors.onSurfaceVariant)
                                     }
-                                    Row(Modifier.padding(start = 4.dp).clip(MaterialTheme.shapes.small)
-                                        .clickable(enabled = !selecting && !mail.mutating, onClick = toggleExpand)
-                                        .semantics { contentDescription = if (expanded) tr("대화 접기") else tr("대화 펼치기") }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        if (count > 1) Text(count.toString(), style = MaterialTheme.typography.labelMedium,
-                                            color = colors.primary)
-                                        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                            null, Modifier.size(18.dp), tint = colors.primary)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (row.optBoolean("has_attachments")) Icon(Icons.Outlined.AttachFile,
+                                        tr("첨부파일 있음"), Modifier.size(18.dp), tint = colors.onSurfaceVariant)
+                                    if (starred) RowInlineTarget(
+                                        onClick = { mail.flag(listOf(row), "star", rowStarToggle(row)) },
+                                        label = tr("별표 삭제"), enabled = !selecting
+                                    ) { Icon(Icons.Filled.Star, null, Modifier.size(18.dp), tint = colors.primary) }
+                                    Row(Modifier.heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (snoozeUntil.isNotEmpty()) {
+                                            Icon(Icons.Outlined.Schedule, null, Modifier.size(18.dp),
+                                                tint = colors.onSurfaceVariant)
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(rowsMatchSnoozeUntil(snoozeUntil, mail.prefs.str("timeFormat")),
+                                                style = timeStyle, color = colors.onSurfaceVariant, maxLines = 1)
+                                        } else {
+                                            Text(messageDate(row.str("date"), clock = mail.prefs.str("timeFormat")),
+                                                style = timeStyle, color = colors.onSurfaceVariant, maxLines = 1)
+                                        }
                                     }
-                                } else if (count > 1) {
-                                    Text(" $count", style = MaterialTheme.typography.labelMedium,
-                                        color = colors.onSurfaceVariant)
-                                }
-                                mail.replyDrafts[row.id]?.takeIf { replyDraftVisible(row, mail.query.folder, it) }?.let { status ->
-                                    val retry = status.error.isNotBlank()
-                                    Text(tr("  임시저장"), style = MaterialTheme.typography.labelMedium,
-                                        color = colors.error,
-                                        modifier = Modifier.clickable { mail.replyDraft(row) }.semantics {
-                                            contentDescription = if (retry) tr("답장 초안 다시 찾기") else tr("답장 초안 열기")
-                                        })
+                                    if (rowsMatchMenuVisible(mobile, selecting)) RowInlineTarget(
+                                        onClick = { menuOpen = true }, label = tr("메일 메뉴")
+                                    ) { Icon(Icons.Outlined.MoreHoriz, null, Modifier.size(24.dp), tint = colors.onSurfaceVariant) }
                                 }
                             }
-                            if (row.optBoolean("has_attachments")) Icon(Icons.Outlined.AttachFile, tr("첨부파일 있음"),
-                                Modifier.size(16.dp), tint = colors.onSurfaceVariant)
-                            if (starred) IconButton(
-                                onClick = { mail.flag(listOf(row), "star", rowStarToggle(row)) },
-                                enabled = !selecting, modifier = Modifier.size(32.dp)
-                            ) { Icon(Icons.Filled.Star, tr("별표 삭제"), Modifier.size(18.dp), tint = colors.primary) }
-                            Text(messageDate(row.str("date"), clock = mail.prefs.str("timeFormat")),
-                                Modifier.padding(start = 5.dp, end = 2.dp),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant)
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Outlined.MoreHoriz, tr("메일 메뉴"), Modifier.size(18.dp),
-                                    tint = colors.onSurfaceVariant)
+                            Spacer(Modifier.height(3.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(row.subject, Modifier.weight(1f), style = subjectStyle,
+                                            fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (unread) colors.onSurface else colors.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (showPreviews) {
+                                        Spacer(Modifier.height(3.dp))
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(snippet.replace('\n', ' ').ifBlank { "\u00a0" }, Modifier.weight(1f),
+                                                style = previewStyle, color = colors.onSurfaceVariant,
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                                if (gtdDoneAvailable && !selecting) {
+                                    RowInlineTarget(onClick = ::completeGtd, label = tr("완료로 표시"), enabled = !mail.mutating) {
+                                        Icon(Icons.Outlined.Check, null, Modifier.size(22.dp), tint = colors.primary)
+                                    }
+                                }
+                            }
+                            if (gtdActiveHere || tags.isNotEmpty() || draftStatus != null || autoSpam) {
+                                FlowRow(
+                                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    tags.forEach { RowTagBadge(it) }
+                                    if (gtdActiveHere) {
+                                        val meta = mail.gtdIndex.info[row.id] ?: GtdMetadata(gtdStates, emptyMap(), row.str("date"))
+                                        GtdIndicatorsRow(meta)
+                                    }
+                                    draftStatus?.let { status ->
+                                        val retry = status.error.isNotBlank()
+                                        Surface(
+                                            onClick = { mail.replyDraft(row) },
+                                            modifier = Modifier.semantics {
+                                                contentDescription = if (retry) tr("답장 초안 다시 찾기") else tr("답장 초안 열기")
+                                            },
+                                            shape = MaterialTheme.shapes.small,
+                                            color = colors.surfaceContainer,
+                                            border = BorderStroke(1.dp, colors.outlineVariant)
+                                        ) {
+                                            Text(tr("임시저장"), Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 16.sp, letterSpacing = 0.sp),
+                                                color = colors.primary)
+                                        }
+                                    }
+                                    if (autoSpam) SpamAutoBadge(row, onClick = { openDialog("explain", listOf(row)) })
+                                }
                             }
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(row.subject, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis)
-                                    SpamAutoBadge(row, onClick = { openDialog("explain", listOf(row)) })
-                                }
-                                if (showPreviews && snippet.isNotBlank()) {
-                                    Text(snippet.replace('\n', ' '), style = MaterialTheme.typography.bodySmall,
-                                        color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (gtdDoneAvailable && !selecting) {
-                                IconButton(onClick = ::completeGtd, enabled = !mail.mutating, modifier = Modifier.size(36.dp)) {
-                                    Icon(Icons.Outlined.Check, tr("완료로 표시"), Modifier.size(22.dp),
-                                        tint = colors.primary)
-                                }
-                            }
-
-                        }
-                        if (row.str("snooze_until").isNotEmpty()) Text(tr("다시 알림 · {1}", messageDate(row.str("snooze_until"), true)),
-                            style = MaterialTheme.typography.labelMedium, color = colors.tertiary)
-                        GtdLabels(mail, row)
-                        TagLabels(mail.tags[row.id])
                     }
+                    HorizontalDivider(color = colors.outlineVariant)
                 }
                 if (hovered && !selecting && hoverQuickActionsEnabled(mail.prefs)) {
                     RowHoverActions(mail, row, unread, starred, onAction = { key ->
@@ -434,7 +604,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                             "delete" -> openDialog("delete", listOf(row))
                             "move" -> openDialog("move", listOf(row))
                         }
-                    }, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 6.dp))
+                    }, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp))
                 }
             }
         }

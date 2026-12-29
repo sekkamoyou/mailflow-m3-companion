@@ -202,15 +202,21 @@ fun SignInScreen(vm: MailViewModel) {
     }
 
     BoxWithConstraints(uri) {
-        val compact = maxWidth < 600.dp
-        Box(Modifier.fillMaxSize(), contentAlignment = if (compact) Alignment.TopCenter else Alignment.Center) {
+        val layout = authLayoutSpec(maxWidth.value)
+        val compact = layout.compact
+        Box(
+            Modifier.fillMaxSize().padding(
+                horizontal = layout.outerHorizontalDp.dp,
+                vertical = layout.outerVerticalDp.dp
+            ),
+            contentAlignment = if (layout.topAligned) Alignment.TopCenter else Alignment.Center
+        ) {
             Column(
-                Modifier.widthIn(max = 440.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal = if (compact) 16.dp else 24.dp, vertical = 24.dp),
+                Modifier.widthIn(max = AUTH_CARD_MAX_WIDTH_DP.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 M3AuthBrand(authBrandName(policy, vm.server))
-                Spacer(Modifier.height(40.dp))
+                Spacer(Modifier.height(AUTH_BRAND_GAP_DP.dp))
                 M3AuthCard(compact) {
                     when {
                         panel == AuthPanel.FORGOT -> ForgotCard(
@@ -289,7 +295,10 @@ fun SignInScreen(vm: MailViewModel) {
 @Composable
 private fun AuthServerBlock(vm: MailViewModel, enabled: Boolean, checkPolicy: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        M3AuthServerField(vm.server, enabled, vm.policyLoading, vm::editServer, checkPolicy)
+        M3AuthServerField(
+            vm.server, enabled, vm.policyLoading, vm::editServer, checkPolicy,
+            isError = vm.policyError.isNotBlank()
+        )
         if (vm.policyError.isNotBlank()) M3AuthError(vm.policyError)
     }
 }
@@ -297,10 +306,13 @@ private fun AuthServerBlock(vm: MailViewModel, enabled: Boolean, checkPolicy: ()
 @Composable
 private fun LocalAccessNotice(access: LocalServerAccess, vm: MailViewModel, context: android.content.Context) {
     if (access.denied) {
-        TextButton(onClick = {
+        M3AuthTextButton(
+            tr("시스템 설정 열기"), !vm.busy,
+            Modifier.fillMaxWidth()
+        ) {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                 Uri.fromParts("package", context.packageName, null)))
-        }, modifier = Modifier.heightIn(min = 48.dp), enabled = !vm.busy) { Text(tr("시스템 설정 열기")) }
+        }
     }
 }
 
@@ -311,38 +323,18 @@ private fun AuthMessages(vm: MailViewModel) {
 }
 
 @Composable
-private fun PasswordField(
-    state: TextFieldState,
-    label: String,
-    enabled: Boolean,
-    visible: Boolean,
-    toggle: () -> Unit,
-    lockedPin: Boolean = false,
-    imeAction: ImeAction = ImeAction.Done,
-    onAction: () -> Unit = {}
+private fun AuthStatus(
+    vm: MailViewModel,
+    access: LocalServerAccess,
+    context: android.content.Context
 ) {
-    OutlinedSecureTextField(
-        state, Modifier.fillMaxWidth(), enabled = enabled,
-        label = { Text(label) },
-        leadingIcon = { Icon(Icons.Outlined.Lock, null) },
-        textObfuscationMode = if (visible) TextObfuscationMode.Visible else TextObfuscationMode.Hidden,
-        trailingIcon = {
-            IconButton(toggle, enabled = enabled) {
-                Icon(if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                    if (visible) tr("입력 내용 숨기기") else tr("입력 내용 표시"))
-            }
-        },
-        inputTransformation = if (lockedPin) InputTransformation {
-            if (length > AUTH_PIN_MAX_LENGTH || asCharSequence().any { it !in '0'..'9' }) revertAllChanges()
-        } else null,
-        keyboardOptions = KeyboardOptions(
-            autoCorrectEnabled = false,
-            keyboardType = if (lockedPin) KeyboardType.NumberPassword else KeyboardType.Password,
-            imeAction = imeAction
-        ),
-        onKeyboardAction = { if (imeAction == ImeAction.Done) onAction() else it() },
-        shape = MaterialTheme.shapes.extraSmall
-    )
+    if (vm.authError.isNotBlank() || vm.notice.isNotBlank() || access.denied) {
+        Spacer(Modifier.height(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AuthMessages(vm)
+            LocalAccessNotice(access, vm, context)
+        }
+    }
 }
 
 @Composable
@@ -359,8 +351,10 @@ private fun ForgotCard(
     var pendingAction by remember { mutableStateOf("") }
     LaunchedEffect(vm.busy) { if (!vm.busy) pendingAction = "" }
     M3AuthHeading(tr("비밀번호 찾기"), Icons.Outlined.Mail)
+    Spacer(Modifier.height(6.dp))
     if (forgotSent) {
         M3AuthDescription(vm.notice.ifBlank { tr("등록된 복구 주소라면 비밀번호 재설정 링크가 전송됩니다.") })
+        Spacer(Modifier.height(20.dp))
         M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy) {
             setSent(false)
             close()
@@ -368,12 +362,19 @@ private fun ForgotCard(
         return
     }
     M3AuthDescription(tr("복구 이메일 주소를 입력하시면 재설정 링크를 보내드립니다."))
+    Spacer(Modifier.height(20.dp))
     AuthServerBlock(vm, !vm.busy) {
         if (vm.server.isNotBlank() && !vm.policyLoading) vm.checkServer(true)
     }
-    DirectoryField(tr("복구 이메일"), email, !vm.busy, keyboard = KeyboardType.Email) { email = it; vm.authError = "" }
-    AuthMessages(vm)
-    LocalAccessNotice(access, vm, context)
+    Spacer(Modifier.height(16.dp))
+    M3AuthTextField(
+        email, { email = it; vm.authError = "" }, tr("복구 이메일"),
+        enabled = !vm.busy,
+        isError = vm.authError.isNotBlank(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Done)
+    )
+    AuthStatus(vm, access, context)
+    Spacer(Modifier.height(16.dp))
     M3AuthPrimaryButton(
         tr("메일 보내기"), vm.busy && pendingAction == "forgot", tr("보내는 중…"),
         !vm.busy && vm.server.isNotBlank() && email.isNotBlank()
@@ -381,10 +382,14 @@ private fun ForgotCard(
         pendingAction = "forgot"
         vm.recover(email, "", "", "") { setSent(true) }
     }
-    TextButton(openReset, Modifier.heightIn(min = 48.dp), enabled = !vm.busy) {
-        Text(tr("재설정 링크 또는 코드 입력"))
-    }
-    M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, close)
+    M3AuthTextButton(
+        label = tr("재설정 링크 또는 코드 입력"), enabled = !vm.busy,
+        modifier = Modifier.fillMaxWidth(), onClick = openReset
+    )
+    M3AuthBackLink(
+        label = tr("← 로그인으로 돌아가기"), enabled = !vm.busy,
+        modifier = Modifier.fillMaxWidth(), onClick = close
+    )
 }
 
 @Composable
@@ -394,16 +399,36 @@ private fun ResetCard(vm: MailViewModel, done: () -> Unit, close: () -> Unit) {
     var confirmation by remember(vm.server) { mutableStateOf("") }
     var problem by remember { mutableStateOf("") }
     M3AuthHeading(tr("새 비밀번호 설정"), Icons.Outlined.Lock)
+    Spacer(Modifier.height(6.dp))
     M3AuthDescription(tr("아래에 새 비밀번호를 입력하세요."))
+    Spacer(Modifier.height(20.dp))
     AuthServerBlock(vm, !vm.busy) {
         if (vm.server.isNotBlank() && !vm.policyLoading) vm.checkServer(true)
     }
-    DirectoryField(tr("재설정 링크 또는 코드"), code, !vm.busy, keyboard = KeyboardType.Password) {
-        code = it; problem = ""; vm.authError = ""
+    Spacer(Modifier.height(16.dp))
+    M3AuthTextField(
+        code, {
+            code = it; problem = ""; vm.authError = ""
+        }, tr("재설정 링크 또는 코드"),
+        enabled = !vm.busy,
+        isError = problem.isNotBlank() || vm.authError.isNotBlank(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next)
+    )
+    Spacer(Modifier.height(16.dp))
+    M3AuthSecretField(
+        tr("새 비밀번호"), password, !vm.busy,
+        isError = problem.isNotBlank() || vm.authError.isNotBlank()
+    ) { password = it; problem = ""; vm.authError = "" }
+    Spacer(Modifier.height(16.dp))
+    M3AuthSecretField(
+        tr("새 비밀번호 확인"), confirmation, !vm.busy,
+        isError = problem.isNotBlank() || vm.authError.isNotBlank()
+    ) { confirmation = it; problem = ""; vm.authError = "" }
+    if (problem.isNotBlank() || vm.authError.isNotBlank()) {
+        Spacer(Modifier.height(16.dp))
+        if (problem.isNotBlank()) M3AuthError(problem) else M3AuthError(vm.authError)
     }
-    AuthSecretField(tr("새 비밀번호"), password, !vm.busy) { password = it; problem = ""; vm.authError = "" }
-    AuthSecretField(tr("새 비밀번호 확인"), confirmation, !vm.busy) { confirmation = it; problem = ""; vm.authError = "" }
-    if (problem.isNotBlank()) M3AuthError(problem) else if (vm.authError.isNotBlank()) M3AuthError(vm.authError)
+    Spacer(Modifier.height(16.dp))
     M3AuthPrimaryButton(tr("변경"), vm.busy, tr("저장 중…"),
         !vm.busy && vm.server.isNotBlank() && code.isNotBlank() && password.isNotBlank() && confirmation.isNotBlank()) {
         val issue = authPasswordProblem(password, confirmation)
@@ -414,14 +439,16 @@ private fun ResetCard(vm: MailViewModel, done: () -> Unit, close: () -> Unit) {
             vm.recover("", code, password, confirmation) { done() }
         }
     }
-    M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, close)
+    M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, Modifier.fillMaxWidth(), close)
 }
 
 @Composable
 private fun ResetDoneCard(vm: MailViewModel, close: () -> Unit) {
     M3AuthHeading(tr("새 비밀번호 설정"), Icons.Outlined.Lock)
+    Spacer(Modifier.height(6.dp))
     M3AuthDescription(vm.notice.ifBlank { tr("새 비밀번호로 로그인하세요.") })
-    M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy) {
+    Spacer(Modifier.height(20.dp))
+    M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, Modifier.fillMaxWidth()) {
         vm.authError = ""
         vm.notice = ""
         close()
@@ -436,17 +463,20 @@ private fun SsoCard(
     browser: (String?) -> Unit
 ) {
     M3AuthHeading(tr("통합 로그인"))
+    Spacer(Modifier.height(20.dp))
     M3AuthDescription(tr("이 서버에서는 통합 로그인만 사용할 수 있습니다."))
+    Spacer(Modifier.height(20.dp))
     AuthServerBlock(vm, !vm.busy) {
         if (vm.server.isNotBlank() && !vm.policyLoading) vm.checkServer(true)
     }
-    if (vm.authError.isNotBlank()) M3AuthError(vm.authError)
-    else if (vm.notice.isNotBlank()) M3AuthNotice(vm.notice)
-    LocalAccessNotice(access, vm, context)
-    vm.policy?.providers?.forEach { provider ->
-        M3AuthProviderButton(tr("{1} 로그인", provider.name), !vm.busy) { browser(provider.slug) }
+    AuthStatus(vm, access, context)
+    Spacer(Modifier.height(16.dp))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        vm.policy?.providers?.forEach { provider ->
+            M3AuthProviderButton(tr("{1} 로그인", provider.name), !vm.busy) { browser(provider.slug) }
+        }
+        M3AuthBrowserButton(tr("브라우저에서 로그인 · SSO"), !vm.busy && vm.server.isNotBlank()) { browser(null) }
     }
-    M3AuthBrowserButton(tr("브라우저에서 로그인 · SSO"), !vm.busy && vm.server.isNotBlank()) { browser(null) }
 }
 
 @Composable
@@ -465,34 +495,47 @@ private fun LoginCard(
     browser: (String?) -> Unit,
     openRegister: () -> Unit
 ) {
+    val hasError = vm.authError.isNotBlank()
     M3AuthHeading(tr("로그인"))
+    Spacer(Modifier.height(20.dp))
     AuthServerBlock(vm, !vm.busy, { if (!vm.policyLoading) vm.checkServer(true) })
-    OutlinedTextField(
-        vm.username, { vm.username = it },
-        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) checkPolicy() },
-        enabled = !vm.busy, singleLine = true,
-        label = { Text(tr("사용자 이름")) },
-        leadingIcon = { Icon(Icons.Outlined.Person, null) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
-        shape = MaterialTheme.shapes.extraSmall
+    Spacer(Modifier.height(16.dp))
+    M3AuthTextField(
+        vm.username, { vm.username = it }, tr("사용자 이름"),
+        modifier = Modifier.onFocusChanged { if (it.isFocused) checkPolicy() },
+        enabled = !vm.busy,
+        isError = hasError,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next)
     )
-    PasswordField(secret, tr("비밀번호"), !vm.busy, visible, toggleVisible, imeAction = ImeAction.Done, onAction = submit)
-    TextButton(recover, Modifier.heightIn(min = 48.dp), enabled = !vm.busy) {
-        Text(tr("비밀번호 찾기"), style = MaterialTheme.typography.bodySmall)
+    Spacer(Modifier.height(16.dp))
+    M3AuthPasswordField(
+        secret, tr("비밀번호"), !vm.busy, visible, toggleVisible,
+        isError = hasError, imeAction = ImeAction.Done, onAction = submit
+    )
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+        M3AuthTextButton(tr("비밀번호 찾기"), !vm.busy, onClick = recover)
     }
-    AuthMessages(vm)
-    LocalAccessNotice(access, vm, context)
+    Spacer(Modifier.height(4.dp))
+    AuthStatus(vm, access, context)
+    Spacer(Modifier.height(16.dp))
     M3AuthPrimaryButton(
         tr("로그인"), vm.busy && pendingAction == "primary", tr("잠시 기다려 주세요…"), valid, onClick = submit
     )
     val providers = vm.policy?.providers.orEmpty()
     if (providers.isNotEmpty()) {
+        Spacer(Modifier.height(16.dp))
         M3AuthDivider(tr("또는 다음으로 계속"))
-        providers.forEach { provider ->
-            M3AuthProviderButton(tr("{1} 로그인", provider.name), !vm.busy) { browser(provider.slug) }
+        Spacer(Modifier.height(16.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            providers.forEach { provider ->
+                M3AuthProviderButton(tr("{1} 로그인", provider.name), !vm.busy) { browser(provider.slug) }
+            }
+            M3AuthBrowserButton(tr("브라우저에서 로그인 · SSO"), !vm.busy && vm.server.isNotBlank()) { browser(null) }
         }
+    } else {
+        Spacer(Modifier.height(16.dp))
+        M3AuthBrowserButton(tr("브라우저에서 로그인 · SSO"), !vm.busy && vm.server.isNotBlank()) { browser(null) }
     }
-    M3AuthBrowserButton(tr("브라우저에서 로그인 · SSO"), !vm.busy && vm.server.isNotBlank()) { browser(null) }
 }
 
 @Composable
@@ -512,41 +555,61 @@ private fun RegisterCard(
     checkPolicy: () -> Unit,
     submit: () -> Unit
 ) {
+    val hasError = vm.authError.isNotBlank()
     M3AuthHeading(tr("가입하기"))
     if (confirmed != null) {
+        Spacer(Modifier.height(4.dp))
         Text(
             if (confirmed.email.isNotBlank()) tr("초대받은 이메일") + " " + confirmed.email
             else tr("초대를 확인했습니다."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(Modifier.height(20.dp))
+    } else {
+        Spacer(Modifier.height(20.dp))
     }
     AuthServerBlock(vm, !vm.busy, { if (!vm.policyLoading) vm.checkServer(true) })
-    OutlinedTextField(
-        vm.username, { vm.username = it },
-        Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) checkPolicy() },
-        enabled = !vm.busy, singleLine = true,
-        label = { Text(tr("사용자 이름")) },
-        leadingIcon = { Icon(Icons.Outlined.Person, null) },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
-        shape = MaterialTheme.shapes.extraSmall
+    Spacer(Modifier.height(16.dp))
+    M3AuthTextField(
+        vm.username, { vm.username = it }, tr("사용자 이름"),
+        modifier = Modifier.onFocusChanged { if (it.isFocused) checkPolicy() },
+        enabled = !vm.busy,
+        isError = hasError,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next)
     )
-    PasswordField(secret, tr("비밀번호"), !vm.busy, visible, toggleVisible, imeAction = ImeAction.Next)
-    DirectoryField(
+    Spacer(Modifier.height(16.dp))
+    M3AuthPasswordField(
+        secret, tr("비밀번호"), !vm.busy, visible, toggleVisible,
+        isError = hasError, imeAction = ImeAction.Next
+    )
+    Spacer(Modifier.height(16.dp))
+    M3AuthTextField(
+        invite, { setInvite(it); vm.authError = ""; vm.notice = "" },
         if (inviteRequired) tr("초대 링크 또는 코드") else tr("초대 링크 또는 코드 (선택)"),
-        invite, !vm.busy, keyboard = KeyboardType.Password
-    ) { setInvite(it); vm.authError = ""; vm.notice = "" }
+        enabled = !vm.busy,
+        isError = hasError,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done)
+    )
     if (confirmed == null && (inviteRequired || invite.isNotBlank())) {
-        TextButton({ vm.checkInvite(invite) },
-            Modifier.heightIn(min = 48.dp),
-            enabled = !vm.busy && vm.server.isNotBlank() && invite.isNotBlank()) {
-            Icon(Icons.Outlined.Key, null)
-            Spacer(Modifier.width(8.dp))
-            Text(tr("초대 확인"))
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+            CompositionLocalProvider(androidx.compose.material3.LocalMinimumInteractiveComponentSize provides 40.dp) {
+                TextButton(
+                    { vm.checkInvite(invite) },
+                    Modifier.heightIn(min = 40.dp),
+                    enabled = !vm.busy && vm.server.isNotBlank() && invite.isNotBlank(),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    Icon(Icons.Outlined.Key, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(tr("초대 확인"), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
+        Spacer(Modifier.height(4.dp))
     }
-    AuthMessages(vm)
-    LocalAccessNotice(access, vm, context)
+    AuthStatus(vm, access, context)
+    Spacer(Modifier.height(16.dp))
     M3AuthPrimaryButton(
         tr("가입하기"), vm.busy && pendingAction == "primary", tr("잠시 기다려 주세요…"), valid, onClick = submit
     )
@@ -566,25 +629,33 @@ private fun OtpCard(
 ) {
     val title = if (stage == SignIn.TOTP) tr("2단계 인증") else tr("이메일을 확인하세요")
     M3AuthHeading(title, if (stage == SignIn.TOTP) Icons.Outlined.Lock else Icons.Outlined.Mail)
+    Spacer(Modifier.height(6.dp))
     if (stage == SignIn.TOTP) {
         M3AuthDescription(tr("인증 앱의 6자리 코드를 입력하세요."))
     } else {
         if (vm.hint.isNotBlank()) M3AuthDescription(tr("인증 코드가 {1}(으)로 전송되었습니다.", vm.hint))
     }
+    Spacer(Modifier.height(20.dp))
     M3AuthCodeField(code, !vm.busy, setCode)
     if (vm.trustOffered) {
+        Spacer(Modifier.height(16.dp))
         DirectorySwitch(tr("이 기기 기억"), vm.rememberDevice, !vm.busy) { vm.rememberDevice = it }
     }
-    AuthMessages(vm)
+    if (vm.authError.isNotBlank() || vm.notice.isNotBlank()) {
+        Spacer(Modifier.height(16.dp))
+        AuthMessages(vm)
+    }
+    Spacer(Modifier.height(16.dp))
     M3AuthPrimaryButton(
         tr("확인"), vm.busy && pendingAction == "primary", tr("확인 중…"), valid, onClick = submit
     )
     if (stage == SignIn.EMAIL) {
-        TextButton(resend, Modifier.heightIn(min = 48.dp), enabled = !vm.busy) {
-            Text(if (vm.busy && pendingAction == "resend") tr("보내는 중…") else tr("인증 코드 다시 보내기"))
-        }
+        M3AuthTextButton(
+            if (vm.busy && pendingAction == "resend") tr("보내는 중…") else tr("인증 코드 다시 보내기"),
+            !vm.busy, Modifier.fillMaxWidth(), resend
+        )
     }
-    M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, back)
+    M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, Modifier.fillMaxWidth(), back)
 }
 
 @Composable
@@ -600,43 +671,60 @@ private fun EnrollCard(
     backToLogin: () -> Unit
 ) {
     M3AuthHeading(tr("인증 앱 등록"), Icons.Outlined.Shield)
+    Spacer(Modifier.height(6.dp))
     when (step) {
         AuthEnrollStep.INTRO -> {
             M3AuthDescription(tr("조직에는 2단계 인증이 필요합니다. 계속하려면 인증 앱을 설정하세요."))
-            if (vm.authError.isNotBlank()) M3AuthError(vm.authError)
+            if (vm.authError.isNotBlank()) {
+                Spacer(Modifier.height(16.dp))
+                M3AuthError(vm.authError)
+            }
+            Spacer(Modifier.height(20.dp))
             M3AuthPrimaryButton(tr("QR 코드 스캔"), false, "", !vm.busy) { setStep(AuthEnrollStep.SCAN) }
-            M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, backToLogin)
+            M3AuthBackLink(tr("← 로그인으로 돌아가기"), !vm.busy, Modifier.fillMaxWidth(), backToLogin)
         }
         AuthEnrollStep.SCAN -> {
             M3AuthDescription(tr("인증 앱(예: Google Authenticator, Authy)으로 이 QR 코드를 스캔하세요."))
+            Spacer(Modifier.height(16.dp))
             rememberProfilePhoto(vm.enrollmentQr)?.let {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Surface(Modifier.size(160.dp), shape = MaterialTheme.shapes.extraSmall, color = Color.White) {
+                    Surface(Modifier.size(160.dp), shape = RoundedCornerShape(8.dp), color = Color.White) {
                         Image(it, tr("인증 앱 QR 코드"), Modifier.padding(8.dp).fillMaxSize())
                     }
                 }
+                Spacer(Modifier.height(16.dp))
             }
             Text(
                 tr("스캔할 수 없나요? 이 키를 수동으로 입력하세요."),
                 Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center
             )
-            Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraSmall, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+            Spacer(Modifier.height(6.dp))
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     IdentitySecret(vm.hint, tr("설정 키"))
                 }
             }
-            if (vm.authError.isNotBlank()) M3AuthError(vm.authError)
+            if (vm.authError.isNotBlank()) {
+                Spacer(Modifier.height(16.dp))
+                M3AuthError(vm.authError)
+            }
+            Spacer(Modifier.height(20.dp))
             M3AuthPrimaryButton(tr("다음: 코드 확인 →"), false, "", !vm.busy) { setStep(AuthEnrollStep.VERIFY) }
         }
         AuthEnrollStep.VERIFY -> {
             M3AuthDescription(tr("인증 앱의 6자리 코드를 입력하여 설정을 확인하세요."))
+            Spacer(Modifier.height(20.dp))
             M3AuthCodeField(code, !vm.busy, setCode)
-            if (vm.authError.isNotBlank()) M3AuthError(vm.authError)
+            if (vm.authError.isNotBlank()) {
+                Spacer(Modifier.height(16.dp))
+                M3AuthError(vm.authError)
+            }
+            Spacer(Modifier.height(16.dp))
             M3AuthPrimaryButton(
                 tr("2FA 활성화 및 로그인"), vm.busy && pendingAction == "primary", tr("활성화 중…"), valid, onClick = submit
             )
-            M3AuthBackLink(tr("← 뒤로"), !vm.busy) { setStep(AuthEnrollStep.SCAN) }
+            M3AuthBackLink(tr("← 뒤로"), !vm.busy, Modifier.fillMaxWidth()) { setStep(AuthEnrollStep.SCAN) }
         }
     }
 }
@@ -655,20 +743,29 @@ private fun LockCard(
     logout: () -> Unit
 ) {
     M3AuthHeading(tr("화면 잠금"), Icons.Outlined.Lock)
+    Spacer(Modifier.height(6.dp))
     M3AuthDescription(tr("{1} 계정의 PIN을 입력하세요.", vm.username))
-    PasswordField(secret, "PIN", !vm.busy, visible, toggleVisible, lockedPin = true, imeAction = ImeAction.Done, onAction = submit)
-    AuthMessages(vm)
-    LocalAccessNotice(access, vm, context)
+    Spacer(Modifier.height(20.dp))
+    M3AuthPasswordField(
+        secret, "PIN", !vm.busy, visible, toggleVisible,
+        isError = vm.authError.isNotBlank(), lockedPin = true, imeAction = ImeAction.Done, onAction = submit
+    )
+    AuthStatus(vm, access, context)
+    Spacer(Modifier.height(16.dp))
     M3AuthPrimaryButton(tr("잠금 해제"), vm.busy && pendingAction == "primary", tr("확인 중…"), valid, onClick = submit)
-    TextButton(logout, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !vm.busy) { Text(tr("로그아웃")) }
+    M3AuthTextButton(tr("로그아웃"), !vm.busy, Modifier.fillMaxWidth(), logout)
 }
 
 @Composable
 private fun RestoreCard(vm: MailViewModel, retry: () -> Unit, logout: () -> Unit) {
     M3AuthHeading(tr("서버 연결"))
+    Spacer(Modifier.height(20.dp))
     M3AuthDescription(vm.server)
-    if (vm.authError.isNotBlank()) M3AuthError(vm.authError)
-    else if (vm.notice.isNotBlank()) M3AuthNotice(vm.notice)
+    if (vm.authError.isNotBlank() || vm.notice.isNotBlank()) {
+        Spacer(Modifier.height(16.dp))
+        AuthMessages(vm)
+    }
+    Spacer(Modifier.height(16.dp))
     M3AuthPrimaryButton(tr("다시 시도"), vm.busy, tr("잠시 기다려 주세요…"), !vm.busy, onClick = retry)
-    TextButton(logout, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !vm.busy) { Text(tr("로그인 화면으로")) }
+    M3AuthTextButton(tr("로그인 화면으로"), !vm.busy, Modifier.fillMaxWidth(), logout)
 }

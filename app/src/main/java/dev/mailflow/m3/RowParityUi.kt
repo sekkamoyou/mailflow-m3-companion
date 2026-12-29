@@ -130,14 +130,17 @@ internal fun RowHoverActions(
 ) {
     val actions = hoverActionSet(mail.prefs)
     if (actions.isEmpty()) return
+    val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier,
         shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp,
+        color = colors.surfaceContainer,
+        tonalElevation = 0.dp,
+        shadowElevation = 1.dp,
     ) {
-        Row(Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             actions.forEach { key ->
                 val icon: ImageVector = when (key) {
                     "markRead" -> if (unread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread
@@ -158,8 +161,7 @@ internal fun RowHoverActions(
                     else -> key
                 }
                 IconButton(onClick = { onAction(key) }, modifier = Modifier.size(40.dp)) {
-                    Icon(icon, label, Modifier.size(20.dp),
-                        tint = if (key == "delete") MaterialTheme.colorScheme.error else LocalContentColor.current)
+                    Icon(icon, label, Modifier.size(20.dp), tint = colors.onSurfaceVariant)
                 }
             }
         }

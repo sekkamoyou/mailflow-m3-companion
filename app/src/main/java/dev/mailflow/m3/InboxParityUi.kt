@@ -13,6 +13,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.*
@@ -23,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -503,11 +505,11 @@ internal fun InboxAccountSection(
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().clickable(enabled = !mail.updatingPrefs) { mail.toggleAccount(id) }
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AccountMark(account, 28.dp)
-            Spacer(Modifier.width(10.dp))
+            ShellMatchAccountMark(account, 8.dp)
+            Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
                 Text(account.str("name"), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleSmall)
@@ -530,13 +532,17 @@ internal fun InboxAccountSection(
             }
             val unread = mail.counts.optJSONObject("byAccount")?.optInt(id, 0) ?: 0
             if (unread > 0) {
-                Surface(shape = CircleShape, color = colors.primary) {
+                val badgeColor = shellAccountColor(account.str("color")) ?: colors.primary
+                Surface(shape = RoundedCornerShape(12.dp), color = badgeColor) {
                     Text(
                         if (unread > 999) "999+" else unread.toString(),
-                        Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                        color = colors.onPrimary, style = MaterialTheme.typography.labelSmall
+                        Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            .semantics { contentDescription = tr("{1}개", unread) },
+                        color = Color.White, style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
+                Spacer(Modifier.width(4.dp))
             }
             if (alert != null) {
                 IconButton(
@@ -548,9 +554,9 @@ internal fun InboxAccountSection(
                     Icon(Icons.Outlined.WarningAmber, null, Modifier.size(18.dp), tint = colors.error)
                 }
             }
-            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+            Icon(Icons.Outlined.ChevronRight,
                 if (open) tr("폴더 접기") else tr("폴더 펼치기"),
-                Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                Modifier.size(20.dp).rotate(if (open) 90f else 0f), tint = colors.onSurfaceVariant)
         }
         if (open) {
             NavigationDrawerItem(
@@ -600,7 +606,8 @@ internal fun InboxSidebarContent(
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
+    Column(modifier.verticalScroll(rememberScrollState())
+        .padding(horizontal = if (pinned) 20.dp else 12.dp, vertical = if (pinned) 0.dp else 8.dp)) {
         if (!pinned) Row(Modifier.padding(horizontal = 16.dp, vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) {
             MailFlowMark()
             Spacer(Modifier.width(14.dp))
@@ -621,9 +628,11 @@ internal fun InboxSidebarContent(
             )
         }
         if (pinned) {
-            item(tr("메일"), Icons.Outlined.Mail, true) { mail.navigate(MailQuery()) }
-            item(tr("연락처"), Icons.Outlined.Contacts) { mail.page = Page.CONTACTS }
-            item(tr("설정"), Icons.Outlined.Settings) { mail.page = Page.SETTINGS }
+            ShellMatchNavItem(tr("메일"), Icons.Outlined.Mail, mail.page == Page.MAIL) { mail.navigate(MailQuery()) }
+            Spacer(Modifier.height(2.dp))
+            ShellMatchNavItem(tr("연락처"), Icons.Outlined.Contacts, mail.page == Page.CONTACTS) { mail.page = Page.CONTACTS }
+            Spacer(Modifier.height(2.dp))
+            ShellMatchNavItem(tr("설정"), Icons.Outlined.Settings, mail.page == Page.SETTINGS) { mail.page = Page.SETTINGS }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
         }
         val activeAccounts = mail.accounts.filter { it.optBoolean("enabled", true) }
@@ -703,11 +712,7 @@ internal fun InboxSidebarContent(
                     InboxAccountSection(mail, account, controller, close)
                 }
             }
-            item(if (shortcuts) tr("접기") else tr("더보기"),
-                if (shortcuts) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore) {
-                shortcuts = !shortcuts
-            }
-            if (!shortcuts) return@Column
+            return@Column
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
@@ -785,7 +790,7 @@ internal fun InboxLeftPaneResizeHandle(
         latestOnWidth(next)
     }
     Box(
-        modifier.fillMaxHeight().width(16.dp)
+        modifier.fillMaxHeight().width(13.dp)
             .draggable(state, Orientation.Horizontal, onDragStopped = { latestCommit() })
             .semantics {
                 contentDescription = tr("폴더 패널 너비 조절")
@@ -803,7 +808,7 @@ internal fun InboxLeftPaneResizeHandle(
             },
         contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.width(4.dp).height(32.dp).background(MaterialTheme.colorScheme.outline, CircleShape))
+        Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
     }
 }
 
@@ -870,5 +875,56 @@ internal fun InboxSearchScopeBar(mail: Mailbox) {
                 mail.inboxSearch(view.search, true)
             }) { Text(tr("모든 폴더 검색")) }
         }
+    }
+}
+
+
+@Composable
+internal fun InboxUserMenu(
+    mail: Mailbox,
+    onSwitchAccount: () -> Unit,
+    onLock: () -> Unit,
+    onLogout: () -> Unit,
+    close: () -> Unit
+) {
+    val name = mail.user.str("displayName").ifBlank { mail.user.str("username") }
+    Column(Modifier.widthIn(min = 240.dp, max = 320.dp)) {
+        Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp)) {
+            Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            val email = mail.user.str("email")
+            if (email.isNotBlank()) Text(email, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        HorizontalDivider()
+        DropdownMenuItem(
+            text = { Text(tr("계정 전환")) },
+            leadingIcon = { Icon(Icons.Outlined.ManageAccounts, null) },
+            onClick = { close(); onSwitchAccount() }
+        )
+        Box(Modifier.padding(horizontal = 8.dp)) { MessageContentPrivacy(mail, showAllowlist = false) }
+        HorizontalDivider()
+        @Composable fun entry(label: String, icon: ImageVector, action: () -> Unit) {
+            DropdownMenuItem(
+                text = { Text(label) },
+                leadingIcon = { Icon(icon, null) },
+                onClick = { close(); action() }
+            )
+        }
+        if (!mail.api.demo) entry(tr("프로필"), Icons.Outlined.Person) { mail.page = Page.PROFILE }
+        entry(tr("이메일 계정"), Icons.Outlined.ManageAccounts) { mail.page = Page.ACCOUNTS }
+        entry(tr("폴더 관리"), Icons.Outlined.FolderOpen) { mail.page = Page.FOLDERS }
+        entry(tr("메일 규칙"), Icons.AutoMirrored.Outlined.Rule) { mail.page = Page.RULES }
+        entry(tr("템플릿"), Icons.Outlined.Description) { mail.page = Page.TEMPLATES }
+        entry(tr("플러그인 및 연동"), Icons.Outlined.Extension) { mail.page = Page.PLUGINS }
+        if (!mail.api.demo) {
+            entry(tr("AI 도우미"), Icons.Outlined.AutoAwesome) { mail.page = Page.AI }
+            entry(tr("알림"), Icons.Outlined.Notifications) { mail.page = Page.NOTIFICATIONS }
+        }
+        if (mail.pluginActive("gtd")) entry(tr("업무 정리"), Icons.Outlined.TaskAlt) { mail.page = Page.GTD }
+        if (mail.user.optBoolean("isAdmin")) entry(tr("관리자"), Icons.Outlined.AdminPanelSettings) { mail.page = Page.ADMIN }
+        entry(tr("설정"), Icons.Outlined.Settings) { mail.page = Page.SETTINGS }
+        entry(tr("명령 검색"), Icons.Outlined.Keyboard) { mail.commandMode = "palette" }
+        if (mail.hasPin) entry(tr("화면 잠금"), Icons.Outlined.Lock, onLock)
+        entry(if (mail.api.demo) tr("체험 모드 종료") else tr("로그아웃"), Icons.AutoMirrored.Outlined.Logout, onLogout)
     }
 }
