@@ -593,7 +593,7 @@ internal fun WindowActionConfirm(
         },
         confirmButton = {
             TextButton({
-                mail.windows.remove(window)
+                mail.closeDetachedWindow(window)
                 mail.change(rows, action)
                 close()
             }) { Text(label) }

@@ -186,32 +186,7 @@ internal fun Mailbox.composeForwardFromRow(row: JSONObject) {
 }
 
 // Detach a list row into an independent reading window without opening it in the main pane.
-internal fun Mailbox.detachRow(row: JSONObject) {
-    val id = row.id
-    if (id.isBlank()) return
-    val saved = windows.firstOrNull { it.message.id == id }
-    if (saved != null) {
-        bringForward(saved)
-        return
-    }
-    val source = ownMessageRow(row)
-    scope.launch {
-        try {
-            val content = api.request("GET", "/mail/messages/${encode(id)}/body") as JSONObject
-            val existing = windows.firstOrNull { it.message.id == id }
-            if (existing != null) {
-                bringForward(existing)
-            } else {
-                val shift = 24f * (windows.size % 5)
-                windows.add(ReadingWindow(source, content).apply { x = 32f + shift; y = 12f + shift })
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            show(e.userMessage())
-        }
-    }
-}
+internal fun Mailbox.detachRow(row: JSONObject) = openDetachedRow(row)
 
 // ── Prefetch (IN-059/060) ──────────────────────────────────────────────────
 

@@ -40,6 +40,9 @@ internal class GtdHoverState {
 }
 
 internal val LocalGtdHover = staticCompositionLocalOf<GtdHoverState?> { null }
+// The main list and the GTD sidebar keep separate hover trackers: web only registers the
+// GTD sidebar row as a hover shortcut target (gtdHoveredRow.js).
+internal val LocalGtdSidebarHover = staticCompositionLocalOf<GtdHoverState?> { null }
 
 internal fun canonicalShortcutBinding(binding: String?): String? {
     if (binding.isNullOrBlank()) return null

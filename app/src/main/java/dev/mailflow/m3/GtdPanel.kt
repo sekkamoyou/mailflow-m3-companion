@@ -63,7 +63,9 @@ internal fun GtdRowItem(
     val vertical = if (sidebar) 7.dp else 9.dp
     val hoverState = LocalGtdHover.current
     val hoverSource = remember(row.message.id) { MutableInteractionSource() }
-    LaunchedEffect(hoverSource, hoverState, row.message.id) {
+    // Only the right-sidebar rows feed the hovered-row GTD shortcuts (t/w/e), matching the web.
+    LaunchedEffect(hoverSource, hoverState, row.message.id, sidebar) {
+        if (!sidebar) return@LaunchedEffect
         hoverSource.interactions.collect { interaction ->
             when (interaction) {
                 is HoverInteraction.Enter -> hoverState?.enter(row.message, row.states)
@@ -71,7 +73,9 @@ internal fun GtdRowItem(
             }
         }
     }
-    DisposableEffect(hoverState, row.message.id) { onDispose { hoverState?.leave(row.message) } }
+    DisposableEffect(hoverState, row.message.id, sidebar) {
+        onDispose { if (sidebar) hoverState?.leave(row.message) }
+    }
     Row(
         Modifier.fillMaxWidth()
             .hoverable(hoverSource)
