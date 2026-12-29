@@ -120,6 +120,7 @@ internal fun settingsIndex(
         adminOnly: Boolean = false, demoHidden: Boolean = false
     ) = add(SettingsEntry(id, label, keywords, crumb, SettingsDestination.Page(page), adminOnly, demoHidden))
 
+    anchor("shortcuts", tr("키보드 단축키"), listOf("keyboard", "shortcut", "hotkey", "keybind", "단축키"), settingsCrumb, "shortcuts")
     // Direct settings controls.
     anchor("default-sender", tr("기본 발신 주소"),
         listOf("from", "sender", "default sender", "send from", "alias", "identity", "발신", "보내는 사람", "별칭", "기본 발신"),

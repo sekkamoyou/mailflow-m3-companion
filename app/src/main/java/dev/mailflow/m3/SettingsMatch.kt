@@ -30,11 +30,17 @@ internal enum class SettingsTabId(
     APPEARANCE("appearance", SettingsTabGroup.PREFERENCES, "화면 및 모양"),
     BEHAVIOR("behavior", SettingsTabGroup.PREFERENCES, "동작"),
     NOTIFICATIONS("notifications", SettingsTabGroup.PREFERENCES, "알림"),
+    SHORTCUTS("shortcuts", SettingsTabGroup.PREFERENCES, "키보드 단축키"),
     SECURITY("security", SettingsTabGroup.PREFERENCES, "보안"),
     AI_ACTIONS("ai-actions", SettingsTabGroup.AI_EXTENSIONS, "AI 액션", demoHidden = true),
+    PROVIDERS("ai", SettingsTabGroup.AI_EXTENSIONS, "AI 제공업체", adminOnly = true, demoHidden = true),
     INTEGRATIONS("integrations", SettingsTabGroup.AI_EXTENSIONS, "통합", demoHidden = true),
     PLUGINS("plugins", SettingsTabGroup.AI_EXTENSIONS, "플러그인", beta = true),
-    ADMIN("admin", SettingsTabGroup.ADMIN, "관리자 설정", adminOnly = true, demoHidden = true),
+    ADMIN("users", SettingsTabGroup.ADMIN, "사용자", adminOnly = true, demoHidden = true),
+    SSO("sso", SettingsTabGroup.ADMIN, "통합 로그인", adminOnly = true, demoHidden = true),
+    MAIL_SIGN_IN("mail-signin", SettingsTabGroup.ADMIN, "메일 계정 로그인", adminOnly = true, demoHidden = true),
+    WEBHOOKS("webhooks", SettingsTabGroup.ADMIN, "서버 웹훅 정책", adminOnly = true, demoHidden = true),
+    BACKUP("backup", SettingsTabGroup.ADMIN, "백업 및 복원", adminOnly = true, demoHidden = true),
     ABOUT("about", SettingsTabGroup.ABOUT, "정보");
 
     val label get() = tr(labelKey)
@@ -85,6 +91,7 @@ internal fun settingsTabForAnchor(key: String): SettingsTabId = when (key) {
     "categorization", "gtd-settings", "settings-tags" -> SettingsTabId.CATEGORIES
     "message-privacy", "session-days", "lock-pin", "auto-lock" -> SettingsTabId.SECURITY
     "open-browser", "device-mail-link" -> SettingsTabId.INTEGRATIONS
+    "shortcuts" -> SettingsTabId.SHORTCUTS
     "app-info" -> SettingsTabId.ABOUT
     else -> SettingsTabId.ACCOUNTS
 }
@@ -101,6 +108,11 @@ internal fun settingsTabForEntry(id: String, destination: SettingsDestination): 
         id.startsWith("rules") -> SettingsTabId.RULES
         id.startsWith("spam") -> SettingsTabId.ANTISPAM
         id.startsWith("templates") || id.startsWith("plugins") -> SettingsTabId.PLUGINS
+        id == "webhooks-policy" -> SettingsTabId.WEBHOOKS
+        id == "admin-ai" -> SettingsTabId.PROVIDERS
+        id == "admin-oidc" -> SettingsTabId.SSO
+        id == "admin-oauth" -> SettingsTabId.MAIL_SIGN_IN
+        id == "admin-backup" -> SettingsTabId.BACKUP
         id.startsWith("webhooks") -> SettingsTabId.NOTIFICATIONS
         id.startsWith("ai") -> SettingsTabId.AI_ACTIONS
         id.startsWith("admin") -> SettingsTabId.ADMIN

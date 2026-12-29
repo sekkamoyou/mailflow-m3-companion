@@ -243,7 +243,7 @@ private fun ShortcutHelpDialog(mail: Mailbox, close: () -> Unit) {
 }
 
 @Composable
-private fun ShortcutSettingsDialog(mail: Mailbox, close: () -> Unit) {
+internal fun ShortcutSettingsDialog(mail: Mailbox, close: () -> Unit) {
     var search by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<MailCommand?>(null) }
     val overrides = mail.prefs.optJSONObject("shortcuts")

@@ -99,7 +99,7 @@ class MailFlowTest {
         fun setMode(label: String) {
             action("보기 옵션")
             ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
-            text("화면 및 모양").performScrollTo().performClick()
+            ui.onNode(hasText("화면 및 모양") and hasClickAction()).performScrollTo().performClick()
             text("대화형 보기").performScrollTo().performClick()
             ui.onNode(hasText(label) and hasAnyAncestor(isDialog())).performClick()
             action("뒤로")
@@ -364,7 +364,7 @@ class MailFlowTest {
         action("보기 옵션")
         ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         text("모바일 화면 설정 분리").assertDoesNotExist()
-        text("화면 및 모양").performScrollTo().performClick()
+        ui.onNode(hasText("화면 및 모양") and hasClickAction()).performScrollTo().performClick()
         text("모바일 화면 설정 분리").performScrollTo().performClick()
         text("다크").performScrollTo().performClick()
         ui.onNodeWithContentDescription("청록").performScrollTo().performClick()

@@ -9,9 +9,10 @@ class SettingsMatchTest {
             listOf(
                 SettingsTabId.ACCOUNTS, SettingsTabId.RULES, SettingsTabId.CATEGORIES,
                 SettingsTabId.ANTISPAM, SettingsTabId.CLEANUP, SettingsTabId.APPEARANCE,
-                SettingsTabId.BEHAVIOR, SettingsTabId.NOTIFICATIONS, SettingsTabId.SECURITY,
-                SettingsTabId.AI_ACTIONS, SettingsTabId.INTEGRATIONS, SettingsTabId.PLUGINS,
-                SettingsTabId.ADMIN, SettingsTabId.ABOUT
+                SettingsTabId.BEHAVIOR, SettingsTabId.NOTIFICATIONS, SettingsTabId.SHORTCUTS, SettingsTabId.SECURITY,
+                SettingsTabId.AI_ACTIONS, SettingsTabId.PROVIDERS, SettingsTabId.INTEGRATIONS, SettingsTabId.PLUGINS,
+                SettingsTabId.ADMIN, SettingsTabId.SSO, SettingsTabId.MAIL_SIGN_IN,
+                SettingsTabId.WEBHOOKS, SettingsTabId.BACKUP, SettingsTabId.ABOUT
             ),
             visibleSettingsTabs(isAdmin = true, isDemo = false).map { it.tab }
         )
@@ -32,6 +33,7 @@ class SettingsMatchTest {
 
     @Test fun adminAndDemoTabsAreFilteredLikeWebVisibility() {
         val member = visibleSettingsTabs(isAdmin = false, isDemo = false).map { it.tab }
+        assertFalse(member.any { it.adminOnly })
         assertFalse(SettingsTabId.ADMIN in member)
         assertTrue(SettingsTabId.AI_ACTIONS in member)
         val admin = visibleSettingsTabs(isAdmin = true, isDemo = false).map { it.tab }

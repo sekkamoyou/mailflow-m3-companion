@@ -28,6 +28,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -52,6 +54,7 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
     val appearanceController = remember(mail, appContext) { mail.appearanceForSession(appContext) }
     val appearance = appearanceController.appearance
     val prefs = mail.prefs
+    DisposableEffect(mail) { onDispose { mail.flushPrefs() } }
     val enabled = !mail.updatingPrefs
     val wallpaper = LocalWallpaper.current
     var customize by remember { mutableStateOf(false) }
@@ -65,34 +68,48 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     val isAdmin = mail.user.optBoolean("isAdmin")
     val dynamicColor = Build.VERSION.SDK_INT >= 31
-    val index = remember(isAdmin, mail.api.demo, AppLanguage.code, dynamicColor) {
+    val viewport = LocalWindowInfo.current.containerSize.width
+    val keyboardTab = with(LocalDensity.current) { viewport.toDp() >= SETTINGS_WIDE_BREAKPOINT_DP.dp }
+    var shortcuts by rememberSaveable { mutableStateOf(false) }
+    val index = remember(keyboardTab, isAdmin, mail.user.optBoolean("hasPassword", true), mail.api.demo, AppLanguage.code, dynamicColor) {
         settingsIndex(isAdmin = isAdmin, isDemo = mail.api.demo, dynamicColorSupported = dynamicColor)
+            .filter { it.availableTo(mail.user, mail.api.demo) && (keyboardTab || it.id != "shortcuts") }
     }
     val results = remember(index, query, isAdmin) { matchingSettings(index, query, isAdmin) }
-    val groups = remember(isAdmin, mail.api.demo, AppLanguage.code) {
-        settingsTabGroups(isAdmin, mail.api.demo)
+    val groups = remember(keyboardTab, isAdmin, mail.api.demo, AppLanguage.code) {
+        settingsTabGroups(isAdmin, mail.api.demo).map { (group, tabs) ->
+            group to tabs.filter { keyboardTab || it.tab != SettingsTabId.SHORTCUTS }
+        }
     }
     val sections = remember(groups) { groups.flatMap { it.second } }
     val appearanceEnabled = enabled
     val requesters = remember { mutableMapOf<String, BringIntoViewRequester>() }
     var highlight by remember { mutableStateOf<String?>(null) }
-    var activeTab by rememberSaveable { mutableStateOf(SettingsTabId.ACCOUNTS) }
+    var activeTab by rememberSaveable { mutableStateOf(mail.lastSettingsTab) }
+    LaunchedEffect(activeTab, sections) {
+        if (sections.none { it.tab == activeTab }) activeTab = sections.first().tab
+        mail.lastSettingsTab = activeTab
+    }
     val settingsScroll = key(activeTab) { rememberScrollState() }
     val resultsScroll = rememberScrollState()
     LaunchedEffect(appearanceController) { appearanceController.resume() }
     LaunchedEffect(mail.prefs, appearanceController) {
         if (mail.prefs.length() > 0) appearanceController.onServerPrefs(mail.prefs)
     }
-    fun jump(destination: SettingsDestination) {
-        when (destination) {
+    fun jump(entry: SettingsEntry) {
+        when (val destination = entry.destination) {
             is SettingsDestination.Page -> {
                 query = ""
                 focusManager.clearFocus()
-                mail.settingsPage(destination.page)
+                mail.openSettingsResult(entry)
             }
             is SettingsDestination.Anchor -> {
                 query = ""
                 focusManager.clearFocus()
+                if (destination.key == "shortcuts") {
+                    shortcuts = true
+                    return
+                }
                 highlight = destination.key
                 activeTab = settingsTabForAnchor(destination.key)
                 scope.launch {
@@ -110,6 +127,22 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
         }
     }
     fun openTab(tab: SettingsTabId) {
+        val direct = when (tab) {
+            SettingsTabId.PROVIDERS -> "admin-ai"
+            SettingsTabId.SSO -> "admin-oidc"
+            SettingsTabId.MAIL_SIGN_IN -> "admin-oauth"
+            SettingsTabId.WEBHOOKS -> "webhooks-policy"
+            SettingsTabId.BACKUP -> "admin-backup"
+            else -> null
+        }
+        if (direct != null) {
+            index.firstOrNull { it.id == direct }?.let(::jump)
+            return
+        }
+        if (tab == SettingsTabId.SHORTCUTS) {
+            shortcuts = true
+            return
+        }
         activeTab = tab
         query = ""
         focusManager.clearFocus()
@@ -121,6 +154,7 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
             highlight = null
         }
     }
+    if (shortcuts) ShortcutSettingsDialog(mail) { shortcuts = false }
     if (pinEditor || removePin) PinEditor(mail, removePin) { pinEditor = false; removePin = false }
 
     val body: @Composable () -> Unit = {
@@ -138,7 +172,7 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     results.forEach { entry ->
                         Surface(
-                            onClick = { jump(entry.destination) },
+                            onClick = { jump(entry) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -261,6 +295,8 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                                         )
                                     }
                                 }
+                                if (isAdmin && !mail.api.demo) AdminNote(
+                                    tr("이 설정은 사용자 CSS를 지원하는 웹 클라이언트에만 적용됩니다. MailFlow M3는 적용하지 않습니다."))
                                 Anchored("palette", requesters, highlight == "palette") {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                                         FlowRow(
@@ -572,8 +608,16 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                             GoTo(mail, Page.TEMPLATES, tr("메일 템플릿"), Icons.Outlined.Description)
                         }
                         SettingsTabId.ADMIN -> PreferenceGroup {
+                            for (id in listOf("admin-users", "admin-invites", "admin-events", "admin-policy", "admin-smtp")) {
+                                val item = index.firstOrNull { it.id == id } ?: continue
+                                val route = settingsAdminRoute(id) ?: continue
+                                AdminRow(item.label, route.summary, route.icon) { jump(item) }
+                            }
                             GoTo(mail, Page.ADMIN, tr("관리자 설정"), Icons.Outlined.AdminPanelSettings)
                         }
+                        // Direct destinations open their own guarded editor via openTab.
+                        SettingsTabId.PROVIDERS, SettingsTabId.SHORTCUTS, SettingsTabId.WEBHOOKS,
+                        SettingsTabId.MAIL_SIGN_IN, SettingsTabId.SSO, SettingsTabId.BACKUP -> Unit
                         SettingsTabId.ABOUT -> {
                             PreferenceGroup {
                                 Anchored("app-info", requesters, highlight == "app-info") {
@@ -907,6 +951,12 @@ private fun settingsTabIcon(tab: SettingsTabId): ImageVector = when (tab) {
     SettingsTabId.AI_ACTIONS -> Icons.Outlined.AutoAwesome
     SettingsTabId.INTEGRATIONS -> Icons.Outlined.Link
     SettingsTabId.PLUGINS -> Icons.Outlined.Extension
+    SettingsTabId.PROVIDERS -> Icons.Outlined.AutoAwesome
+    SettingsTabId.SSO -> Icons.Outlined.Key
+    SettingsTabId.MAIL_SIGN_IN -> Icons.Outlined.AccountCircle
+    SettingsTabId.WEBHOOKS -> Icons.Outlined.Notifications
+    SettingsTabId.BACKUP -> Icons.Outlined.Backup
+    SettingsTabId.SHORTCUTS -> Icons.Outlined.Keyboard
     SettingsTabId.ADMIN -> Icons.Outlined.AdminPanelSettings
     SettingsTabId.ABOUT -> Icons.Outlined.Info
 }
