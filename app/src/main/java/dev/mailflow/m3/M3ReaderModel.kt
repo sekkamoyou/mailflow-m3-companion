@@ -94,3 +94,10 @@ internal fun m3ConversationBodyHeightDp(body: JSONObject, screenHeightDp: Int): 
     val cap = (screenHeightDp.coerceAtLeast(320) * 0.7f).toInt().coerceAtLeast(280)
     return estimated.coerceIn(280, cap)
 }
+
+// Order of the shared actions in MessageActions.jsx. Keep Android-specific tools after these.
+private val readerMenuOrder = listOf("read", "aiReply", "forward", "move", "star", "spam", "ham",
+    "todoist", "headers", "print", "dark", "eml", "delete")
+
+internal fun readerMenuRank(key: String): Int =
+    readerMenuOrder.indexOf(key).takeIf { it >= 0 } ?: readerMenuOrder.size

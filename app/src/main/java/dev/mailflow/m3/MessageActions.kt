@@ -16,6 +16,10 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.luminance
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,54 +49,62 @@ private fun ReaderDragPreview(mail: Mailbox, row: JSONObject, forward: Boolean, 
 @Composable
 fun Reader(mail: Mailbox, message: JSONObject) {
     val context = LocalContext.current
-    var find by remember { mutableStateOf(false) }
+    var find by remember(message.id) { mutableStateOf(false) }
+    val darkDefault = mail.prefs.optBoolean("darkEmailBodies", true)
+    val darkState = rememberSaveable(message.id, darkDefault) { mutableStateOf(darkDefault) }
     var findCommand by remember { mutableIntStateOf(0) }
     var unsubscribe by remember(message.id) { mutableStateOf(false) }
     var tools by remember(message.id) { mutableStateOf(false) }
     var assistantAccess by remember(message.id, mail) { mutableStateOf<JSONObject?>(null) }
+    var translated by remember(message.id) { mutableStateOf<String?>(null) }
+    var translatedLatest by remember(message.id) { mutableStateOf<String?>(null) }
     var resolvedSubject by remember(message.id) { mutableStateOf(message.str("subject")) }
+    fun resolve(value: String) {
+        resolvedSubject = value
+        mail.applyResolvedSubject(message.id, value)
+    }
     DisposableEffect(find) {
         mail.findingText = find
         onDispose { mail.findingText = false }
     }
-    var term by remember { mutableStateOf("") }
+    var term by remember(message.id) { mutableStateOf("") }
     var drag by remember(message.id) { mutableFloatStateOf(0f) }
     val active = mail.current?.id == message.id
     val body = mail.body.takeIf { active }
     LaunchedEffect(active, body, message.id) {
         if (active && body != null) ReaderSelectionStore.remember(context, mail, message.id)
     }
+    val darkRefused = remember(message.id, body, darkState.value) { mutableStateOf(false) }
     val draft = mail.isDraft(message)
     val view = mail.messages
     val (previous, next) = remember(message.id, view) { m3ReaderNeighbors(view, message) }
+    val swipePrevious by rememberUpdatedState(previous)
+    val swipeNext by rememberUpdatedState(next)
     val dragTarget = if (drag == 0f) null else if (drag < 0) next else previous
     BackHandler(find) { find = false; term = "" }
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().pointerInput(message.id, view) {
+    Column(Modifier.fillMaxSize().pointerInput(message.id) {
         var distance = 0f
-        var consumed = false
-        detectHorizontalDragGestures(
-            onDragStart = { distance = 0f; drag = 0f; consumed = false },
-            onDragEnd = {
-                drag = 0f
-                if (m3ReaderSwipeCommit(distance, size.width, consumed)) {
-                    (if (distance < 0) next else previous)?.let { mail.open(it) }
-                }
-            },
-            onDragCancel = { distance = 0f; drag = 0f }
-        ) { change, delta ->
-            if (change.isConsumed) {
-                consumed = true
-                distance = 0f
-                drag = 0f
-            } else {
-                distance += delta
-                drag = distance
+        fun finish(cancelled: Boolean) {
+            drag = 0f
+            if (m3ReaderSwipeCommit(distance, size.width, cancelled)) {
+                (if (distance < 0) swipeNext else swipePrevious)?.let { mail.open(it) }
             }
+            distance = 0f
+        }
+        // The detector consumes its own first over-slop event. A child taking the
+        // gesture cancels the detector, including when a wide table starts scrolling.
+        detectHorizontalDragGestures(
+            onDragStart = { distance = 0f; drag = 0f },
+            onDragEnd = { finish(false) },
+            onDragCancel = { finish(true) }
+        ) { _, delta ->
+            distance += delta
+            drag = distance
         }
     }) {
         M3ReaderBackBar(
-            subject = m3ReaderHeaderSubject(message, resolvedSubject),
+            subject = m3ReaderHeaderSubject(message, translatedLatest ?: translated ?: resolvedSubject),
             hasPrev = previous != null,
             hasNext = next != null,
             onBack = mail::closeMessage,
@@ -113,7 +125,8 @@ fun Reader(mail: Mailbox, message: JSONObject) {
                 trailingIcon = { BarIcon(Icons.Outlined.Clear, tr("지우기")) { term = "" } })
         } else MessageActions(mail, listOf(message), reader = true,
             aiReply = body != null && aiReplyAvailable(assistantAccess, mail.prefs.optBoolean("plaintextEmail")),
-            onSearch = { find = true }, onTools = { tools = true })
+            onSearch = { find = true }, onTools = { tools = true },
+            readerExtras = readerActions(mail, message, body, assistantAccess, darkState, darkRefused.value, ::resolve))
         if (body != null && !find && canShowUnsubscribeNotice(message, mail.unsubscribedLocally)) {
             Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
@@ -145,14 +158,12 @@ fun Reader(mail: Mailbox, message: JSONObject) {
                 }
                 when {
                     body != null -> MessageContent(mail.api, message, body, { mail.openMailtoTarget(it) }, Modifier.weight(1f),
-                        thread = { Conversation(mail, message, assistantAccess) },
+                        thread = { Conversation(mail, message, assistantAccess) { translatedLatest = it } },
+                        onTranslatedTitle = { translated = it },
                         onAssistantAccess = { assistantAccess = it },
                         search = term, mail = mail, findCommand = findCommand,
                         onRetryBody = { mail.open(message) },
-                        onSubjectResolved = {
-                            resolvedSubject = it
-                            mail.applyResolvedSubject(message.id, it)
-                        })
+                        readerDarkState = darkState, onDarkRefused = { darkRefused.value = it }, onSubjectResolved = ::resolve)
                     mail.bodyError.isNotBlank() -> StatusPanel(Icons.Outlined.CloudOff, tr("본문을 불러올 수 없습니다"),
                         mail.bodyError, tr("다시 시도")) { mail.open(message) }
                     else -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -170,10 +181,16 @@ fun Reader(mail: Mailbox, message: JSONObject) {
 }
 
 @Composable
-private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JSONObject?) {
+private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JSONObject?, latestTitle: (String?) -> Unit) {
     val sourceRows = mail.conversation
     val rows = remember(sourceRows) { readerConversationRows(sourceRows) }
     if (rows.size < 2) return
+    val titles = remember(rows.map { it.id }) { mutableStateMapOf<String, String>() }
+    val latest = titles[rows.last().id]
+    DisposableEffect(latest) {
+        latestTitle(latest)
+        onDispose { latestTitle(null) }
+    }
     val context = LocalContext.current
     val screenHeightDp = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp().value.toInt() }
     val scope = rememberCoroutineScope()
@@ -287,7 +304,7 @@ private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JS
                                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                 }
                                 if (open && row.str("subject").isNotBlank()) {
-                                    Text(row.subject, style = MaterialTheme.typography.labelMedium,
+                                    Text(titles[row.id] ?: row.subject, style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
@@ -353,6 +370,9 @@ private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JS
                             Surface(Modifier.fillMaxWidth().height(cardBodyHeight), shape = MaterialTheme.shapes.small) {
                                 MessageContent(mail.api, row, body, { mail.openMailtoTarget(it) }, Modifier.fillMaxSize(),
                                     mail = mail, showHeaderTags = false,
+                                    onTranslatedTitle = { title ->
+                                        if (title == null) titles.remove(row.id) else titles[row.id] = title
+                                    },
                                     onRetryBody = { mail.open(row) },
                                     onSubjectResolved = { mail.applyResolvedSubject(row.id, it) })
                             }
@@ -381,8 +401,75 @@ private data class Action(
 )
 
 @Composable
+private fun readerActions(
+    mail: Mailbox, row: JSONObject, body: JSONObject?, access: JSONObject?,
+    dark: MutableState<Boolean>, refused: Boolean, onResolved: (String) -> Unit
+): List<Action> {
+    val (saving, save) = attachmentSaveAction(mail.api, emptyList())
+    var headers by remember(row.id) { mutableStateOf(false) }
+    var todoist by remember(row.id) { mutableStateOf(false) }
+    val connected by produceState(false, mail) {
+        if (!mail.api.demo) try {
+            value = (mail.api.request("GET", "/todoist/status") as JSONObject).optBoolean("connected")
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { value = false } // The full integration settings remain available.
+    }
+    if (headers) HeaderDialog(mail.api, row, onResolved) { headers = false }
+    if (todoist) TodoistTask(mail, row) { todoist = false }
+    val darkTheme = MaterialTheme.colorScheme.surface.luminance() < .35f
+    return buildList {
+        if (connected) add(Action(Icons.Outlined.TaskAlt, tr("Todoist에 추가"), key = "todoist") { todoist = true })
+        add(Action(Icons.Outlined.Source, tr("메일 헤더"), key = "headers") { headers = true })
+        if (darkTheme && body != null && !body.optBoolean("lightOnly")) {
+            add(Action(if (dark.value) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                when {
+                    refused -> tr("텍스트를 읽기 어렵게 만들지 않고는 이 이메일을 어둡게 표시할 수 없습니다")
+                    dark.value -> tr("밝은 본문")
+                    else -> tr("어두운 본문")
+                }, enabled = !refused, key = "dark") { dark.value = !dark.value })
+        }
+        add(Action(Icons.Outlined.Download, tr("원본 저장 (.eml)"), !saving, "eml") {
+            save("/mail/messages/${encode(row.id)}/raw.eml", "${row.subject.take(72)}.eml")
+        })
+        if (body != null && access?.permitsAi("summarize") == true) {
+            fun label(id: String, name: String) =
+                if (mail.aiHistory.find(row.id, id) != null) "$name ●" else name
+            add(Action(Icons.Outlined.AutoAwesome, label("summarize", tr("요약"))) { runReaderAction(mail, row, body, null) })
+            assistantActions(mail.prefs).forEach { action ->
+                add(Action(Icons.Outlined.AutoAwesome, label("custom-${action.id}", action.label)) { runReaderAction(mail, row, body, action) })
+            }
+            add(Action(Icons.Outlined.Settings, tr("작업 관리…")) { requestAiActions(mail) })
+        }
+    }
+}
+
+private fun runReaderAction(mail: Mailbox, row: JSONObject, body: JSONObject, action: AssistantAction?) {
+    if (mail.current?.id != row.id || mail.body !== body) return
+    val id = if (action == null) "summarize" else "custom-${action.id}"
+    val title = "${action?.label ?: tr("요약")} · ${row.subject.take(100)}"
+    val purpose = if (action == null) "summarize" else "action"
+    val prompt = action?.prompt ?: summarizePromptForLocale(AppLanguage.code)
+    mail.scope.launch {
+        try {
+            val full = action != null && action.id != "seed-translate-en"
+            val text = withContext(Dispatchers.Default) { aiMessageText(body, full, row.subject) }
+            if (text.isBlank()) {
+                mail.show(tr("메일에서 처리할 텍스트를 찾을 수 없습니다."))
+                return@launch
+            }
+            val (payload, truncated) = aiPayloadWithTruncation(purpose, prompt, text)
+            mail.aiHistory.startRun(mail.scope, row.id, id, title, truncated) { update ->
+                mail.api.chat(payload, update)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { mail.show(aiErrorMessage(e)) }
+    }
+}
+
+@Composable
 private fun MessageActions(
-    mail: Mailbox, rows: List<JSONObject>, reader: Boolean, aiReply: Boolean = false, onSearch: () -> Unit = {}, onTools: (() -> Unit)? = null
+    mail: Mailbox, rows: List<JSONObject>, reader: Boolean, aiReply: Boolean = false, onSearch: () -> Unit = {},
+    onTools: (() -> Unit)? = null, readerExtras: List<Action> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -445,7 +532,7 @@ private fun MessageActions(
             if (reader) add(Action(Icons.Outlined.FindInPage, tr("본문에서 찾기"), true, run = onSearch))
             if (reader) mail.body?.let { body ->
                 add(Action(Icons.AutoMirrored.Outlined.OpenInNew, tr("새 창에서 열기")) { mail.detach(first, body) })
-                add(Action(Icons.Outlined.Print, tr("인쇄 및 PDF 저장")) {
+                add(Action(Icons.Outlined.Print, tr("인쇄 및 PDF 저장"), key = "print") {
                     runCatching { printMail(context, first, body, mail.api) }.onFailure { mail.show(tr("인쇄 서비스를 열 수 없습니다.")) }
                 })
                 if (first.str("thread_id").isNotBlank()) add(Action(Icons.Outlined.Print, tr("대화 전체 인쇄")) {
@@ -501,9 +588,9 @@ private fun MessageActions(
             }
             if (canShowUnsubscribeNotice(first, mail.unsubscribedLocally)) add(Action(Icons.Outlined.Unsubscribe, tr("구독 취소")) { dialog = "unsubscribe" })
             if (spam.action == "ham") {
-                add(Action(Icons.Outlined.Report, tr("스팸 해제")) { dialog = "ham" })
+                add(Action(Icons.Outlined.Report, tr("스팸 해제"), key = "ham") { dialog = "ham" })
             } else if (!mail.spamPaths(first.str("account_id")).isNullOrEmpty()) {
-                add(Action(Icons.Outlined.Report, tr("스팸 신고")) { dialog = "spam" })
+                add(Action(Icons.Outlined.Report, tr("스팸 신고"), key = "spam") { dialog = "spam" })
             }
             if (!mail.api.demo) add(Action(Icons.Outlined.Policy, tr("스팸 판정 정보")) { dialog = "explain" })
             if (reader) {
@@ -557,7 +644,8 @@ private fun MessageActions(
                 Box {
                     BarIcon(Icons.Outlined.MoreHoriz, tr("더보기"), !mail.mutating) { menu = true }
                     DropdownMenu(menu, { menu = false }) {
-                        actions.filterNot { it.key in shownKeys }.forEach { action ->
+                        (actions + readerExtras).filterNot { it.key in shownKeys }
+                            .sortedBy { readerMenuRank(it.key) }.forEach { action ->
                             DropdownMenuItem(text = { Text(action.label) }, leadingIcon = { Icon(action.icon, null) },
                                 enabled = action.enabled, onClick = { menu = false; action.run() })
                         }
