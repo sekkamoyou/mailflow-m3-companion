@@ -232,6 +232,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     private var scheduledFeedJob: Job? = null
     private var scheduledFeedFirstAt = 0L
     private val scheduledNotices = ScheduledNoticeTracker()
+    private var scheduledBaseline: Job? = null
     private val flags = Mutex()
     private val removing = mutableSetOf<String>()
     private val removingThreads = mutableSetOf<String>()
@@ -272,7 +273,6 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             clearRowPrefetch()
             roleViewFolders = emptyList()
             folderSyncedAt.clear()
-            scheduledNotices.reset()
             if (query.account.isNotBlank() && accounts.none { it.id == query.account }) {
                 navigate(MailQuery())
             } else refresh()
@@ -311,8 +311,20 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
     }
 
+    private var countsSequence = 0L
+    private var appliedCounts = 0L
+    private suspend fun updateCounts() {
+        val ticket = ++countsSequence
+        val fresh = api.request("GET", "/mail/unread-counts") as JSONObject
+        if (currentCoroutineContext().isActive && ticket > appliedCounts) {
+            counts = fresh
+            appliedCounts = ticket
+            primeScheduledFeed(fresh)
+        }
+    }
+
     private fun refreshCounts() {
-        task(onError = {}) { counts = api.request("GET", "/mail/unread-counts") as JSONObject }
+        task(onError = {}) { updateCounts() }
         refreshCategories()
     }
 
@@ -1238,21 +1250,38 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
     }
 
-    private fun scheduleScheduledFeed() {
+    // Establish an initial comparison set while there are queued messages.
+    // An event arriving during this read must not replace the baseline request.
+    internal fun primeScheduledFeed(snapshot: JSONObject) {
+        val count = scheduledCountsFromServer(snapshot) ?: return
+        if (count.pending <= 0 || scheduledNotices.remembered() != null ||
+            scheduledBaseline?.isActive == true || scheduledFeedJob?.isActive == true) return
+        scheduledBaseline = task(onError = {}) {
+            val data = api.request("GET", "/mail/scheduled") as JSONObject
+            val rows = data.getJSONArray("messages").objects()
+            if (currentCoroutineContext().isActive && scheduledNotices.remembered() == null)
+                scheduledNotices.update(rows)
+        }
+    }
+
+    internal fun scheduleScheduledFeed() {
         val now = System.currentTimeMillis()
         if (scheduledFeedJob?.isActive != true) scheduledFeedFirstAt = now
         scheduledFeedJob?.cancel()
         scheduledFeedJob = scope.launch {
+            scheduledBaseline?.join()
             delay(scheduledFeedDelay(scheduledFeedFirstAt, System.currentTimeMillis()))
             try {
                 val response = api.request("GET", "/mail/scheduled") as JSONObject
-                val fetched = response.optJSONArray("messages")?.objects().orEmpty()
+                val fetched = response.getJSONArray("messages").objects()
                 val notices = scheduledNotices.update(fetched)
                 val change = notices.lastOrNull { it.kind == ScheduledNoticeKind.ATTENTION }
                     ?: notices.lastOrNull() ?: return@launch
                 val toast = scheduledNoticeToast(change)
                 val label = listOf(toast.title, toast.body).filter { it.isNotBlank() }.joinToString(" · ")
-                val result = withTimeoutOrNull(UNDO_TIMEOUT_MS) {
+                val result = if (toast.alert) {
+                    snackbar.showSnackbar(label, toast.actionLabel, withDismissAction = true, duration = SnackbarDuration.Indefinite)
+                } else withTimeoutOrNull(UNDO_TIMEOUT_MS) {
                     snackbar.showSnackbar(label, toast.actionLabel, duration = SnackbarDuration.Long)
                 }
                 if (result == SnackbarResult.ActionPerformed) {
@@ -2215,6 +2244,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         autoDraftJob?.cancel()
         prefetchJob?.cancel()
         scheduledFeedJob?.cancel()
+        scheduledBaseline?.cancel()
         prefsQueue.flush()
         clearRowPrefetch()
         resetReplyDraftState()

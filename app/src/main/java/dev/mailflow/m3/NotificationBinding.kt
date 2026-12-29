@@ -43,6 +43,9 @@ internal fun Context.clearMailAlerts() {
     }
 }
 
+internal fun canOpenAlert(page: Page, editing: Boolean, scheduled: Boolean): Boolean =
+    !editing && (page == Page.MAIL || (page == Page.SCHEDULED && scheduled))
+
 internal data class AlertTap(val session: String, val id: String, val reply: Boolean = false, val scheduled: Boolean = false)
 internal data class ForegroundAlert(val owner: String, val announcement: MailAnnouncement)
 
@@ -326,7 +329,7 @@ fun NotificationBinding(mail: Mailbox) {
     val tap = MailNotifications.tapped ?: return
     LaunchedEffect(tap, mail.composing, mail.page, mail.accounts) {
         if (tap.session != context.alerts.getString("session", null)) return@LaunchedEffect
-        if (mail.composing != null || mail.page != Page.MAIL) {
+        if (!canOpenAlert(mail.page, mail.composing != null, tap.scheduled && isScheduledId(tap.id))) {
             mail.show(tr("편지함으로 돌아가면 알림의 메일이 열립니다."))
             return@LaunchedEffect
         }
