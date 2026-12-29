@@ -56,7 +56,9 @@ internal fun recordDiagnosticEvent(entry: JSONObject) {
 
 internal fun diagnosticAccountRef(salt: String, accountId: String): String {
     val digest = MessageDigest.getInstance("SHA-256").digest("$salt:$accountId".toByteArray(Charsets.UTF_8))
-    return digest.joinToString("") { "%02x".format(it) }.take(8)
+    // Mask signed bytes explicitly so the hex always stays 2 chars per byte (8 chars total),
+    // matching the backend hashRef prefix for the same salt and account id.
+    return digest.take(4).joinToString("") { "%02x".format(it.toInt() and 0xff) }
 }
 
 internal fun diagnosticsEvents(salt: String): JSONArray {

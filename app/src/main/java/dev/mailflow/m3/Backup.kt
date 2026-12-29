@@ -40,6 +40,18 @@ internal fun isUnknownRestoreOutcome(error: Throwable): Boolean = when (error) {
     else -> true
 }
 
+// The web panel polls every 2s and waits for a restart signal (server went down) or a quiet
+// 15s grace window (it restarted too quickly to observe the outage): 8 attempts at 2s.
+internal fun backupHealthPollReady(attempt: Int, sawDown: Boolean): Boolean = sawDown || attempt >= 8
+
+internal fun backupRestartStatus(unknown: Boolean, sawDown: Boolean): String =
+    if (unknown && !sawDown) tr("서버가 응답합니다. 복원 결과를 확인하고 필요하면 다시 로그인하세요.")
+    else tr("서버가 다시 시작됐습니다. 다시 로그인하세요.")
+
+internal fun backupTimeoutMessage(unknown: Boolean): String =
+    if (unknown) tr("복원이 완료됐을 수 있지만 서버가 응답하지 않습니다. 서버를 확인하고 다시 로그인하세요.")
+    else tr("복원한 서버가 응답하지 않습니다. 서버를 확인하고 다시 로그인하세요.")
+
 // Owned by this signed-in mailbox so a configuration change cannot launch a second restore.
 internal class BackupTransfer {
     var busy by mutableStateOf(false)
@@ -111,16 +123,19 @@ internal class BackupTransfer {
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { false }
                 if (!healthy) down = true
-                else if (down || attempt >= 8) {
-                    status = if (unknown && !down) tr("서버가 응답합니다. 복원 결과를 확인하고 필요하면 다시 로그인하세요.")
-                        else tr("서버가 다시 시작됐습니다. 다시 로그인하세요.")
-                    // A restore invalidates every stored session. Let the regular session gate handle 401.
-                    api.request("GET", "/auth/me")
+                else if (backupHealthPollReady(attempt, down)) {
+                    status = backupRestartStatus(unknown, down)
+                    // A restore invalidates every stored session. Let the regular session gate
+                    // handle 401; it is the expected outcome, not a failed restore.
+                    try {
+                        api.request("GET", "/auth/me")
+                    } catch (e: ApiError) {
+                        if (e.status != 401) throw e
+                    }
                     return@launch
                 }
             }
-            error(if (unknown) tr("복원이 완료됐을 수 있지만 서버가 응답하지 않습니다. 서버를 확인하고 다시 로그인하세요.")
-                else tr("복원한 서버가 응답하지 않습니다. 서버를 확인하고 다시 로그인하세요."))
+            error(backupTimeoutMessage(unknown))
         }
     }
 }
