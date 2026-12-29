@@ -217,7 +217,7 @@ fun WritingAssist(
                                     "draft", "improve", "shorten", "grammar" -> {
                                         val built = composePayload(mode, original, subject, to, senderName, signature)
                                         if (built.userText.length > AI_MESSAGE_MAX_CHARS) error(tooLongComposeMessage(built.userText.length))
-                                        built.payload
+                                        built.payload.withComposeInstruction(instruction)
                                     }
                                     "elaborate", "translate" -> {
                                         val prompt = instruction.ifBlank {
@@ -501,7 +501,7 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
             Text(tr("대화를 읽는 중…"), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (kind == "reply") {
+        if (kind == "reply" && activeRun?.failed != true && localError.isBlank()) {
             replyPartial?.let { partial ->
                 Text(
                     if (partial.tooLong) tr("대화의 최근 부분을 바탕으로 했습니다. 나머지는 AI에 보내기에 너무 깁니다.")
@@ -530,7 +530,7 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (activeRun?.loading == true) {
                 OutlinedButton({ history.dismissResult(row.id, actionId) }) { Text(tr("중지")) }
-            } else {
+            } else if (m3AssistantKeepsRunButton(kind, hasResult)) {
                 Button(onClick = {
                     when (kind) {
                         "summarize" -> startAction("summarize", title, "summarize",
@@ -550,7 +550,7 @@ internal fun AiMessageSheet(mail: Mailbox, row: JSONObject, body: JSONObject, cl
                         }
                     }
                 }, enabled = ready && activeRun?.loading != true) {
-                    Text(if (hasResult) tr("다시 실행") else tr("AI 실행"))
+                    Text(if (hasResult) tr("재생성") else tr("AI 실행"))
                 }
             }
         }

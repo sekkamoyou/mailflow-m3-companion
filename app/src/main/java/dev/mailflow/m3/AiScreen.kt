@@ -4,9 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
@@ -16,9 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
 import java.util.WeakHashMap
 
 private val aiStartActions = java.util.Collections.synchronizedMap(WeakHashMap<Mailbox, Boolean>())
@@ -89,7 +85,7 @@ fun AiScreen(mail: Mailbox, back: () -> Unit) {
                     } else if (mail.api.demo) {
                         ToolInfo(tr("체험 모드에서는 맞춤 작업을 서버에 저장하지 않습니다."))
                     }
-                    ActionSettings(mail)
+                    M3AssistantActionsTab(mail)
                 } else if (status == null) {
                     return@ai
                 } else if (!status.optBoolean("enabled", false)) {
@@ -138,71 +134,5 @@ fun AiScreen(mail: Mailbox, back: () -> Unit) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ActionSettings(mail: Mailbox) {
-    val actions = assistantActions(mail.prefs)
-    var selected by remember { mutableStateOf<AssistantAction?>(null) }
-    val enabled = !mail.updatingPrefs
-    fun save(next: List<AssistantAction>) {
-        val clean = next.take(AI_ACTIONS_MAX).map {
-            it.copy(
-                label = it.label.trim().take(AI_ACTION_LABEL_MAX),
-                prompt = it.prompt.trim().take(AI_ACTION_PROMPT_MAX)
-            )
-        }
-        mail.savePrefs(json("aiActions" to JSONArray(clean.map { it.jsonValue() })))
-        selected = null
-    }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item { ToolInfo(tr("메일 도구에서 실행할 작업입니다. 맞춤 작업은 인용문을 포함한 본문을 읽을 수 있습니다.")) }
-        items(actions, key = { it.id }) { action ->
-            ListItem(content = { Text(action.label) }, supportingContent = { Text(action.prompt, maxLines = 3) },
-                trailingContent = { BarIcon(Icons.Outlined.Edit, tr("{1} 수정", action.label), enabled) { selected = action } })
-        }
-        item {
-            Column(Modifier.fillMaxWidth()) {
-                FilledTonalButton({ selected = AssistantAction("", "", "") },
-                    enabled = enabled && actions.size < AI_ACTIONS_MAX) {
-                    Icon(Icons.Outlined.Add, null)
-                    Text(tr("작업 추가"))
-                }
-                Text(
-                    tr("{1} / {2} 작업", actions.size, AI_ACTIONS_MAX),
-                    Modifier.padding(start = 4.dp, top = 4.dp, bottom = 12.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-    selected?.let { action ->
-        var name by remember(action) { mutableStateOf(action.label) }
-        var prompt by remember(action) { mutableStateOf(action.prompt) }
-        var deleting by remember(action) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { selected = null }, title = { Text(if (deleting) tr("작업을 삭제할까요?") else tr("맞춤 작업")) },
-            text = {
-                if (deleting) Text(action.label)
-                else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(name, { name = it.take(AI_ACTION_LABEL_MAX) }, label = { Text(tr("작업 이름")) }, singleLine = true)
-                    OutlinedTextField(prompt, { prompt = it.take(AI_ACTION_PROMPT_MAX) }, label = { Text(tr("AI 지시문")) }, minLines = 3)
-                    if (action.id.isNotEmpty()) TextButton({ deleting = true }) { Text(tr("삭제"), color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            confirmButton = {
-                TextButton({
-                    val next = action.copy(label = name.trim(), prompt = prompt.trim())
-                    save(when {
-                        deleting -> actions - action
-                        action.id.isBlank() -> actions + next.copy(id = UUID.randomUUID().toString())
-                        else -> actions.map { if (it.id == action.id) next else it }
-                    })
-                }, enabled = enabled && (deleting || (name.isNotBlank() && prompt.isNotBlank() && (action.id.isNotBlank() || actions.size < AI_ACTIONS_MAX)))) {
-                    Text(if (deleting) tr("삭제") else tr("저장"))
-                }
-            },
-            dismissButton = { TextButton({ selected = null }) { Text(tr("취소")) } })
     }
 }
