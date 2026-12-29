@@ -67,9 +67,9 @@ internal fun M3AssistantActionsTab(mail: Mailbox) {
 @Composable
 internal fun M3AssistantActionsEditor(
     initial: List<AssistantAction>,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    onSave: (List<AssistantAction>) -> Unit,
-    modifier: Modifier = Modifier
+    onSave: (List<AssistantAction>) -> Unit
 ) {
     var drafts by remember { mutableStateOf(initial) }
     var dirty by remember { mutableStateOf(false) }

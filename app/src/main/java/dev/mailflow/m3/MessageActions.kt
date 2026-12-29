@@ -285,8 +285,8 @@ private fun Conversation(mail: Mailbox, message: JSONObject, assistantAccess: JS
                                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         folderLabels.forEach { M3ReaderChip(it) }
                                         categoryLabel?.let {
-                                            M3ReaderChip(it, MaterialTheme.colorScheme.secondaryContainer,
-                                                MaterialTheme.colorScheme.onSecondaryContainer)
+                                            M3ReaderChip(it, containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer)
                                         }
                                     }
                                 }

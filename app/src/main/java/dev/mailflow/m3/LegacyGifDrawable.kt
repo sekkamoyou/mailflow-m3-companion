@@ -1,6 +1,7 @@
 package dev.mailflow.m3
 
 import android.graphics.Canvas
+import androidx.core.graphics.withTranslation
 import android.graphics.ColorFilter
 import android.graphics.Movie
 import android.graphics.Paint
@@ -46,11 +47,10 @@ internal class LegacyGifDrawable private constructor(
             time = pausedAtMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)).toInt()
         }
         movie.setTime(time)
-        canvas.save()
-        canvas.translate(bounds.left.toFloat(), bounds.top.toFloat())
-        canvas.scale(bounds.width().toFloat() / info.width, bounds.height().toFloat() / info.height)
-        movie.draw(canvas, 0f, 0f, paint)
-        canvas.restore()
+        canvas.withTranslation(bounds.left.toFloat(), bounds.top.toFloat()) {
+            scale(bounds.width().toFloat() / info.width, bounds.height().toFloat() / info.height)
+            movie.draw(this, 0f, 0f, paint)
+        }
     }
 
     private fun scheduleNext(now: Long) {

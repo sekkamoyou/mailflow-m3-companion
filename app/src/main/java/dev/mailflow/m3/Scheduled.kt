@@ -27,7 +27,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -109,7 +108,7 @@ fun SchedulePicker(close: () -> Unit, title: String? = null, choose: (Instant) -
     val bounds = remember(now, zone) { scheduleDateBounds(now, zone) }
     val chosen = if (custom) resolveScheduleCustom(date, timeState.hour, timeState.minute, zone) else null
     val problem = if (custom) scheduleTimeProblem(chosen, Instant.now()) else null
-    val useSheet = m3SchedulePickerUsesSheet(LocalConfiguration.current.screenWidthDp.toFloat())
+    val useSheet = useScheduleSheet()
     val pickerTitle = title?.takeIf { it.isNotBlank() } ?: tr("나중에 보내기")
 
     fun submit() {
@@ -811,7 +810,7 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
                     color = MaterialTheme.colorScheme.primary)
             }
         }
-        if (m3SchedulePickerUsesSheet(LocalConfiguration.current.screenWidthDp.toFloat())) {
+        if (useScheduleSheet()) {
             M3SchedulePickerSheet(a.title, onDismiss = { ask = null }) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     details()
@@ -906,7 +905,7 @@ private fun ScheduledRowCard(
         ScheduledTone.DONE -> MaterialTheme.colorScheme.primary
         ScheduledTone.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val sheet = m3SchedulePickerUsesSheet(LocalConfiguration.current.screenWidthDp.toFloat())
+    val sheet = useScheduleSheet()
     fun choose(action: ScheduledAction) {
         onMenuChange(false)
         if (!busy) onAction(action)

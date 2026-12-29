@@ -1,6 +1,7 @@
 package dev.mailflow.m3
 
 import android.content.Context
+import androidx.core.content.edit
 import android.content.SharedPreferences
 import org.json.JSONObject
 
@@ -25,7 +26,7 @@ internal class M3AppearancePrefsStore(
     override fun save(identity: M3AppearanceIdentity, stored: M3AppearanceStored) {
         if (!identity.persistent) return
         val encoded = encodeM3AppearanceStored(identity, stored).toString()
-        prefs.edit().putString(m3AppearanceStoreKey(identity), encoded).apply()
+        prefs.edit { putString(m3AppearanceStoreKey(identity), encoded) }
     }
 
     companion object {

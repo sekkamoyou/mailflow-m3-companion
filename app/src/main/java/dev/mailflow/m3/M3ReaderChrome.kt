@@ -102,9 +102,9 @@ internal fun M3ReaderSplitButton(
 @Composable
 internal fun M3ReaderChip(
     text: String,
+    modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
-    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
-    modifier: Modifier = Modifier
+    contentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
 ) {
     Surface(modifier, shape = MaterialTheme.shapes.extraSmall, color = containerColor) {
         Text(

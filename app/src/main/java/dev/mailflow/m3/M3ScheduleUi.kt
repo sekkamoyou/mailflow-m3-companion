@@ -21,6 +21,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -33,6 +35,12 @@ internal const val M3_SCHEDULE_SHEET_MAX_WIDTH = 840f
 
 internal fun m3SchedulePickerUsesSheet(widthDp: Float): Boolean =
     !widthDp.isFinite() || widthDp < M3_SCHEDULE_SHEET_MAX_WIDTH
+
+@Composable
+internal fun useScheduleSheet(): Boolean {
+    val size = LocalWindowInfo.current.containerSize
+    return m3SchedulePickerUsesSheet(with(LocalDensity.current) { size.width.toDp().value })
+}
 
 @Composable
 internal fun M3SchedulePickerSheet(

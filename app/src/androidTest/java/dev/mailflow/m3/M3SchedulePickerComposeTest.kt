@@ -1,9 +1,12 @@
 package dev.mailflow.m3
 
-import android.content.res.Configuration
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import org.junit.Assert.assertEquals
@@ -19,14 +22,13 @@ class M3SchedulePickerComposeTest {
     private fun setPicker(widthDp: Int, title: String? = null, close: () -> Unit = {}, choose: (Instant) -> Unit = {}) {
         ui.setContent {
             MaterialExpressiveTheme {
-                CompositionLocalProvider(
-                    LocalConfiguration provides Configuration().apply {
-                        screenWidthDp = widthDp
-                        screenHeightDp = 800
-                        densityDpi = 320
-                        orientation = Configuration.ORIENTATION_PORTRAIT
+                val density = LocalDensity.current
+                val window = object : WindowInfo by LocalWindowInfo.current {
+                    override val containerSize = with(density) {
+                        IntSize(widthDp.dp.roundToPx(), 800.dp.roundToPx())
                     }
-                ) {
+                }
+                CompositionLocalProvider(LocalWindowInfo provides window) {
                     SchedulePicker(close = close, title = title, choose = choose)
                 }
             }

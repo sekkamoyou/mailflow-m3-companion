@@ -822,8 +822,8 @@ private fun SenderInfo(
                         }
                         for (label in folders) M3ReaderChip(label)
                         categoryLabel?.let {
-                            M3ReaderChip(it, MaterialTheme.colorScheme.secondaryContainer,
-                                MaterialTheme.colorScheme.onSecondaryContainer)
+                            M3ReaderChip(it, containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer)
                         }
                         SpamAutoBadge(message, onClick = onSpamExplain)
                         if (mail != null) GtdMessageHeader(mail, message, Modifier.padding(vertical = 2.dp))
