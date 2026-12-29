@@ -147,7 +147,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     private var tagsJob: Job? = null
     var prefs by mutableStateOf(JSONObject())
         private set
-    val appearance get() = Appearance.parse(prefs.optJSONObject("materialAppearance"))
+    internal var appearanceController: M3AppearanceController? = null
+    val appearance get() = appearanceController?.appearance ?: Appearance.parse(prefs.optJSONObject("materialAppearance"))
     var query by mutableStateOf(MailQuery())
         private set
     var messages by mutableStateOf(emptyList<JSONObject>())
@@ -2175,6 +2176,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun close() {
+        appearanceController?.close()
+        appearanceController = null
         pause()
         prefsQueue.cancel()
         scheduledNotices.reset()

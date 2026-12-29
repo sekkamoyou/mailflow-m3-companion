@@ -104,7 +104,15 @@ class MainActivity : ComponentActivity() {
                 if (mail == null && lastMailbox != null) DeviceLinkQueue.clear()
                 if (mail != null) lastMailbox = mail
             }
-            val profile = mail?.appearance ?: Appearance()
+            val appearance = remember(mail, mail?.user?.id) {
+                mail?.let { it.appearanceForSession(appContext) }
+            }
+            LaunchedEffect(appearance, mail?.prefs, model.stage) {
+                if (mail != null && model.stage != SignIn.LOCKED) {
+                    appearance?.resume()
+                }
+            }
+            val profile = appearance?.appearance ?: Appearance()
             val dark = profile.theme == "dark" || profile.theme == "system" && isSystemInDarkTheme()
             val view = LocalView.current
             val local = remember { getSharedPreferences("appearance", MODE_PRIVATE) }

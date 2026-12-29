@@ -68,26 +68,27 @@ class SettingsParityPrefsTest {
             override suspend fun request(method: String, path: String, body: JSONObject?, idempotencyKey: String?): Any {
                 calls += Triple(method, path, JSONObject(body.toString()))
                 if (method == "PATCH" && fail) throw ApiError(503, json("error" to "offline"))
-                return json("ok" to true)
+                return json("ok" to true, "materialAppearance" to json("mode" to "separate", "revision" to 1))
             }
             override suspend fun download(path: String, output: OutputStream) = error("unused")
         }
-        val controller = AppearanceSaveController(api, CoroutineScope(Dispatchers.Unconfined)) { saved++ }
-        val operation = json("materialAppearance" to json(
-            "ownerId" to "u1", "device" to "mobile", "mode" to "separate"
-        ))
-        controller.save(operation)
-        assertEquals(AppearanceSaveStatus.ERROR, controller.status)
+        val controller = M3AppearanceController(
+            M3AppearanceIdentity("https://mail.example", "u1"), api, CoroutineScope(Dispatchers.Unconfined),
+            M3AppearanceMemoryStore(), onSaved = { saved++ }
+        )
+        assertTrue(controller.setSeparate(true))
+        assertEquals(M3AppearanceSaveStatus.ERROR, controller.status)
         assertTrue(controller.hasPending)
         assertEquals(0, saved)
         fail = false
         controller.retry()
-        assertEquals(AppearanceSaveStatus.SAVED, controller.status)
+        assertEquals(M3AppearanceSaveStatus.SAVED, controller.status)
         assertFalse(controller.hasPending)
         assertEquals(1, saved)
         assertEquals(listOf("PATCH", "PATCH"), calls.map { it.first })
         assertEquals(listOf("/auth/preferences", "/auth/preferences"), calls.map { it.second })
-        assertTrue(calls[0].third.has("materialAppearance"))
+        assertEquals("separate", calls[0].third.getJSONObject("materialAppearance").getString("mode"))
+        assertEquals(calls[0].third.toString(), calls[1].third.toString())
         assertTrue(calls[1].third.has("materialAppearance"))
     }
 }
