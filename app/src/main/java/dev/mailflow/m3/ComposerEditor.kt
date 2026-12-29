@@ -228,6 +228,15 @@ internal object ComposeStylePrefs {
     }
 }
 
+private data class M3FormatTool(
+    val key: String,
+    val icon: ImageVector,
+    val label: String,
+    val canClick: Boolean = true,
+    val selected: Boolean? = null,
+    val action: () -> Unit
+)
+
 @Composable
 internal fun FormattingBar(
     document: MailDocument,
@@ -465,15 +474,19 @@ internal fun FormattingBar(
     LaunchedEffect(focusToolbar) {
         if (focusToolbar > 0) focusOrder.firstOrNull(::canUse)?.let(::focusKey)
     }
-    fun handleToolbarKey(event: KeyEvent): Boolean {
+    fun toolbarKeys(compact: Boolean, showMore: Boolean): List<String> {
+        val visible = m3ComposeVisibleToolKeys(compact, showMore)
+        return focusOrder.filter { it in visible && canUse(it) && focusers.containsKey(it) }
+    }
+    fun handleToolbarKey(event: KeyEvent, compact: Boolean, showMore: Boolean): Boolean {
         if (event.type != KeyEventType.KeyDown) return false
+        val keys = toolbarKeys(compact, showMore)
         if (event.isAltPressed && event.key == Key.F10) {
-            focusOrder.firstOrNull(::canUse)?.let(::focusKey)
+            keys.firstOrNull()?.let(::focusKey)
             return true
         }
         return when (event.key) {
             Key.DirectionRight, Key.DirectionLeft -> {
-                val keys = focusOrder.filter(::canUse)
                 if (keys.isEmpty()) return false
                 val current = keys.indexOf(focusedKey)
                 val next = if (event.key == Key.DirectionRight)
@@ -482,8 +495,8 @@ internal fun FormattingBar(
                 focusKey(keys[next])
                 true
             }
-            Key.MoveHome -> { focusOrder.firstOrNull(::canUse)?.let(::focusKey); true }
-            Key.MoveEnd -> { focusOrder.lastOrNull(::canUse)?.let(::focusKey); true }
+            Key.MoveHome -> { keys.firstOrNull()?.let(::focusKey); true }
+            Key.MoveEnd -> { keys.lastOrNull()?.let(::focusKey); true }
             Key.Escape -> { returnToBody(); true }
             else -> false
         }
@@ -501,65 +514,126 @@ internal fun FormattingBar(
         }
     }
 
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (imageError.isNotBlank()) Text(imageError, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        HorizontalFloatingToolbar(expanded = true, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp).onPreviewKeyEvent(::handleToolbarKey)) {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                ToolIcon("bold", Icons.Outlined.FormatBold, tr("굵게"), selected = Format.BOLD in active) { toggle(Format.BOLD, Icons.Outlined.FormatBold, tr("굵게")) }
-                ToolIcon("italic", Icons.Outlined.FormatItalic, tr("기울임"), selected = Format.ITALIC in active) { toggle(Format.ITALIC, Icons.Outlined.FormatItalic, tr("기울임")) }
-                ToolIcon("underline", Icons.Outlined.FormatUnderlined, tr("밑줄"), selected = Format.UNDERLINE in active) { toggle(Format.UNDERLINE, Icons.Outlined.FormatUnderlined, tr("밑줄")) }
-                ToolIcon("strike", Icons.Outlined.StrikethroughS, tr("취소선"), selected = Format.STRIKE in active) { toggle(Format.STRIKE, Icons.Outlined.StrikethroughS, tr("취소선")) }
-                ToolIcon("styles", Icons.Outlined.FormatColorText, tr("글꼴 및 정렬")) { savedRange = cursor.selection; styles = true }
-                ToolIcon("heading", Icons.Outlined.Title, tr("문단 스타일")) { savedRange = cursor.selection; styles = true }
-                ToolIcon("ltr", Icons.Outlined.FormatTextdirectionLToR, tr("왼쪽에서 오른쪽으로"), selected = currentDirection == "ltr") { applyDirection("ltr") }
-                ToolIcon("rtl", Icons.Outlined.FormatTextdirectionRToL, tr("오른쪽에서 왼쪽으로"), selected = currentDirection == "rtl") { applyDirection("rtl") }
-                ToolIcon("quote", Icons.Outlined.FormatQuote, tr("인용"), selected = quoteActive) { toggleQuote() }
-                ToolIcon("code", Icons.Outlined.Code, tr("인라인 코드"), selected = Format.CODE in active) { toggle(Format.CODE, Icons.Outlined.Code, tr("인라인 코드")) }
-                ToolIcon("codeblock", Icons.Outlined.Terminal, tr("코드 블록"), selected = codeBlockActive) { toggleCodeBlock() }
-                ToolIcon("rule", Icons.Outlined.HorizontalRule, tr("수평 구분선")) { insertRule() }
-                ToolIcon("link", Icons.Outlined.Link, tr("링크 삽입"), selected = Format.LINK in active) {
-                    savedRange = cursor.selection
-                    link = document.marks.find { it.kind == Format.LINK && it.start <= start && end <= it.end }?.value
-                        ?: document.marks.find { it.kind == Format.LINK && start in it.start..it.end }?.value
-                        ?: "https://"
-                }
-                ToolIcon("emoji", Icons.Outlined.EmojiEmotions, tr("이모지")) { savedRange = cursor.selection; emoji = true }
-                ToolIcon("image", Icons.Outlined.Image, tr("본문 이미지 삽입"), canClick = enabled && !loading) {
-                    savedRange = cursor.selection
-                    picker.launch("image/*")
-                }
-                ToolIcon("paste", Icons.Outlined.ContentPaste, tr("클립보드에서 붙여넣기"), canClick = enabled && !loading) { pasteClipboard() }
-                ToolIcon("table", Icons.Outlined.TableChart, tr("표 삽입")) { savedRange = cursor.selection; table = true }
-                ToolIcon("source", Icons.Outlined.Source, tr("HTML 편집"), selected = source) { savedRange = cursor.selection; source = true }
-                ToolIcon("bullet", Icons.AutoMirrored.Outlined.FormatListBulleted, tr("글머리 기호")) {
-                    val next = document.list(start, end, false)
-                    cursor.place((end + next.text.length - document.text.length).coerceIn(0, next.text.length))
-                    change(next)
-                }
-                ToolIcon("ordered", Icons.Outlined.FormatListNumbered, tr("번호 목록")) {
-                    val next = document.list(start, end, true)
-                    cursor.place((end + next.text.length - document.text.length).coerceIn(0, next.text.length))
-                    change(next)
-                }
-                ToolIcon("outdent", Icons.AutoMirrored.Outlined.FormatIndentDecrease, tr("내어쓰기")) { indent(-1) }
-                ToolIcon("indent", Icons.AutoMirrored.Outlined.FormatIndentIncrease, tr("들여쓰기")) { indent(1) }
-                ToolIcon("clear", Icons.Outlined.FormatClear, tr("서식 지우기")) {
-                    if (start == end) {
-                        cursor.typing = emptySet()
-                        cursor.typingValues = emptyMap()
-                    } else {
-                        val part = MailDocument(document.text.substring(start, end),
-                            document.marks.filter { (it.kind == Format.IMAGE || it.kind == Format.TABLE) && it.start >= start && it.end <= end }
-                                .map { it.copy(start = it.start - start, end = it.end - start) })
-                        change(document.replace(start, end, part))
+    var showMore by remember { mutableStateOf(false) }
+    val tools = listOf(
+        M3FormatTool("bold", Icons.Outlined.FormatBold, tr("굵게"), selected = Format.BOLD in active) {
+            toggle(Format.BOLD, Icons.Outlined.FormatBold, tr("굵게"))
+        },
+        M3FormatTool("italic", Icons.Outlined.FormatItalic, tr("기울임"), selected = Format.ITALIC in active) {
+            toggle(Format.ITALIC, Icons.Outlined.FormatItalic, tr("기울임"))
+        },
+        M3FormatTool("underline", Icons.Outlined.FormatUnderlined, tr("밑줄"), selected = Format.UNDERLINE in active) {
+            toggle(Format.UNDERLINE, Icons.Outlined.FormatUnderlined, tr("밑줄"))
+        },
+        M3FormatTool("strike", Icons.Outlined.StrikethroughS, tr("취소선"), selected = Format.STRIKE in active) {
+            toggle(Format.STRIKE, Icons.Outlined.StrikethroughS, tr("취소선"))
+        },
+        M3FormatTool("styles", Icons.Outlined.FormatColorText, tr("글꼴 및 정렬")) {
+            savedRange = cursor.selection; styles = true
+        },
+        M3FormatTool("heading", Icons.Outlined.Title, tr("문단 스타일")) {
+            savedRange = cursor.selection; styles = true
+        },
+        M3FormatTool("ltr", Icons.Outlined.FormatTextdirectionLToR, tr("왼쪽에서 오른쪽으로"), selected = currentDirection == "ltr") {
+            applyDirection("ltr")
+        },
+        M3FormatTool("rtl", Icons.Outlined.FormatTextdirectionRToL, tr("오른쪽에서 왼쪽으로"), selected = currentDirection == "rtl") {
+            applyDirection("rtl")
+        },
+        M3FormatTool("quote", Icons.Outlined.FormatQuote, tr("인용"), selected = quoteActive) { toggleQuote() },
+        M3FormatTool("code", Icons.Outlined.Code, tr("인라인 코드"), selected = Format.CODE in active) {
+            toggle(Format.CODE, Icons.Outlined.Code, tr("인라인 코드"))
+        },
+        M3FormatTool("codeblock", Icons.Outlined.Terminal, tr("코드 블록"), selected = codeBlockActive) { toggleCodeBlock() },
+        M3FormatTool("rule", Icons.Outlined.HorizontalRule, tr("수평 구분선")) { insertRule() },
+        M3FormatTool("link", Icons.Outlined.Link, tr("링크 삽입"), selected = Format.LINK in active) {
+            savedRange = cursor.selection
+            link = document.marks.find { it.kind == Format.LINK && it.start <= start && end <= it.end }?.value
+                ?: document.marks.find { it.kind == Format.LINK && start in it.start..it.end }?.value
+                ?: "https://"
+        },
+        M3FormatTool("emoji", Icons.Outlined.EmojiEmotions, tr("이모지")) {
+            savedRange = cursor.selection; emoji = true
+        },
+        M3FormatTool("image", Icons.Outlined.Image, tr("본문 이미지 삽입"), canClick = enabled && !loading) {
+            savedRange = cursor.selection
+            picker.launch("image/*")
+        },
+        M3FormatTool("paste", Icons.Outlined.ContentPaste, tr("클립보드에서 붙여넣기"), canClick = enabled && !loading) {
+            pasteClipboard()
+        },
+        M3FormatTool("table", Icons.Outlined.TableChart, tr("표 삽입")) {
+            savedRange = cursor.selection; table = true
+        },
+        M3FormatTool("source", Icons.Outlined.Source, tr("HTML 편집"), selected = source) {
+            savedRange = cursor.selection; source = true
+        },
+        M3FormatTool("bullet", Icons.AutoMirrored.Outlined.FormatListBulleted, tr("글머리 기호")) {
+            val next = document.list(start, end, false)
+            cursor.place((end + next.text.length - document.text.length).coerceIn(0, next.text.length))
+            change(next)
+        },
+        M3FormatTool("ordered", Icons.Outlined.FormatListNumbered, tr("번호 목록")) {
+            val next = document.list(start, end, true)
+            cursor.place((end + next.text.length - document.text.length).coerceIn(0, next.text.length))
+            change(next)
+        },
+        M3FormatTool("outdent", Icons.AutoMirrored.Outlined.FormatIndentDecrease, tr("내어쓰기")) { indent(-1) },
+        M3FormatTool("indent", Icons.AutoMirrored.Outlined.FormatIndentIncrease, tr("들여쓰기")) { indent(1) },
+        M3FormatTool("clear", Icons.Outlined.FormatClear, tr("서식 지우기")) {
+            if (start == end) {
+                cursor.typing = emptySet()
+                cursor.typingValues = emptyMap()
+            } else {
+                val part = MailDocument(document.text.substring(start, end),
+                    document.marks.filter { (it.kind == Format.IMAGE || it.kind == Format.TABLE) && it.start >= start && it.end <= end }
+                        .map { it.copy(start = it.start - start, end = it.end - start) })
+                change(document.replace(start, end, part))
+            }
+        },
+        M3FormatTool("undo", Icons.AutoMirrored.Outlined.Undo, tr("실행 취소"), canClick = enabled && cursor.canUndo) {
+            onChange(cursor.restore(document, true))
+        },
+        M3FormatTool("redo", Icons.AutoMirrored.Outlined.Redo, tr("다시 실행"), canClick = enabled && cursor.canRedo) {
+            onChange(cursor.restore(document, false))
+        }
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compactToolbar = m3ComposeToolbarIsCompact(maxWidth.value)
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (imageError.isNotBlank()) Text(imageError, color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            HorizontalFloatingToolbar(
+                expanded = true,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    .onPreviewKeyEvent { handleToolbarKey(it, compactToolbar, showMore) }
+            ) {
+                Column {
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        if (compactToolbar) {
+                            for (tool in tools.filter { it.key in M3_COMPOSE_PRIMARY_TOOLS }) {
+                                ToolIcon(tool.key, tool.icon, tool.label, canClick = tool.canClick,
+                                    selected = tool.selected, action = tool.action)
+                            }
+                            ToolIcon("more", Icons.Outlined.Add, tr("추가 서식 도구"), selected = showMore) {
+                                showMore = !showMore
+                            }
+                        } else {
+                            for (tool in tools) {
+                                ToolIcon(tool.key, tool.icon, tool.label, canClick = tool.canClick,
+                                    selected = tool.selected, action = tool.action)
+                            }
+                        }
                     }
-                }
-                ToolIcon("undo", Icons.AutoMirrored.Outlined.Undo, tr("실행 취소"), canClick = enabled && cursor.canUndo) {
-                    onChange(cursor.restore(document, true))
-                }
-                ToolIcon("redo", Icons.AutoMirrored.Outlined.Redo, tr("다시 실행"), canClick = enabled && cursor.canRedo) {
-                    onChange(cursor.restore(document, false))
+                    if (compactToolbar && showMore) {
+                        Row(Modifier.horizontalScroll(rememberScrollState())) {
+                            for (tool in tools.filter { it.key !in M3_COMPOSE_PRIMARY_TOOLS }) {
+                                ToolIcon(tool.key, tool.icon, tool.label, canClick = tool.canClick,
+                                    selected = tool.selected, action = tool.action)
+                            }
+                        }
+                    }
                 }
             }
         }

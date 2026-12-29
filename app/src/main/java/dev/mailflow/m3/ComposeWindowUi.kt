@@ -39,6 +39,11 @@ internal fun ComposeWindowHost(
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val canWindow = composeWindowSupported(maxWidth.value, maxHeight.value)
+        // Rotating or shrinking a display below the expanded layout returns to full-screen compose
+        // and forgets the window flag, so reopening on an expanded display does not jump back.
+        LaunchedEffect(windowed, canWindow) {
+            if (windowed && !canWindow) onWindowedChange(false)
+        }
         if (!windowed || !canWindow) {
             content(false, canWindow, if (canWindow) ({ onWindowedChange(true) }) else null)
         } else {

@@ -160,7 +160,11 @@ fun ComposerScreen(
     var discard by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Boolean?>(null) }
     var confirmCloseAfter by remember { mutableStateOf(true) }
-    var copies by remember { mutableStateOf(form.cc.isNotBlank() || form.bcc.isNotBlank()) }
+    var copies by remember {
+        mutableStateOf(M3ComposeCopies(showCc = form.cc.isNotBlank(), showBcc = form.bcc.isNotBlank()))
+    }
+    var ccBccMenu by remember { mutableStateOf(false) }
+    var focusCopy by remember { mutableStateOf<M3CopyField?>(null) }
     fun updateRecipientField(target: RecipientKind, raw: String, incoming: RecipientCopies) {
         val current = state.form
         if (incoming.bcc.isNotEmpty() || pendingCopies(raw).bcc.isNotEmpty()) state.mailtoBccConfirm = true
@@ -172,7 +176,9 @@ fun ComposerScreen(
         if (incoming.cc.isNotEmpty()) next = next.copy(cc = appendNewChips(next.cc, incoming.cc))
         if (incoming.bcc.isNotEmpty()) next = next.copy(bcc = appendNewChips(next.bcc, incoming.bcc))
         if (next != current) state.edit(next)
-        if (incoming.cc.isNotEmpty() || incoming.bcc.isNotEmpty()) copies = true
+        if (incoming.cc.isNotEmpty() || incoming.bcc.isNotEmpty()) {
+            copies = copies.reveal(incoming.cc.isNotEmpty(), incoming.bcc.isNotEmpty())
+        }
     }
     fun preflightRecipients(save: Boolean): Boolean {
         val current = state.form
@@ -180,7 +186,9 @@ fun ComposerScreen(
         val routed = current.routePendingMailto()
         if (routed != current) {
             state.edit(routed)
-            if (routed.cc.isNotBlank() || routed.bcc.isNotBlank()) copies = true
+            if (routed.cc.isNotBlank() || routed.bcc.isNotBlank()) {
+                copies = copies.reveal(routed.cc.isNotBlank(), routed.bcc.isNotBlank())
+            }
         }
         return try {
             state.form.resolvedRecipients(save)
@@ -193,7 +201,8 @@ fun ComposerScreen(
     var fromMenu by remember { mutableStateOf(false) }
     var replyMenu by remember { mutableStateOf(false) }
     var scheduling by remember { mutableStateOf(false) }
-    var priorities by remember { mutableStateOf(false) }
+    var prioritySheet by remember { mutableStateOf(false) }
+    var overflow by remember { mutableStateOf(false) }
     var formatFocus by remember { mutableIntStateOf(0) }
     var savedNotice by remember { mutableStateOf("") }
     var draftAttachConfirm by remember { mutableStateOf(false) }
@@ -243,10 +252,21 @@ fun ComposerScreen(
         runCatching { target.requestFocus() }
         initialFocusDone = true
     }
+    LaunchedEffect(copies.showCc, copies.showBcc, focusCopy) {
+        val target = focusCopy ?: return@LaunchedEffect
+        val ready = when (target) {
+            M3CopyField.CC -> copies.showCc
+            M3CopyField.BCC -> copies.showBcc
+        }
+        if (!ready) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { (if (target == M3CopyField.CC) ccFocus else bccFocus).requestFocus() }
+        focusCopy = null
+    }
     LaunchedEffect(state) { state.stopMinimizedDeliveryNotice(mail) }
     val dialogOpen by rememberUpdatedState(discard || confirm != null || templateSelection != null || writing ||
         scheduling || signatureEditor || quoteEditor || aiReplacement != null ||
-        scheduledNotice != null || scheduledNoticeBusy || scheduledDraftConfirm)
+        scheduledNotice != null || scheduledNoticeBusy || scheduledDraftConfirm || overflow || prioritySheet)
     val firstRecipient = recipientEmail(recipientParts(form.to).first()).orEmpty()
     LaunchedEffect(state.deferredNames, firstRecipient) {
         if (!state.deferredNames || !firstRecipient.matches(directoryAddress)) return@LaunchedEffect
@@ -828,7 +848,9 @@ fun ComposerScreen(
         else requestSubmit(pending.save, pending.closeAfter, pending.skipAttachWarning)
     }
     BackHandler {
-        if (formatting) formatting = false
+        if (overflow) overflow = false
+        else if (prioritySheet) prioritySheet = false
+        else if (formatting) formatting = false
         else if (scheduledNotice == null && !scheduledNoticeBusy) close()
     }
     LaunchedEffect(savedNotice) {
@@ -962,7 +984,10 @@ fun ComposerScreen(
                 dialogOpen = dialogOpen
             )) {
                 ComposerShortcut.FORMAT_TOOLBAR -> {
-                    if (!plaintext) formatFocus++
+                    if (!plaintext) {
+                        formatting = true
+                        formatFocus++
+                    }
                     !plaintext
                 }
                 ComposerShortcut.SEND -> if (canSubmit) { requestSubmit(false); true } else false
@@ -980,80 +1005,94 @@ fun ComposerScreen(
             },
             dropTarget
         )
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val composeWidthDp = maxWidth.value
+    val usesReplyTabs = replyMode && m3ComposeUsesReplyTabs(composeWidthDp, windowed)
     Scaffold(modifier = rootModifier, topBar = {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val measurer = rememberTextMeasurer()
-            val titleWidth = measurer.measure(title, MaterialTheme.typography.titleLarge).size.width
-            val labelWidth = measurer.measure(sendLabel, MaterialTheme.typography.labelLarge).size.width
-            // Reserve the icon targets, bar insets, button padding and icon before measuring the label.
-            val windowControl = canWindow && onToggleWindow != null
-            val fixed = (if (mail != null && scheduled == null) 228.dp else 180.dp) +
-                if (windowControl) 48.dp else 0.dp
-            val showText = with(LocalDensity.current) { fixed + (titleWidth + labelWidth).toDp() <= maxWidth }
-            TopAppBar(
-                windowInsets = if (windowed) WindowInsets(0) else TopAppBarDefaults.windowInsets,
-                title = {
-                    if (replyMode && form.reply != null) {
-                        Box {
-                            TextButton(onClick = { replyMenu = true }, enabled = enabled,
-                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
-                                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleLarge)
-                                Icon(Icons.Outlined.ArrowDropDown, tr("답장 방식 선택"))
-                            }
-                            DropdownMenu(replyMenu, { replyMenu = false }) {
-                                for (all in listOf(false, true)) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (all) tr("전체 답장") else tr("답장")) },
-                                        leadingIcon = { Icon(if (all) Icons.AutoMirrored.Outlined.ReplyAll
-                                            else Icons.AutoMirrored.Outlined.Reply, null) },
-                                        trailingIcon = { if (replyAll == all) Icon(Icons.Outlined.Check, null) },
-                                        onClick = {
-                                            replyMenu = false
-                                            val next = form.toggleReplyType(all)
-                                            state.edit(next)
-                                            if (next.cc.isNotBlank() || next.bcc.isNotBlank()) copies = true
-                                        })
-                                }
-                            }
-                        }
-                    } else Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                },
-                navigationIcon = { IconButton(::close, enabled = enabled && !state.autosaving) { Icon(Icons.Outlined.Close, tr("닫기")) } },
-                actions = {
-                    if (windowControl) {
-                        BarIcon(
-                            if (windowed) Icons.Outlined.FullscreenExit else Icons.AutoMirrored.Outlined.OpenInNew,
-                            if (windowed) tr("전체 화면으로 복원") else tr("창 모드로 열기"),
-                            enabled && !state.busy
-                        ) { onToggleWindow?.invoke() }
-                    }
-                    if (mail != null && scheduled == null) {
-                        val canMinimize = (enabled && !state.autosaving) || state.autosaving || state.isDeliveryPending
-                        BarIcon(Icons.Outlined.Remove, tr("최소화"), canMinimize) { minimizeComposer() }
-                    }
-                    if (scheduled == null && (source.mode == "draft" || state.savedCopy != null)) {
-                        IconButton({ deleteDraftConfirm = true }, enabled = enabled && !state.autosaving) {
-                            Icon(Icons.Outlined.Delete, tr("임시 메일 삭제"))
-                        }
-                    }
-                    IconButton({ picker.launch(arrayOf("*/*")) }, enabled = enabled && (holdReady || scheduled == null) && !holdLost) {
-                        Icon(Icons.Outlined.AttachFile, tr("파일 첨부"))
-                    }
-                    if (showText) {
-                        Button({ requestSubmit(false) }, enabled = canSubmit,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                            Icon(sendIcon, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(sendLabel, maxLines = 1)
-                        }
-                    } else FilledIconButton({ requestSubmit(false) }, enabled = canSubmit) {
-                        Icon(sendIcon, sendLabel)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
-            )
+        val measurer = rememberTextMeasurer()
+        val titleWidth = measurer.measure(title, MaterialTheme.typography.titleLarge).size.width
+        val labelWidth = measurer.measure(sendLabel, MaterialTheme.typography.labelLarge).size.width
+        // Reserve the icon targets, bar insets, button padding and icon before measuring the label.
+        val windowControl = canWindow && onToggleWindow != null
+        val quickActions = m3ComposeHeaderShowsQuickActions(composeWidthDp)
+        val titleDropdown = replyMode && form.reply != null && !usesReplyTabs
+        val hasDraft = scheduled == null && (source.mode == "draft" || state.savedCopy != null)
+        val fixed = 240.dp + if (windowControl) 48.dp else 0.dp + if (quickActions) 96.dp else 0.dp
+        val showText = m3ComposeShowsSendLabel(composeWidthDp) && with(LocalDensity.current) {
+            fixed + (titleWidth + labelWidth).toDp() <= maxWidth
         }
+        TopAppBar(
+            windowInsets = if (windowed) WindowInsets(0) else TopAppBarDefaults.windowInsets,
+            title = {
+                if (titleDropdown) {
+                    Box {
+                        TextButton(onClick = { replyMenu = true }, enabled = enabled,
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)) {
+                            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleLarge)
+                            Icon(Icons.Outlined.ArrowDropDown, tr("답장 방식 선택"))
+                        }
+                        DropdownMenu(replyMenu, { replyMenu = false }) {
+                            for (all in listOf(false, true)) {
+                                DropdownMenuItem(
+                                    text = { Text(if (all) tr("전체 답장") else tr("답장")) },
+                                    leadingIcon = { Icon(if (all) Icons.AutoMirrored.Outlined.ReplyAll
+                                        else Icons.AutoMirrored.Outlined.Reply, null) },
+                                    trailingIcon = { if (replyAll == all) Icon(Icons.Outlined.Check, null) },
+                                    onClick = {
+                                        replyMenu = false
+                                        val next = form.toggleReplyType(all)
+                                        state.edit(next)
+                                        copies = copies.reveal(next.cc.isNotBlank(), next.bcc.isNotBlank())
+                                    })
+                            }
+                        }
+                    }
+                } else Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            navigationIcon = { IconButton(::close, enabled = enabled && !state.autosaving) { Icon(Icons.Outlined.Close, tr("닫기")) } },
+            actions = {
+                if (windowControl) {
+                    BarIcon(
+                        if (windowed) Icons.Outlined.FullscreenExit else Icons.AutoMirrored.Outlined.OpenInNew,
+                        if (windowed) tr("전체 화면으로 복원") else tr("창 모드로 열기"),
+                        enabled && !state.busy
+                    ) { onToggleWindow?.invoke() }
+                }
+                if (mail != null && scheduled == null) {
+                    val canMinimize = (enabled && !state.autosaving) || state.autosaving || state.isDeliveryPending
+                    BarIcon(Icons.Outlined.Remove, tr("최소화"), canMinimize) { minimizeComposer() }
+                }
+                if (quickActions) {
+                    val priorityIcon = when (form.priority) {
+                        "high" -> Icons.Outlined.PriorityHigh
+                        "low" -> Icons.Outlined.ArrowDownward
+                        else -> Icons.Outlined.Flag
+                    }
+                    BarIcon(priorityIcon, tr("중요도"), enabled) { prioritySheet = true }
+                    BarIcon(Icons.Outlined.Schedule, tr("전송 예약"), enabled) { scheduling = true }
+                    if (hasDraft) {
+                        BarIcon(Icons.Outlined.Delete, tr("임시 메일 삭제"), enabled && !state.autosaving) {
+                            deleteDraftConfirm = true
+                        }
+                    }
+                }
+                IconButton({ overflow = true }, enabled = enabled && !state.busy) {
+                    Icon(Icons.Outlined.MoreVert, tr("더보기"))
+                }
+                if (showText) {
+                    Button({ requestSubmit(false) }, enabled = canSubmit,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                        Icon(sendIcon, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(sendLabel, maxLines = 1)
+                    }
+                } else FilledIconButton({ requestSubmit(false) }, enabled = canSubmit) {
+                    Icon(sendIcon, sendLabel)
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+        )
     }) { padding ->
         Box(Modifier.fillMaxSize()) {
         Column(Modifier.padding(padding).consumeWindowInsets(padding).imePadding().fillMaxSize()) {
@@ -1062,6 +1101,15 @@ fun ComposerScreen(
                 color = MaterialTheme.colorScheme.error, maxLines = 4, overflow = TextOverflow.Ellipsis)
             if (state.autosaveError.isNotBlank()) Text(state.autosaveError, Modifier.padding(16.dp, 6.dp),
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+            if (usesReplyTabs) {
+                M3ComposeReplyTabs(replyAll, enabled) { all ->
+                    val next = form.toggleReplyType(all)
+                    if (next != form) {
+                        state.edit(next)
+                        copies = copies.reveal(next.cc.isNotBlank(), next.bcc.isNotBlank())
+                    }
+                }
+            }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                 Box {
                     Row(Modifier.fillMaxWidth().clickable(enabled = enabled && options.isNotEmpty()) { fromMenu = true }
@@ -1073,39 +1121,51 @@ fun ComposerScreen(
                             Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                         Icon(Icons.Outlined.ArrowDropDown, tr("발신 계정 선택"))
                     }
-                    DropdownMenu(fromMenu, { fromMenu = false }) {
-                        options.forEach { sender ->
-                            DropdownMenuItem(text = { Text(sender.label) }, onClick = {
-                                fromMenu = false
-                                val next = form.from(sender)
-                                state.edit(next)
-                                if (next.cc.isNotEmpty() || next.bcc.isNotEmpty()) copies = true
-                            })
-                        }
+                    M3ComposeSenderMenu(fromMenu, options, form.sender, { fromMenu = false }) { sender ->
+                        fromMenu = false
+                        val next = form.from(sender)
+                        state.edit(next)
+                        copies = copies.reveal(next.cc.isNotBlank(), next.bcc.isNotBlank())
                     }
                 }
                 HorizontalDivider()
+                val toNext = when {
+                    copies.showCc -> ccFocus
+                    copies.showBcc -> bccFocus
+                    else -> subjectFocus
+                }
+                val copiesAction: (@Composable () -> Unit)? = if (copies.menuItems.isNotEmpty()) {
+                    {
+                        Box {
+                            IconButton({ ccBccMenu = true }, enabled = enabled) {
+                                Icon(Icons.Outlined.ExpandMore, tr("참조 및 숨은참조"))
+                            }
+                            M3ComposeCcBccMenu(ccBccMenu, copies, { ccBccMenu = false }) { field ->
+                                ccBccMenu = false
+                                copies = copies.open(field)
+                                focusCopy = field
+                            }
+                        }
+                    }
+                } else null
                 Recipient(api, tr("받는 사람"), form.to, enabled,
                     { raw, incoming -> updateRecipientField(RecipientKind.TO, raw, incoming) },
-                    focus = toFocus, next = if (copies) ccFocus else subjectFocus) {
-                    IconButton({ copies = !copies }) {
-                        if (copies) Icon(Icons.Outlined.ExpandLess, tr("참조 접기"))
-                        else Icon(Icons.Outlined.ExpandMore, tr("참조 및 숨은참조"))
-                    }
+                    focus = toFocus, next = toNext, trailing = copiesAction)
+                AnimatedVisibility(copies.showCc) {
+                    Recipient(api, tr("참조"), form.cc, enabled,
+                        { raw, incoming -> updateRecipientField(RecipientKind.CC, raw, incoming) },
+                        ccFocus, if (copies.showBcc) bccFocus else subjectFocus)
                 }
-                AnimatedVisibility(copies) {
-                    Column {
-                        Recipient(api, tr("참조"), form.cc, enabled,
-                            { raw, incoming -> updateRecipientField(RecipientKind.CC, raw, incoming) }, ccFocus, bccFocus)
-                        Recipient(api, tr("숨은참조"), form.bcc, enabled,
-                            { raw, incoming -> updateRecipientField(RecipientKind.BCC, raw, incoming) }, bccFocus, subjectFocus)
-                    }
+                AnimatedVisibility(copies.showBcc) {
+                    Recipient(api, tr("숨은참조"), form.bcc, enabled,
+                        { raw, incoming -> updateRecipientField(RecipientKind.BCC, raw, incoming) },
+                        bccFocus, subjectFocus)
                 }
-                if (!copies && (form.cc.isNotBlank() || form.bcc.isNotBlank())) {
-                    TextButton({ copies = true }, Modifier.padding(horizontal = 8.dp)) {
+                if ((!copies.showCc && form.cc.isNotBlank()) || (!copies.showBcc && form.bcc.isNotBlank())) {
+                    TextButton({ copies = copies.reveal(true, true) }, Modifier.padding(horizontal = 8.dp)) {
                         Text(listOfNotNull(
-                            form.cc.takeIf(String::isNotBlank)?.let { tr("참조 {1}명", recipientParts(it).count(String::isNotBlank)) },
-                            form.bcc.takeIf(String::isNotBlank)?.let { tr("숨은참조 {1}명", recipientParts(it).count(String::isNotBlank)) }
+                            form.cc.takeIf { !copies.showCc && it.isNotBlank() }?.let { tr("참조 {1}명", recipientParts(it).count(String::isNotBlank)) },
+                            form.bcc.takeIf { !copies.showBcc && it.isNotBlank() }?.let { tr("숨은참조 {1}명", recipientParts(it).count(String::isNotBlank)) }
                         ).joinToString(" · "))
                     }
                 }
@@ -1212,29 +1272,17 @@ fun ComposerScreen(
                         return@Row
                     }
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        BarIcon(Icons.Outlined.AttachFile, tr("파일 첨부"),
+                            enabled && (holdReady || scheduled == null) && !holdLost) {
+                            picker.launch(arrayOf("*/*"))
+                        }
                         if (!plaintext) IconToggleButton(formatting, { formatting = it }, enabled = enabled) {
                             Icon(Icons.Outlined.TextFormat, tr("서식"))
                         }
-                        BarIcon(Icons.Outlined.Schedule, tr("전송 예약"), enabled) { scheduling = true }
                         BarIcon(Icons.Outlined.Description, tr("템플릿 삽입"), enabled && !state.autosaving) {
                             templateSelection = cursor.selection
                         }
                         if (mail != null && !api.demo) BarIcon(Icons.Outlined.AutoAwesome, tr("AI 작성 도우미"), enabled) { writing = true }
-                        Box {
-                            val priority = when (form.priority) {
-                                "high" -> Icons.Outlined.PriorityHigh
-                                "low" -> Icons.Outlined.ArrowDownward
-                                else -> Icons.Outlined.Flag
-                            }
-                            BarIcon(priority, tr("중요도"), enabled) { priorities = true }
-                            DropdownMenu(priorities, { priorities = false }) {
-                                for ((key, label) in listOf("high" to tr("높음"), "normal" to tr("보통"), "low" to tr("낮음"))) {
-                                    DropdownMenuItem(text = { Text(label) }, trailingIcon = {
-                                        if (form.priority == key) Icon(Icons.Outlined.Check, null)
-                                    }, onClick = { state.edit(form.copy(priority = key)); priorities = false })
-                                }
-                            }
-                        }
                         if (form.sender?.hasSignature == true || form.editedSignature != null) {
                             Row(Modifier.clickable(enabled = enabled) { state.edit(form.copy(signature = !form.signature)) }
                                 .padding(horizontal = 8.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1261,6 +1309,37 @@ fun ComposerScreen(
             }
         }
         }
+    }
+    }
+    if (overflow) M3ComposeActionSheet(tr("더보기"), { overflow = false }) {
+        M3ComposeSheetAction(Icons.Outlined.Flag, tr("중요도"), enabled = enabled) {
+            overflow = false
+            prioritySheet = true
+        }
+        M3ComposeSheetAction(Icons.Outlined.Schedule, tr("전송 예약"), enabled = enabled) {
+            overflow = false
+            scheduling = true
+        }
+        M3ComposeSheetAction(Icons.Outlined.Description, tr("템플릿 삽입"), enabled = enabled && !state.autosaving) {
+            overflow = false
+            templateSelection = cursor.selection
+        }
+        if (mail != null && !api.demo) M3ComposeSheetAction(Icons.Outlined.AutoAwesome, tr("AI 작성 도우미"), enabled = enabled) {
+            overflow = false
+            writing = true
+        }
+        if (scheduled == null && (source.mode == "draft" || state.savedCopy != null)) {
+            M3ComposeSheetAction(Icons.Outlined.Delete, tr("임시 메일 삭제"),
+                enabled = enabled && !state.autosaving, danger = true) {
+                overflow = false
+                deleteDraftConfirm = true
+            }
+        }
+        M3ComposeSheetAction(Icons.Outlined.Close, tr("취소")) { overflow = false }
+    }
+    if (prioritySheet) M3ComposePrioritySheet(form.priority, enabled, { prioritySheet = false }) { key ->
+        prioritySheet = false
+        state.edit(form.copy(priority = key))
     }
     if (scheduling) SchedulePicker({ scheduling = false }) { state.schedule(it); scheduling = false }
     if (discard) AlertDialog(

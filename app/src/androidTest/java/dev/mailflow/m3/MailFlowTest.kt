@@ -313,7 +313,7 @@ class MailFlowTest {
         ui.waitUntil(5000) { ui.onAllNodesWithText("design@example.invalid").fetchSemanticsNodes().isNotEmpty() }
         ui.onAllNodes(hasSetTextAction())[1].performTextInput("Sample delivery")
         ui.onAllNodes(hasSetTextAction())[2].performTextInput("New text")
-        text("데모 보내기").performClick()
+        ui.onNode(hasText("데모 보내기") or hasContentDescription("데모 보내기")).assertIsDisplayed().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("탐색 메뉴").fetchSemanticsNodes().isNotEmpty() }
         action("탐색 메뉴")
         text("보낸편지함").performClick()

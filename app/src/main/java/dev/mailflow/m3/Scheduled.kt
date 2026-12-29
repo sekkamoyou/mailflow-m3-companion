@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,6 +26,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -92,7 +94,7 @@ private fun scheduledFlatIndex(groups: ScheduledGroups, id: String, moreSent: Bo
 // Presets and custom date/time, in this device's zone. The server re-checks the chosen instant
 // against its own clock (routes/scheduled.js checkSendAt) and carries serverNow when it refuses.
 @Composable
-fun SchedulePicker(close: () -> Unit, choose: (Instant) -> Unit) {
+fun SchedulePicker(close: () -> Unit, title: String? = null, choose: (Instant) -> Unit) {
     val zone = remember { ZoneId.systemDefault() }
     val locale = AppLanguage.locale
     val now = remember { Instant.now() }
@@ -106,16 +108,93 @@ fun SchedulePicker(close: () -> Unit, choose: (Instant) -> Unit) {
     val bounds = remember(now, zone) { scheduleDateBounds(now, zone) }
     val chosen = if (custom) resolveScheduleCustom(date, timeState.hour, timeState.minute, zone) else null
     val problem = if (custom) scheduleTimeProblem(chosen, Instant.now()) else null
+    val useSheet = m3SchedulePickerUsesSheet(LocalConfiguration.current.screenWidthDp.toFloat())
+    val pickerTitle = title?.takeIf { it.isNotBlank() } ?: tr("나중에 보내기")
 
-    if (!custom) {
+    fun submit() {
+        val at = chosen
+        if (at != null && problem == null) {
+            custom = false
+            choose(at)
+        }
+    }
+
+    fun guardKeys(event: androidx.compose.ui.input.key.KeyEvent): Boolean {
+        if (event.type != KeyEventType.KeyDown) return false
+        if (!isComposerSendShortcut(event.nativeKeyEvent) && !isScheduleSendShortcut(event.nativeKeyEvent)) return false
+        if (custom && !event.nativeKeyEvent.isShiftPressed) submit()
+        return true
+    }
+
+    val fields: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ListItem(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .clickable(role = Role.Button) { dateDialog = true },
+                headlineContent = {
+                    Text(tr("날짜"), style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                },
+                supportingContent = {
+                    Text(scheduleDateText(date, locale), style = MaterialTheme.typography.bodyLarge)
+                },
+                colors = ListItemDefaults.colors(containerColor = Color.Transparent)
+            )
+            Text(tr("시간"), style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp))
+            TimeInput(state = timeState)
+            val status = if (problem != null) sendTimeProblemText(problem)
+            else chosen?.let { tr("{1}에 보냄", formatSendAt(it, zone, locale, Instant.now())) }.orEmpty()
+            Text(status, style = MaterialTheme.typography.bodyMedium,
+                color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp))
+            Text(tr("시간대: {1}", zone.id), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp))
+        }
+    }
+
+    if (useSheet) {
+        M3SchedulePickerSheet(
+            title = pickerTitle,
+            onDismiss = close,
+            modifier = Modifier.onPreviewKeyEvent(::guardKeys)
+        ) {
+            if (!custom) {
+                for (preset in presets) {
+                    M3ScheduleSheetRow(
+                        label = preset.label,
+                        icon = Icons.Outlined.Schedule,
+                        detail = formatSendAt(preset.at, zone, locale, now),
+                        onClick = { choose(preset.at) }
+                    )
+                }
+                M3ScheduleSheetRow(
+                    label = tr("날짜 및 시간 선택"),
+                    icon = Icons.Outlined.CalendarMonth,
+                    onClick = { custom = true }
+                )
+            } else {
+                M3ScheduleSheetRow(
+                    label = tr("뒤로"),
+                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    onClick = { custom = false }
+                )
+                fields()
+                Button(
+                    onClick = { submit() },
+                    enabled = problem == null && chosen != null,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp)
+                ) { Text(tr("예약 전송")) }
+            }
+            M3ScheduleSheetRow(label = tr("취소"), onClick = close)
+        }
+    } else if (!custom) {
         AlertDialog(
-            modifier = Modifier.onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown &&
-                    (isComposerSendShortcut(event.nativeKeyEvent) || isScheduleSendShortcut(event.nativeKeyEvent))) true
-                else false
-            },
+            modifier = Modifier.onPreviewKeyEvent(::guardKeys),
             onDismissRequest = close,
-            title = { Text(tr("나중에 보내기")) },
+            title = { Text(pickerTitle) },
             text = {
                 Column(
                     Modifier.fillMaxWidth().heightIn(max = 420.dp)
@@ -148,52 +227,16 @@ fun SchedulePicker(close: () -> Unit, choose: (Instant) -> Unit) {
         )
     } else {
         AlertDialog(
-            modifier = Modifier.onPreviewKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown && (isComposerSendShortcut(event.nativeKeyEvent) || isScheduleSendShortcut(event.nativeKeyEvent))) {
-                    if (!event.nativeKeyEvent.isShiftPressed && problem == null && chosen != null) choose(chosen)
-                    true
-                } else false
-            },
+            modifier = Modifier.onPreviewKeyEvent(::guardKeys),
             onDismissRequest = { custom = false },
             title = { Text(tr("날짜 및 시간 선택")) },
             text = {
                 Column(
                     Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ListItem(
-                        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { dateDialog = true },
-                        headlineContent = {
-                            Text(tr("날짜"), style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        },
-                        supportingContent = {
-                            Text(scheduleDateText(date, locale), style = MaterialTheme.typography.bodyLarge)
-                        },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                    Text(tr("시간"), style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp))
-                    TimeInput(state = timeState)
-                    val status = if (problem != null) sendTimeProblemText(problem)
-                    else chosen?.let { tr("{1}에 보냄", formatSendAt(it, zone, locale, Instant.now())) }.orEmpty()
-                    Text(status, style = MaterialTheme.typography.bodyMedium,
-                        color = if (problem != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp))
-                    Text(tr("시간대: {1}", zone.id), style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp))
-                }
+                ) { fields() }
             },
             confirmButton = {
-                TextButton({
-                    val at = chosen
-                    if (at != null && problem == null) {
-                        custom = false
-                        choose(at)
-                    }
-                }, enabled = problem == null) { Text(tr("예약 전송")) }
+                TextButton({ submit() }, enabled = problem == null) { Text(tr("예약 전송")) }
             },
             dismissButton = { TextButton({ custom = false }) { Text(tr("뒤로")) } }
         )
@@ -729,7 +772,7 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
     }
 
     timingRow?.let { row ->
-        SchedulePicker({ timingRow = null }) { chosen ->
+        SchedulePicker({ timingRow = null }, title = tr("다시 예약")) { chosen ->
             timingRow = null
             val needsConfirm = needsSendConfirmation(row)
             ask = ScheduledAsk(
@@ -882,12 +925,12 @@ private fun ScheduledRowCard(
                 }
                 if (busy) CircularProgressIndicator(Modifier.padding(start = 4.dp).size(18.dp), strokeWidth = 2.dp)
                 if (onPreview != null) {
-                    IconButton(onPreview, enabled = !busy, modifier = Modifier.size(36.dp)) {
+                    IconButton(onPreview, enabled = !busy) {
                         Icon(Icons.Outlined.Visibility, tr("내용 보기"))
                     }
                 }
                 Box {
-                    IconButton({ onMenuChange(true) }, enabled = !busy, modifier = Modifier.size(36.dp)) {
+                    IconButton({ onMenuChange(true) }, enabled = !busy) {
                         Icon(Icons.Outlined.MoreVert, tr("추가 작업"))
                     }
                     DropdownMenu(menuOpen, { onMenuChange(false) }) {

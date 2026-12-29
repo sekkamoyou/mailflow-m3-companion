@@ -1,0 +1,110 @@
+package dev.mailflow.m3
+
+import android.content.res.Configuration
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import java.time.Instant
+
+class M3SchedulePickerComposeTest {
+    @get:Rule val ui = createComposeRule()
+
+    private fun setPicker(widthDp: Int, title: String? = null, close: () -> Unit = {}, choose: (Instant) -> Unit = {}) {
+        ui.setContent {
+            MaterialExpressiveTheme {
+                CompositionLocalProvider(
+                    LocalConfiguration provides Configuration().apply {
+                        screenWidthDp = widthDp
+                        screenHeightDp = 800
+                        densityDpi = 320
+                        orientation = Configuration.ORIENTATION_PORTRAIT
+                    }
+                ) {
+                    SchedulePicker(close = close, title = title, choose = choose)
+                }
+            }
+        }
+    }
+
+    @Test fun phonePickerIsAModalSheetWithBackAndCancel() {
+        var chosen: Instant? = null
+        setPicker(360) { chosen = it }
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("나중에 보내기").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("날짜 및 시간 선택").assertIsDisplayed()
+        ui.onNodeWithText("날짜 및 시간 선택").performClick()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("뒤로").fetchSemanticsNodes().isNotEmpty()
+        }
+        // The phone sheet keeps its header while picking, as the web SendLaterSheet does.
+        ui.onNodeWithText("나중에 보내기").assertIsDisplayed()
+        ui.onNodeWithText("뒤로").assertIsDisplayed()
+        ui.onNodeWithText("예약 전송").assertIsDisplayed()
+        ui.onNodeWithText("취소").assertIsDisplayed()
+        ui.onNodeWithText("날짜").assertIsDisplayed()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("시간", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(ui.onAllNodesWithText("시간대:", substring = true).fetchSemanticsNodes().isNotEmpty())
+
+        ui.onNodeWithText("뒤로").performClick()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("날짜 및 시간 선택").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("예약 전송").assertDoesNotExist()
+        ui.onNodeWithText("내일 오후").performScrollTo().performClick()
+        ui.runOnIdle { assertNotNull(chosen) }
+    }
+
+    @Test fun phonePickerCancelClosesTheSheet() {
+        var closed = 0
+        setPicker(360, close = { closed++ })
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("취소").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("취소").performClick()
+        ui.runOnIdle { assertEquals(1, closed) }
+    }
+
+    @Test fun largeScreenPickerKeepsDialogFlow() {
+        var closed = 0
+        setPicker(1024, title = "다시 예약", close = { closed++ })
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("다시 예약").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("다시 예약").assertIsDisplayed()
+        ui.onNodeWithText("날짜 및 시간 선택").performClick()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("뒤로").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("다시 예약").assertDoesNotExist()
+        ui.onNodeWithText("예약 전송").assertIsDisplayed()
+        ui.onNodeWithText("취소").assertDoesNotExist()
+        ui.onNodeWithText("뒤로").performClick()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("다시 예약").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("취소").performClick()
+        ui.runOnIdle { assertEquals(1, closed) }
+    }
+
+    @Test fun rescheduleSheetKeepsItsOwnTitleWhilePicking() {
+        setPicker(360, title = "다시 예약")
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("다시 예약").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("날짜 및 시간 선택").performClick()
+        ui.waitUntil(5000) {
+            ui.onAllNodesWithText("뒤로").fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.onNodeWithText("다시 예약").assertIsDisplayed()
+    }
+}
