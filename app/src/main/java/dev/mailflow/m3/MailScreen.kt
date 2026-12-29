@@ -239,6 +239,14 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                                             pinned = true, controller = dragController,
                                             modifier = Modifier.weight(1f).fillMaxWidth()
                                         )
+                                        NavigationDrawerItem(
+                                            label = { Text(mail.user.str("displayName").ifBlank { mail.user.str("username") },
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                            selected = false, onClick = { switching = true },
+                                            icon = { ProfileBadge(mail) },
+                                            badge = { Icon(Icons.Outlined.ExpandMore, tr("계정 전환")) },
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                        )
                                     }
                                 }
                                 InboxLeftPaneResizeHandle(

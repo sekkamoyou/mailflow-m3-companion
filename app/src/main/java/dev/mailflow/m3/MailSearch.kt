@@ -240,7 +240,7 @@ internal fun GlobalMailSearch(
 }
 
 @Composable
-private fun ProfileBadge(mail: Mailbox) {
+internal fun ProfileBadge(mail: Mailbox) {
     val selected = mail.accounts.find { it.id == mail.query.account }
     val label = selected?.str("name") ?: mail.user.str("displayName").ifBlank { mail.user.str("username") }
     Surface(Modifier.size(34.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primary) {

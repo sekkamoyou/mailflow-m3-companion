@@ -626,13 +626,32 @@ internal fun InboxSidebarContent(
             item(tr("설정"), Icons.Outlined.Settings) { mail.page = Page.SETTINGS }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
         }
-        item(tr("모든 받은편지함"), Icons.Outlined.AllInbox, view.account.isEmpty() && view.folder == "INBOX" &&
-            view.search.isEmpty(), mail.counts.optInt("total")) { mail.navigate(MailQuery()) }
-        item(tr("별표편지함"), Icons.Outlined.StarOutline, view.search == "is:starred") { mail.navigate(MailQuery(search = "is:starred")) }
-        listOf("Snoozed" to Icons.Outlined.Schedule, "role:sent" to Icons.AutoMirrored.Outlined.Send,
-            "role:drafts" to Icons.Outlined.Drafts, "role:archive" to Icons.Outlined.Archive).forEach { (path, icon) ->
-            item(folderName(path), icon, view.account.isEmpty() && view.folder == path,
-                if (path == "Snoozed") mail.counts.optInt("snoozed") else 0) { mail.navigate(MailQuery(folder = path)) }
+        val activeAccounts = mail.accounts.filter { it.optBoolean("enabled", true) }
+        var shortcuts by rememberSaveable { mutableStateOf(false) }
+        val showShortcuts = !pinned || shortcuts
+        val showUnified = showShortcuts || activeAccounts.size >= 2
+        if (showUnified) item(tr("모든 받은편지함"), Icons.Outlined.AllInbox, view.account.isEmpty() &&
+            view.folder == "INBOX" && view.search.isEmpty(), mail.counts.optInt("total")) {
+            mail.navigate(MailQuery())
+        }
+        if (showShortcuts || view.search == "is:starred") {
+            item(tr("별표편지함"), Icons.Outlined.StarOutline, view.search == "is:starred") {
+                mail.navigate(MailQuery(search = "is:starred"))
+            }
+        }
+        val snoozed = mail.counts.optInt("snoozed")
+        if (showShortcuts || snoozed > 0 || view.folder == "Snoozed") {
+            item(folderName("Snoozed"), Icons.Outlined.Schedule,
+                view.account.isEmpty() && view.folder == "Snoozed", snoozed) {
+                mail.navigate(MailQuery(folder = "Snoozed"))
+            }
+        }
+        listOf("role:sent" to Icons.AutoMirrored.Outlined.Send, "role:drafts" to Icons.Outlined.Drafts,
+            "role:archive" to Icons.Outlined.Archive).forEach { (path, icon) ->
+            if (showShortcuts || view.folder == path)
+                item(folderName(path), icon, view.account.isEmpty() && view.folder == path) {
+                    mail.navigate(MailQuery(folder = path))
+                }
         }
         val scheduled = scheduledSidebarCounts(mail)
         val pendingScheduled = scheduled?.pending ?: 0
@@ -641,7 +660,7 @@ internal fun InboxSidebarContent(
             if (attentionScheduled > 0) scheduledAttentionLabel(attentionScheduled) else null,
             if (pendingScheduled > 0) scheduledPendingLabel(pendingScheduled) else null
         ).joinToString(", ")
-        NavigationDrawerItem(
+        if (showShortcuts || pendingScheduled > 0 || attentionScheduled > 0) NavigationDrawerItem(
             label = { Text(tr("예약 메일함"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             selected = false,
             icon = { Icon(Icons.AutoMirrored.Outlined.ScheduleSend, null) },
@@ -672,6 +691,24 @@ internal fun InboxSidebarContent(
                 mail.page = Page.SCHEDULED
             }
         )
+        if (pinned) {
+            favoriteFolders(mail).forEach { favorite ->
+                val accountId = favorite.str("accountId")
+                val path = favorite.str("path")
+                item(favorite.str("label").ifBlank { folderName(path) }, Icons.Outlined.BookmarkBorder,
+                    view.account == accountId && view.folder == path) { mail.navigate(MailQuery(accountId, path)) }
+            }
+            activeAccounts.forEach { account ->
+                key(account.id) {
+                    InboxAccountSection(mail, account, controller, close)
+                }
+            }
+            item(if (shortcuts) tr("접기") else tr("더보기"),
+                if (shortcuts) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore) {
+                shortcuts = !shortcuts
+            }
+            if (!shortcuts) return@Column
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -692,17 +729,19 @@ internal fun InboxSidebarContent(
             )
         }
         HorizontalDivider(Modifier.padding(vertical = 12.dp))
-        mail.accounts.filter { it.optBoolean("enabled", true) }.forEach { account ->
-            key(account.id) {
-                InboxAccountSection(mail, account, controller, close)
+        if (!pinned) {
+            activeAccounts.forEach { account ->
+                key(account.id) {
+                    InboxAccountSection(mail, account, controller, close)
+                }
             }
-        }
-        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-        favoriteFolders(mail).forEach { favorite ->
-            val accountId = favorite.str("accountId")
-            val path = favorite.str("path")
-            item(favorite.str("label").ifBlank { folderName(path) }, Icons.Outlined.BookmarkBorder,
-                view.account == accountId && view.folder == path) { mail.navigate(MailQuery(accountId, path)) }
+            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            favoriteFolders(mail).forEach { favorite ->
+                val accountId = favorite.str("accountId")
+                val path = favorite.str("path")
+                item(favorite.str("label").ifBlank { folderName(path) }, Icons.Outlined.BookmarkBorder,
+                    view.account == accountId && view.folder == path) { mail.navigate(MailQuery(accountId, path)) }
+            }
         }
         if (mail.pluginActive("gtd")) item(tr("업무 정리"), Icons.Outlined.TaskAlt) { mail.page = Page.GTD }
         item(tr("폴더 관리"), Icons.Outlined.FolderOpen) { mail.page = Page.FOLDERS }
