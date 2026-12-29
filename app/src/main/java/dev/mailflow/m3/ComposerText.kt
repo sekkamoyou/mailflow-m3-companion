@@ -12,10 +12,10 @@ import java.net.URLDecoder
 
 internal enum class Format {
     BOLD, ITALIC, UNDERLINE, STRIKE, LINK, IMAGE, TABLE, COLOR, HIGHLIGHT, SIZE, FONT, ALIGN,
-    HEADING, CODE, CODEBLOCK, RULE
+    HEADING, CODE, CODEBLOCK, RULE, DIRECTION
 }
 
-internal val BLOCK_FORMATS = setOf(Format.ALIGN, Format.HEADING, Format.CODEBLOCK)
+internal val BLOCK_FORMATS = setOf(Format.ALIGN, Format.HEADING, Format.CODEBLOCK, Format.DIRECTION)
 
 internal data class Mark(
     val start: Int, val end: Int, val kind: Format, val value: String = "",
@@ -149,7 +149,7 @@ private val imageProxy = Regex("""(?:https?://[^/\s]+)?/api/mail/messages/[0-9a-
 private val dataImage = Regex("""^data:image/(png|jpeg|gif|webp);base64,""", RegexOption.IGNORE_CASE)
 private val supported = Safelist.relaxed()
     .addTags("s", "del", "u", "center", "font", "hr")
-    .addAttributes(":all", "style")
+    .addAttributes(":all", "style", "dir")
     .addAttributes("img", "width", "height", "alt")
     .addAttributes("table", "cellspacing", "cellpadding", "border")
     .addProtocols("img", "src", "data")
@@ -219,6 +219,10 @@ internal fun composeDom(html: String): Element {
             val allowed = styles(e)
             if (allowed.isEmpty()) e.removeAttr("style")
             else e.attr("style", allowed.entries.joinToString(";") { "${it.key}:${it.value}" })
+        }
+        if (e.hasAttr("dir")) {
+            val direction = normalizeDirection(e.attr("dir"))
+            if (direction == null) e.removeAttr("dir") else e.attr("dir", direction)
         }
         if (e.normalName() == "img") {
             val ref = e.attr("src")
@@ -305,7 +309,8 @@ internal data class MailDocument(
     }
 
     fun active(start: Int, end: Int): Set<Format> = marks.filter {
-        it.start <= start && it.end >= end && (start != end || start > it.start)
+        it.start <= start && it.end >= end && (start != end || start > it.start ||
+            it.kind == Format.DIRECTION && it.start == start && it.end == end)
     }.mapTo(mutableSetOf()) { it.kind }
 
     fun clearMark(kind: Format, start: Int, end: Int): MailDocument {
@@ -376,6 +381,9 @@ internal data class MailDocument(
         var newEnd = next.length
         while (oldEnd > start && newEnd > start && text[oldEnd - 1] == next[newEnd - 1]) { oldEnd--; newEnd-- }
         val added = next.substring(start, newEnd)
+        val carriedDirection = if ('\n' in added && marks.any { it.kind == Format.DIRECTION }) {
+            directionAt(start.coerceIn(0, text.length))
+        } else ""
         if (marks.isEmpty() && formats.isNullOrEmpty() && pending.isEmpty()) {
             val plain = MailDocument(next)
             return applyTypedRules(plain, start + added.length, added)
@@ -395,7 +403,7 @@ internal data class MailDocument(
                     val value = pending[kind] ?: found?.value ?: return@mapNotNull null
                     if (kind == Format.LINK && !safeMailLink(value)) null else Mark(0, added.length, kind, value)
                 }
-                Format.HEADING, Format.ALIGN, Format.CODEBLOCK -> {
+                Format.HEADING, Format.ALIGN, Format.CODEBLOCK, Format.DIRECTION -> {
                     if (kind != Format.CODEBLOCK && hasNewline) null
                     else {
                         val found = marks.find { it.kind == kind && start in it.start..it.end }
@@ -407,7 +415,11 @@ internal data class MailDocument(
             }
         }
         val base = replace(start, oldEnd, MailDocument(added, spans))
-        return if (added.isNotEmpty()) applyTypedRules(base, start + added.length, added) else base
+        var result = if (added.isNotEmpty()) applyTypedRules(base, start + added.length, added) else base
+        if (carriedDirection.isNotEmpty() && '\n' in added) {
+            result = result.carryDirectionAfterNewlines(start, added, carriedDirection)
+        }
+        return result
     }
 
     private fun applyTypedRules(doc: MailDocument, caret: Int, added: String): MailDocument {
@@ -511,6 +523,7 @@ internal data class MailDocument(
 
     // Toggles a line-level format on every line touched by the selection.
     fun block(kind: Format, start: Int, end: Int, value: String = ""): MailDocument {
+        if (kind == Format.DIRECTION) return setDirection(start, end, value)
         val from = start.coerceIn(0, text.length)
         val to = end.coerceIn(from, text.length)
         val lineStart = text.lastIndexOf('\n', from - 1) + 1
@@ -554,7 +567,8 @@ internal data class MailDocument(
         val lines = text.split('\n')
         data class Line(
             val raw: String, val html: String, val listIndent: Int?, val ordered: Boolean,
-            val heading: String?, val align: String?, val quote: Boolean, val code: Boolean, val rule: Boolean
+            val heading: String?, val align: String?, val quote: Boolean, val code: Boolean, val rule: Boolean,
+            val direction: String?
         )
         val infos = ArrayList<Line>()
         var offset = 0
@@ -565,6 +579,10 @@ internal data class MailDocument(
             val prefixLength = (match?.value?.length ?: 0) + if (quotePrefix) 2 else 0
             val heading = marks.find { it.kind == Format.HEADING && it.start < end && it.end > offset }?.value
             val align = marks.find { it.kind == Format.ALIGN && it.start < end && it.end > offset }?.value
+            val direction = normalizeDirection(marks.find { mark ->
+                mark.kind == Format.DIRECTION && if (end > offset) mark.start < end && mark.end > offset
+                else mark.start == offset && mark.end == offset
+            }?.value)
             val quote = quotePrefix
             val code = marks.any { it.kind == Format.CODEBLOCK && it.start < end && it.end > offset }
             val rule = marks.any { it.kind == Format.RULE && it.start <= offset && it.end >= end && it.start < end }
@@ -590,7 +608,7 @@ internal data class MailDocument(
                 }
             }
             infos.add(Line(raw, html.toString(), match?.groupValues?.get(1)?.length?.div(2) ?: if (match != null) 0 else null,
-                match?.groupValues?.get(2)?.firstOrNull()?.isDigit() == true, heading, align, quote, code, rule))
+                match?.groupValues?.get(2)?.firstOrNull()?.isDigit() == true, heading, align, quote, code, rule, direction))
             offset = end + 1
         }
         var i = 0
@@ -608,17 +626,25 @@ internal data class MailDocument(
                 continue
             }
             if (line.listIndent != null) {
-                data class Item(val depth: Int, val ordered: Boolean, val html: String)
+                data class Item(val depth: Int, val ordered: Boolean, val html: String, val direction: String?)
                 val items = mutableListOf<Item>()
                 while (i < infos.size && infos[i].listIndent != null) {
                     val row = infos[i]
                     val wrapped = if (row.align != null) "<div style=\"text-align:${htmlText(row.align)}\">${row.html}</div>" else row.html
-                    items.add(Item(row.listIndent ?: 0, row.ordered, wrapped))
+                    items.add(Item(row.listIndent ?: 0, row.ordered, wrapped, row.direction))
                     i++
                 }
                 fun render(start: Int, depth: Int, ordered: Boolean): Pair<String, Int> {
                     val tag = if (ordered) "ol" else "ul"
-                    val sb = StringBuilder("<$tag>")
+                    var probe = start
+                    var listDirection: String? = null
+                    while (probe < items.size && items[probe].depth == depth && items[probe].ordered == ordered) {
+                        if (listDirection == null) listDirection = items[probe].direction
+                        probe++
+                        while (probe < items.size && items[probe].depth > depth) probe++
+                    }
+                    val dirAttr = listDirection?.let { " dir=\"$it\"" }.orEmpty()
+                    val sb = StringBuilder("<$tag$dirAttr>")
                     var index = start
                     while (index < items.size && items[index].depth == depth && items[index].ordered == ordered) {
                         sb.append("<li>").append(items[index].html)
@@ -654,14 +680,20 @@ internal data class MailDocument(
             if (line.heading != null) {
                 val level = line.heading.toIntOrNull()?.coerceIn(1, 6) ?: 1
                 val align = line.align?.let { " style=\"text-align:${htmlText(it)}\"" }.orEmpty()
-                out.append("<h$level$align>").append(line.html).append("</h$level>")
+                val direction = line.direction?.let { " dir=\"$it\"" }.orEmpty()
+                out.append("<h$level$align$direction>").append(line.html).append("</h$level>")
                 i++
                 continue
             }
-            if (line.align != null) out.append("<div style=\"text-align:${htmlText(line.align)}\">")
-            out.append(line.html)
-            if (line.align != null) out.append("</div>")
-            if (i < infos.lastIndex && line.align == null) out.append("<br>")
+            if (line.direction != null) {
+                val align = line.align?.let { " style=\"text-align:${htmlText(it)}\"" }.orEmpty()
+                out.append("<p$align dir=\"${line.direction}\">").append(line.html).append("</p>")
+            } else {
+                if (line.align != null) out.append("<div style=\"text-align:${htmlText(line.align)}\">")
+                out.append(line.html)
+                if (line.align != null) out.append("</div>")
+            }
+            if (i < infos.lastIndex && line.align == null && line.direction == null) out.append("<br>")
             i++
         }
         return out.toString()
@@ -688,7 +720,8 @@ internal data class MailDocument(
                 Format.HIGHLIGHT -> "<span style=\"background-color:${htmlText(m.value)}\">$value</span>"
                 Format.SIZE -> "<span style=\"font-size:${htmlText(m.value)}\">$value</span>"
                 Format.FONT -> "<span style=\"font-family:${htmlText(m.value)}\">$value</span>"
-                Format.IMAGE, Format.TABLE, Format.ALIGN, Format.HEADING, Format.CODEBLOCK, Format.RULE -> value
+                Format.IMAGE, Format.TABLE, Format.ALIGN, Format.HEADING, Format.CODEBLOCK, Format.RULE,
+                Format.DIRECTION -> value
             }
         }
         return value
@@ -709,11 +742,12 @@ internal data class MailDocument(
             val text = StringBuilder()
             val spans = mutableListOf<Mark>()
             fun line() { if (text.isNotEmpty() && text.last() != '\n') text.append('\n') }
-            fun read(node: Node, depth: Int) {
+            fun read(node: Node, depth: Int, inheritedDirection: String? = null) {
                 require(depth < 256) { tr("편집할 수 없는 중첩 구조입니다. 원본을 확인하세요.") }
                 if (node is TextNode) text.append(node.wholeText)
                 if (node !is Element) return
                 val tag = node.normalName()
+                val activeDirection = normalizeDirection(node.attr("dir")) ?: inheritedDirection
                 if (tag == "br") { text.append('\n'); return }
                 if (tag == "hr") {
                     line(); val start = text.length; text.append("───"); spans.add(Mark(start, text.length, Format.RULE)); line(); return
@@ -741,7 +775,7 @@ internal data class MailDocument(
                 if (node.isBlock) line()
                 if (tag == "blockquote") {
                     val start = text.length
-                    node.childNodes().forEach { read(it, depth + 1) }
+                    node.childNodes().forEach { read(it, depth + 1, activeDirection) }
                     var end = text.length
                     var trailingNewline = false
                     if (end > start && text[end - 1] == '\n') { end--; trailingNewline = true }
@@ -768,6 +802,7 @@ internal data class MailDocument(
                     if (node.isBlock) line()
                     return
                 }
+                val itemLineStart = if (tag == "li") text.length else -1
                 if (tag == "li") {
                     val index = node.elementSiblingIndex() + 1
                     val listDepth = node.parents().count { it.normalName() in listTags }
@@ -775,7 +810,7 @@ internal data class MailDocument(
                     text.append(if (node.parent()?.normalName() == "ol") "$index. " else "• ")
                 }
                 val start = text.length
-                node.childNodes().forEach { read(it, depth + 1) }
+                node.childNodes().forEach { read(it, depth + 1, activeDirection) }
                 val kind = when (tag) {
                     "b", "strong", "th" -> Format.BOLD
                     "i", "em" -> Format.ITALIC
@@ -808,9 +843,24 @@ internal data class MailDocument(
                     }
                     if (style != null) spans.add(Mark(start, text.length, style, value))
                 }
+                if (start < text.length && activeDirection != null) {
+                    val blockDirection = tag == "p" || tag in headingTags ||
+                        (tag == "div" && node.children().none { it.isBlock })
+                    if (blockDirection) spans.add(Mark(start, text.length, Format.DIRECTION, activeDirection))
+                }
+                if (tag == "li" && itemLineStart >= 0) {
+                    val lineEnd = text.indexOf('\n', itemLineStart).let { if (it < 0) text.length else it }
+                    val listDirection = activeDirection ?: spans.find {
+                        it.kind == Format.DIRECTION && it.start >= start && it.end <= text.length
+                    }?.value
+                    if (listDirection != null) {
+                        spans.removeAll { it.kind == Format.DIRECTION && it.start < lineEnd && it.end > itemLineStart }
+                        spans.add(Mark(itemLineStart, lineEnd, Format.DIRECTION, listDirection))
+                    }
+                }
                 if (node.isBlock) line()
             }
-            root.childNodes().forEach { read(it, 0) }
+            root.childNodes().forEach { read(it, 0, normalizeDirection(root.attr("dir"))) }
             val result = text.toString().removeSuffix("\n")
             return MailDocument(result, spans.mapNotNull { m -> if (m.start < result.length) m.copy(end = minOf(result.length, m.end)) else null },
                 root.html(), simplified = root.selectFirst("table") != null,

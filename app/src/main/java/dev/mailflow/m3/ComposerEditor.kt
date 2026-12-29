@@ -152,6 +152,12 @@ internal fun MailDocument.visual(
                 addStyle(ParagraphStyle(textAlign = alignment), mark.start.coerceAtLeast(0), mark.end.coerceAtMost(length))
                 continue
             }
+            Format.DIRECTION -> {
+                directionTextDirection(mark.value)?.let { direction ->
+                    addStyle(ParagraphStyle(textDirection = direction), mark.start.coerceAtLeast(0), mark.end.coerceAtMost(length))
+                }
+                continue
+            }
         }
         if (mark.end > mark.start) addStyle(style, mark.start.coerceAtLeast(0), mark.end.coerceAtMost(length))
     }
@@ -275,6 +281,7 @@ internal fun FormattingBar(
             ?.value.orEmpty()
     val currentHeading = lineMarkValue(Format.HEADING)
     val currentAlign = lineMarkValue(Format.ALIGN)
+    val currentDirection = document.directionAt(start)
     val quoteActive = document.text.substring(lineStart, lineEnd).split('\n').any { it.startsWith("> ") }
     val codeBlockActive = document.marks.any { it.kind == Format.CODEBLOCK && it.end > lineStart && it.start < maxOf(lineEnd, lineStart + 1) }
 
@@ -376,6 +383,11 @@ internal fun FormattingBar(
         change(document.block(kind, start, end, value))
         styles = false
     }
+    fun applyDirection(value: String) {
+        release()
+        val next = document.setDirection(start, end, value)
+        if (next != document) change(next)
+    }
     fun toggleQuote() {
         release()
         val next = document.quote(start, end)
@@ -436,7 +448,7 @@ internal fun FormattingBar(
     }
 
     val focusOrder = listOf(
-        "bold", "italic", "underline", "strike", "styles", "heading", "quote", "code", "codeblock", "rule",
+        "bold", "italic", "underline", "strike", "styles", "heading", "ltr", "rtl", "quote", "code", "codeblock", "rule",
         "link", "emoji", "image", "paste", "table", "source",
         "bullet", "ordered", "outdent", "indent", "clear", "undo", "redo"
     )
@@ -500,6 +512,8 @@ internal fun FormattingBar(
                 ToolIcon("strike", Icons.Outlined.StrikethroughS, tr("취소선"), selected = Format.STRIKE in active) { toggle(Format.STRIKE, Icons.Outlined.StrikethroughS, tr("취소선")) }
                 ToolIcon("styles", Icons.Outlined.FormatColorText, tr("글꼴 및 정렬")) { savedRange = cursor.selection; styles = true }
                 ToolIcon("heading", Icons.Outlined.Title, tr("문단 스타일")) { savedRange = cursor.selection; styles = true }
+                ToolIcon("ltr", Icons.Outlined.FormatTextdirectionLToR, tr("왼쪽에서 오른쪽으로"), selected = currentDirection == "ltr") { applyDirection("ltr") }
+                ToolIcon("rtl", Icons.Outlined.FormatTextdirectionRToL, tr("오른쪽에서 왼쪽으로"), selected = currentDirection == "rtl") { applyDirection("rtl") }
                 ToolIcon("quote", Icons.Outlined.FormatQuote, tr("인용"), selected = quoteActive) { toggleQuote() }
                 ToolIcon("code", Icons.Outlined.Code, tr("인라인 코드"), selected = Format.CODE in active) { toggle(Format.CODE, Icons.Outlined.Code, tr("인라인 코드")) }
                 ToolIcon("codeblock", Icons.Outlined.Terminal, tr("코드 블록"), selected = codeBlockActive) { toggleCodeBlock() }

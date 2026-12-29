@@ -49,6 +49,21 @@ class LockDraftTest {
         defaultSender = "alias:alias-1:acc-1"
     )
 
+    @Test fun linkBccConfirmationSurvivesScheduleUndoAndLockedDraftRestore() {
+        val seed = ComposeSeed()
+        val form = MailForm(sender = sender(), to = "a@example.org", cc = "", bcc = "hidden@example.org",
+            subject = "Review", document = MailDocument("Example"), files = emptyList(), signature = false)
+        val session = ComposerSession(form)
+        seed.session = session
+        assertFalse(captureComposeRestore(seed, form).mailtoLink)
+        session.mailtoBccConfirm = true
+        assertTrue(captureComposeRestore(seed, form).restoredSeed(emptyList()).mailtoLink)
+        val snapshot = encodeLockDraft(seed, form, null, true, false, false, emptyMap())
+        val restored = requireNotNull(decodeLockDraft(snapshot))
+        assertTrue(restored.mailtoLink)
+        assertEquals(form.bcc, restored.session!!.form.bcc)
+    }
+
     @Test fun snapshotRoundTripKeepsComposerFormattingAttachmentsAndThreadState(): Unit {
         val files = listOf(
             MailFile("photo.png", "image/png", size = 3L, data = b64("abc")),
