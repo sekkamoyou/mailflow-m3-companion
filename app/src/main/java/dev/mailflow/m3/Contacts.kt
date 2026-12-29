@@ -1,14 +1,12 @@
 package dev.mailflow.m3
 
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -30,22 +28,16 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.retain.retain
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 
 internal fun senderDomainFromEmail(email: String): String? {
     val value = email.trim()
@@ -111,10 +103,10 @@ fun ContactsScreen(api: MailApi, onBack: () -> Unit, onCompose: (String) -> Unit
             total = 0
             endReached = false
             scroll.scrollToItem(0)
-            if (query.isNotBlank()) delay(250)
+            if (query.isNotBlank()) delay(M3_CONTACT_SEARCH_DEBOUNCE_MS)
         }
         try {
-            val path = "/contacts?limit=50&offset=$offset&q=${encode(query.trim())}" +
+            val path = "/contacts?limit=$M3_CONTACT_PAGE_SIZE&offset=$offset&q=${encode(query.trim())}" +
                 if (filter.isNotEmpty()) "&is_auto=$filter" else ""
             val response = api.request("GET", path) as JSONObject
             val page = response.getJSONArray("contacts").objects()
@@ -154,131 +146,217 @@ fun ContactsScreen(api: MailApi, onBack: () -> Unit, onCompose: (String) -> Unit
         }
     }
 
-    editing?.let { contact ->
-        ContactEditor(api, contact, { editing = null }, onCompose,
-            onSaved = { saved ->
-                editing = null
-                val savedId = saved.str("id")
-                selectedId = savedId.takeIf { it.isNotBlank() }
-                detail = null
-                detailRefresh++
-                if (contact.str("id").isEmpty()) query = ""
-                if (filter == "true") filter = ""
-                offset = 0
-                refresh++
-            },
-            onDeleted = {
-                editing = null
-                selectedId = null
-                detail = null
-                offset = 0
-                refresh++
-            })
-        return
+    fun openContact(contact: JSONObject) {
+        if (editing != null) return
+        if (selectedId != contact.id) detail = null
+        selectedId = contact.id
+        detailRefresh++
     }
-    selectedId?.let { id ->
-        ContactDetailScreen(
-            api, id, detail, detailLoading, detailError, prefs,
-            onBack = { selectedId = null; detail = null },
-            onRetry = { detailRefresh++ },
-            onEdit = { detail?.let { editing = it } },
-            onCompose = onCompose,
-            onDeleted = {
-                selectedId = null
-                detail = null
-                offset = 0
-                refresh++
-            }
-        )
-        return
+
+    fun afterSaved(contact: JSONObject, saved: JSONObject) {
+        editing = null
+        val savedId = saved.str("id")
+        selectedId = savedId.takeIf { it.isNotBlank() }
+        detail = null
+        detailRefresh++
+        if (contact.str("id").isEmpty()) query = ""
+        if (filter == "true") filter = ""
+        offset = 0
+        refresh++
     }
-    Scaffold(
-        topBar = {
-            DirectoryBar(tr("연락처"), onBack) {
-                if (!api.demo) BarIcon(Icons.Outlined.CloudSync, tr("CardDAV 동기화")) { carddav = true }
-                BarIcon(Icons.Outlined.Refresh, tr("연락처 새로고침"), !loading) { offset = 0; refresh++ }
+
+    fun afterDeleted() {
+        editing = null
+        selectedId = null
+        detail = null
+        offset = 0
+        refresh++
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = m3DirectoryWideLayout(maxWidth.value)
+        val activeEditor = editing
+        val activeDetail = selectedId
+        if (wide) {
+            Row(Modifier.fillMaxSize()) {
+                Surface(
+                    Modifier.width(340.dp).fillMaxHeight(),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    Column(Modifier.fillMaxSize()) {
+                        DirectoryBar(tr("연락처"), onBack) {
+                            if (!api.demo) BarIcon(Icons.Outlined.CloudSync, tr("CardDAV 동기화")) { carddav = true }
+                            BarIcon(Icons.Outlined.Refresh, tr("연락처 새로고침"), !loading) { offset = 0; refresh++ }
+                            IconButton({ if (editing == null) editing = JSONObject() }) {
+                                Icon(Icons.Outlined.PersonAdd, tr("연락처 추가"))
+                            }
+                        }
+                        ContactsListBody(
+                            api, rows, loading, error, query, filter, total, prefs, scroll, selectedId,
+                            onQuery = { query = it; offset = 0 },
+                            onFilter = { filter = it; offset = 0 },
+                            onRetry = { refresh++ },
+                            onOpen = ::openContact,
+                            onCompose = onCompose
+                        )
+                    }
+                }
+                VerticalDivider()
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    when {
+                        activeEditor != null -> ContactEditor(
+                            api, activeEditor, { editing = null }, onCompose,
+                            onSaved = { saved -> afterSaved(activeEditor, saved) },
+                            onDeleted = ::afterDeleted
+                        )
+                        activeDetail != null -> ContactDetailScreen(
+                            api, activeDetail, detail, detailLoading, detailError, prefs,
+                            onBack = { selectedId = null; detail = null },
+                            onRetry = { detailRefresh++ },
+                            onEdit = { detail?.let { editing = it } },
+                            onCompose = onCompose,
+                            onDeleted = ::afterDeleted
+                        )
+                        else -> M3DirectoryEmptyContactDetail { editing = JSONObject() }
+                    }
+                }
             }
-        },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { editing = JSONObject() }) {
-                Icon(Icons.Outlined.PersonAdd, tr("연락처 추가"))
-            }
+            return@BoxWithConstraints
         }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            OutlinedTextField(
-                value = query, onValueChange = { query = it; offset = 0 },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) IconButton({ query = ""; offset = 0 }) {
-                        Icon(Icons.Outlined.Close, tr("검색어 지우기"))
+        when {
+            activeEditor != null -> ContactEditor(
+                api, activeEditor, { editing = null }, onCompose,
+                onSaved = { saved -> afterSaved(activeEditor, saved) },
+                onDeleted = ::afterDeleted
+            )
+            activeDetail != null -> ContactDetailScreen(
+                api, activeDetail, detail, detailLoading, detailError, prefs,
+                onBack = { selectedId = null; detail = null },
+                onRetry = { detailRefresh++ },
+                onEdit = { detail?.let { editing = it } },
+                onCompose = onCompose,
+                onDeleted = ::afterDeleted
+            )
+            else -> Scaffold(
+                topBar = {
+                    DirectoryBar(tr("연락처"), onBack) {
+                        if (!api.demo) BarIcon(Icons.Outlined.CloudSync, tr("CardDAV 동기화")) { carddav = true }
+                        BarIcon(Icons.Outlined.Refresh, tr("연락처 새로고침"), !loading) { offset = 0; refresh++ }
                     }
                 },
-                placeholder = { Text(tr("이름, 이메일, 전화번호 검색")) },
-                shape = CircleShape, singleLine = true
-            )
-            if (!api.demo) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for ((value, label) in listOf("" to tr("전체"), "false" to tr("주소록"), "true" to tr("자동 저장"))) {
-                    FilterChip(filter == value, { filter = value; offset = 0 }, { Text(label) })
-                }
-            }
-            LazyColumn(
-                state = scroll, contentPadding = PaddingValues(bottom = 100.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()
-            ) {
-                items(rows, key = { it.getString("id") }) { contact ->
-                    val email = contact.str("primary_email")
-                    val name = contact.str("display_name").ifBlank { email.ifBlank { tr("이름 없음") } }
-                    ListItem(
-                        content = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingContent = {
-                            ContactAvatar(api, email, contact.optBoolean("has_contact_photo"), name, prefs, contact.str("etag"))
-                        },
-                        supportingContent = {
-                            val detailLine = if (email != name) email else contact.str("organization")
-                            Column {
-                                if (detailLine.isNotEmpty()) Text(detailLine, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (contact.optBoolean("read_only")) Text("CardDAV", style = MaterialTheme.typography.labelSmall)
-                                else if (contact.optBoolean("is_auto")) Text(tr("자동 저장"), style = MaterialTheme.typography.labelSmall)
-                            }
-                        },
-                        trailingContent = {
-                            if (email.matches(directoryAddress)) IconButton({ onCompose(email) }) {
-                                Icon(Icons.Outlined.Mail, tr("{1} 메일 쓰기", name))
-                            }
-                        },
-                        onClick = {
-                            if (selectedId != contact.id) detail = null
-                            selectedId = contact.id
-                            detailRefresh++
-                        }
-                    )
-                }
-                item {
-                    when {
-                        loading && rows.isEmpty() -> CircularProgressIndicator(Modifier.padding(24.dp))
-                        error.isNotEmpty() -> Column(Modifier.padding(20.dp)) {
-                            Text(error, color = MaterialTheme.colorScheme.error)
-                            TextButton({ refresh++ }) { Text(tr("다시 시도")) }
-                        }
-                        rows.isEmpty() -> Text(
-                            if (query.isBlank()) tr("등록된 연락처가 없습니다.") else tr("검색 결과가 없습니다."),
-                            Modifier.padding(24.dp)
-                        )
-                        loading -> CircularProgressIndicator(Modifier.padding(16.dp))
+                floatingActionButton = {
+                    FloatingActionButton(onClick = { editing = JSONObject() }) {
+                        Icon(Icons.Outlined.PersonAdd, tr("연락처 추가"))
                     }
                 }
-                if (total > 0) item {
-                    Text(
-                        if (rows.size < total) "${rows.size} / ${tr("{1} 연락처", total)}"
-                        else tr("{1} 연락처", total),
-                        Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+                    ContactsListBody(
+                        api, rows, loading, error, query, filter, total, prefs, scroll, selectedId,
+                        onQuery = { query = it; offset = 0 },
+                        onFilter = { filter = it; offset = 0 },
+                        onRetry = { refresh++ },
+                        onOpen = ::openContact,
+                        onCompose = onCompose
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactsListBody(
+    api: MailApi,
+    rows: List<JSONObject>,
+    loading: Boolean,
+    error: String,
+    query: String,
+    filter: String,
+    total: Int,
+    prefs: JSONObject,
+    scroll: LazyListState,
+    selectedId: String?,
+    onQuery: (String) -> Unit,
+    onFilter: (String) -> Unit,
+    onRetry: () -> Unit,
+    onOpen: (JSONObject) -> Unit,
+    onCompose: (String) -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query, onValueChange = onQuery,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) IconButton({ onQuery("") }) {
+                    Icon(Icons.Outlined.Close, tr("검색어 지우기"))
+                }
+            },
+            placeholder = { Text(tr("이름, 이메일, 전화번호 검색")) },
+            shape = CircleShape, singleLine = true
+        )
+        if (!api.demo) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((value, label) in listOf("" to tr("전체"), "false" to tr("주소록"), "true" to tr("자동 저장"))) {
+                FilterChip(filter == value, { onFilter(value) }, { Text(label) })
+            }
+        }
+        LazyColumn(
+            state = scroll, contentPadding = PaddingValues(bottom = 100.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth().weight(1f)
+        ) {
+            items(rows, key = { it.getString("id") }) { contact ->
+                val email = contact.str("primary_email")
+                val name = contact.str("display_name").ifBlank { email.ifBlank { tr("이름 없음") } }
+                ListItem(
+                    colors = ListItemDefaults.colors(
+                        containerColor = if (selectedId == contact.id) MaterialTheme.colorScheme.surfaceContainerHigh
+                        else Color.Transparent
+                    ),
+                    content = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    leadingContent = {
+                        M3ContactAvatar(api, email, contact.optBoolean("has_contact_photo"), name, prefs, contact.str("etag"))
+                    },
+                    supportingContent = {
+                        val detailLine = if (email != name) email else contact.str("organization")
+                        Column {
+                            if (detailLine.isNotEmpty()) Text(detailLine, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (contact.optBoolean("read_only")) Text("CardDAV", style = MaterialTheme.typography.labelSmall)
+                            else if (contact.optBoolean("is_auto")) Text(tr("자동 저장"), style = MaterialTheme.typography.labelSmall)
+                        }
+                    },
+                    trailingContent = {
+                        if (email.matches(directoryAddress)) IconButton({ onCompose(email) }) {
+                            Icon(Icons.Outlined.Mail, tr("{1} 메일 쓰기", name))
+                        }
+                    },
+                    onClick = { onOpen(contact) }
+                )
+            }
+            item {
+                when {
+                    loading && rows.isEmpty() -> CircularProgressIndicator(Modifier.padding(24.dp))
+                    error.isNotEmpty() -> Column(Modifier.padding(20.dp)) {
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                        TextButton({ onRetry() }) { Text(tr("다시 시도")) }
+                    }
+                    rows.isEmpty() -> Text(
+                        if (query.isBlank()) tr("등록된 연락처가 없습니다.") else tr("검색 결과가 없습니다."),
+                        Modifier.padding(24.dp)
+                    )
+                    loading -> CircularProgressIndicator(Modifier.padding(16.dp))
+                }
+            }
+            if (total > 0) item {
+                Text(
+                    if (rows.size < total) "${rows.size} / ${tr("{1} 연락처", total)}"
+                    else tr("{1} 연락처", total),
+                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
@@ -326,7 +404,7 @@ private fun ContactDetailScreen(
                     val hasPhoto = contact.optBoolean("has_contact_photo") ||
                         (!contact.isNull("photo_data") && contact.str("photo_data").isNotEmpty())
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        ContactAvatar(api, primaryEmail, hasPhoto, name, prefs, contact.str("etag"), 60.dp)
+                        M3ContactAvatar(api, primaryEmail, hasPhoto, name, prefs, contact.str("etag"), 60.dp)
                         Column(Modifier.weight(1f)) {
                             Text(name, style = MaterialTheme.typography.titleLarge)
                             if (contact.str("organization").isNotBlank()) {
@@ -354,11 +432,11 @@ private fun ContactDetailScreen(
                     if (emails.isNotEmpty() || phones.isNotEmpty() || notes.isNotBlank()) {
                         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surfaceContainer) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 emails.forEach { entry ->
                                     val value = entry.str("value")
                                     if (value.isNotBlank()) Row(
-                                        Modifier.fillMaxWidth().clickable { onCompose(value) },
+                                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { onCompose(value) },
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(contactEmailType(entry.str("type")), Modifier.width(74.dp),
@@ -372,7 +450,7 @@ private fun ContactDetailScreen(
                                 phones.forEach { entry ->
                                     val value = entry.str("value")
                                     if (value.isNotBlank()) Row(
-                                        Modifier.fillMaxWidth().clickable {
+                                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
                                             runCatching {
                                                 context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", value, null)))
                                             }
@@ -386,7 +464,7 @@ private fun ContactDetailScreen(
                                         Icon(Icons.Outlined.LocalPhone, tr("{1} 전화 걸기", value), Modifier.size(18.dp))
                                     }
                                 }
-                                if (notes.isNotBlank()) Row(Modifier.fillMaxWidth()) {
+                                if (notes.isNotBlank()) Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                                     Text(tr("메모"), Modifier.width(74.dp), style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Text(notes, Modifier.weight(1f))
@@ -410,7 +488,7 @@ private fun ContactDetailScreen(
                                     Text(tr("마지막 연락"), Modifier.width(110.dp),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(messageDate(lastSent, true).ifBlank { lastSent })
+                                    Text(messageDate(lastSent).ifBlank { lastSent })
                                 }
                             }
                         }
@@ -501,11 +579,11 @@ private fun ContactEditor(
     ) { enabled ->
         if (readOnly) Text(tr("CardDAV에서 동기화한 읽기 전용 연락처입니다."))
         if (contact.optBoolean("is_auto")) Text(tr("이 주소는 자동 저장되었습니다. 변경 사항을 저장하면 일반 연락처로 전환됩니다."))
-        DirectoryField(tr("표시 이름"), form.name, enabled) { form = form.copy(name = it) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             DirectoryField(tr("성"), form.lastName, enabled, Modifier.weight(1f)) { form = form.copy(lastName = it) }
             DirectoryField(tr("이름"), form.firstName, enabled, Modifier.weight(1f)) { form = form.copy(firstName = it) }
         }
+        DirectoryField(tr("표시 이름"), form.name, enabled) { form = form.copy(name = it) }
         DirectoryField(tr("회사 또는 단체"), form.organization, enabled) { form = form.copy(organization = it) }
 
         DirectorySection(tr("이메일"))
@@ -542,46 +620,6 @@ private fun ContactEditor(
 }
 
 @Composable
-private fun ContactAvatar(
-    api: MailApi, email: String, hasPhoto: Boolean, name: String, prefs: JSONObject,
-    etag: String = "", size: Dp = 40.dp
-) {
-    val paths = avatarPaths(email, hasPhoto, prefs)
-    val image by produceState<Bitmap?>(null, api, email, paths, etag) {
-        if (api.demo || paths.isEmpty()) { value = null; return@produceState }
-        value = withContext(Dispatchers.IO) {
-            for (path in paths) {
-                try {
-                    val output = object : ByteArrayOutputStream() {
-                        override fun write(b: ByteArray, off: Int, len: Int) {
-                            require(size() + len <= 2 * 1024 * 1024)
-                            super.write(b, off, len)
-                        }
-                    }
-                    api.download(path, output)
-                    val bytes = output.toByteArray()
-                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                    val side = maxOf(options.outWidth, options.outHeight)
-                    require(side in 1..32768)
-                    options.inJustDecodeBounds = false
-                    options.inSampleSize = (side / 160).coerceAtLeast(1)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.let { return@withContext it }
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {}
-            }
-            null
-        }
-    }
-    val bitmap = image
-    if (bitmap == null) Surface(Modifier.size(size), CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(initial(name), style = if (size > 48.dp) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
-        }
-    } else Image(bitmap.asImageBitmap(), null, Modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
-}
-
-@Composable
 private fun ContactEntryOptions(entry: ContactEntry, email: Boolean, index: Int, enabled: Boolean, readOnly: Boolean,
                                 entries: List<ContactEntry>, change: (List<ContactEntry>) -> Unit) {
     val choices = linkedMapOf("work" to tr("직장"), "home" to tr("집"), "other" to tr("기타"))
@@ -606,7 +644,7 @@ private fun ContactEntryOptions(entry: ContactEntry, email: Boolean, index: Int,
                 change(entries.toMutableList().also { it.add(0, it.removeAt(index)) })
             }
         }
-        if (!readOnly && entries.size > 1) BarIcon(Icons.Outlined.Delete, tr("항목 삭제"), enabled) {
+        if (!readOnly && (!email || entries.size > 1)) BarIcon(Icons.Outlined.Delete, tr("항목 삭제"), enabled) {
             change(entries.filterIndexed { i, _ -> i != index })
         }
     }
@@ -629,7 +667,7 @@ internal data class ContactFields(
     constructor(contact: JSONObject) : this(
         contact.str("display_name"), contact.str("organization"), contact.str("notes"),
         contact.entries("emails").ifEmpty { listOf(ContactEntry(contact.str("primary_email"))) },
-        contact.entries("phones").ifEmpty { listOf(ContactEntry()) },
+        contact.entries("phones"),
         contact.str("first_name"), contact.str("last_name")
     )
 
