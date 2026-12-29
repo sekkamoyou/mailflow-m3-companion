@@ -4,6 +4,7 @@ package dev.mailflow.m3
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -786,37 +787,55 @@ fun ScheduledScreen(mail: Mailbox, back: () -> Unit) {
     }
 
     ask?.let { a ->
-        AlertDialog(
+        val confirm = {
+            val current = a
+            ask = null
+            when {
+                current.confirmKind != null -> runAction(current.row, current.action, current.time, confirmed = true, takeover = current.takeover)
+                current.action == ScheduledAction.EDIT && current.takeover -> runAction(current.row, ScheduledAction.EDIT, takeover = true)
+                current.action == ScheduledAction.RESCHEDULE -> {
+                    val t = current.time
+                    if (t != null) runAction(current.row, ScheduledAction.RESCHEDULE, t,
+                        confirmed = needsSendConfirmation(current.row))
+                }
+                current.action == ScheduledAction.SEND_ANYWAY -> runAction(current.row, current.action, confirmed = true)
+                else -> runAction(current.row, current.action, current.time)
+            }
+        }
+        val details: @Composable () -> Unit = {
+            if (a.action != ScheduledAction.EDIT)
+                Text(scheduledSummarySubject(a.row), style = MaterialTheme.typography.titleSmall)
+            if (a.body.isNotBlank()) Text(a.body)
+            a.time?.let {
+                Text(formatSendAt(it, zone, locale, Instant.now(), clock), style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary)
+            }
+        }
+        if (m3SchedulePickerUsesSheet(LocalConfiguration.current.screenWidthDp.toFloat())) {
+            M3SchedulePickerSheet(a.title, onDismiss = { ask = null }) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    details()
+                    Button(onClick = { confirm() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        colors = if (a.danger) ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ) else ButtonDefaults.buttonColors()
+                    ) { Text(a.goLabel) }
+                }
+                M3ScheduleSheetRow(tr("취소"), onClick = { ask = null })
+            }
+        } else AlertDialog(
             onDismissRequest = { ask = null },
             title = { Text(a.title) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (a.action != ScheduledAction.EDIT && a.action != ScheduledAction.RESCHEDULE)
-                        Text(scheduledSummarySubject(a.row), style = MaterialTheme.typography.titleSmall)
-                    if (a.action == ScheduledAction.RESCHEDULE) Text(scheduledSummarySubject(a.row), style = MaterialTheme.typography.titleSmall)
-                    if (a.body.isNotBlank()) Text(a.body)
-                    a.time?.let { Text(formatSendAt(it, zone, locale, Instant.now(), clock), style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary) }
+                    details()
                 }
             },
             confirmButton = {
-                TextButton({
-                    val current = a
-                    ask = null
-                    when {
-                        current.confirmKind != null -> runAction(current.row, current.action, current.time, confirmed = true, takeover = current.takeover)
-                        current.action == ScheduledAction.EDIT && current.takeover -> runAction(current.row, ScheduledAction.EDIT, takeover = true)
-                        current.action == ScheduledAction.RESCHEDULE -> {
-                            val t = current.time
-                            if (t != null) runAction(current.row, ScheduledAction.RESCHEDULE, t,
-                                confirmed = needsSendConfirmation(current.row))
-                        }
-                        current.action == ScheduledAction.SEND_ANYWAY -> runAction(current.row, current.action, confirmed = true)
-                        else -> runAction(current.row, current.action, current.time)
-                    }
-                }, colors = ButtonDefaults.textButtonColors(contentColor = if (a.danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)) {
-                    Text(a.goLabel)
-                }
+                TextButton({ confirm() }, colors = ButtonDefaults.textButtonColors(
+                    contentColor = if (a.danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )) { Text(a.goLabel) }
             },
             dismissButton = { TextButton({ ask = null }) { Text(tr("취소")) } }
         )
@@ -843,6 +862,9 @@ private fun ScheduledSectionHeader(title: String, count: Int?, alert: Boolean = 
             color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
+
+private val ScheduledAction.destructive: Boolean
+    get() = this == ScheduledAction.DELETE || this == ScheduledAction.CANCEL || this == ScheduledAction.REMOVE
 
 @Composable
 private fun ScheduledRowCard(
@@ -884,9 +906,19 @@ private fun ScheduledRowCard(
         ScheduledTone.DONE -> MaterialTheme.colorScheme.primary
         ScheduledTone.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val sheet = m3SchedulePickerUsesSheet(LocalConfiguration.current.screenWidthDp.toFloat())
+    fun choose(action: ScheduledAction) {
+        onMenuChange(false)
+        if (!busy) onAction(action)
+    }
     Column(
         Modifier.fillMaxWidth().background(background)
-            .clickable(enabled = !busy && onPrimary != null) { onPrimary?.invoke() }
+            .combinedClickable(
+                enabled = !busy && (onPrimary != null || actions.isNotEmpty()),
+                onLongClickLabel = tr("추가 작업"),
+                onLongClick = if (actions.isEmpty()) null else ({ onMenuChange(true) }),
+                onClick = { if (onPrimary != null) onPrimary() else onMenuChange(true) }
+            )
             .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -933,16 +965,21 @@ private fun ScheduledRowCard(
                     IconButton({ onMenuChange(true) }, enabled = !busy) {
                         Icon(Icons.Outlined.MoreVert, tr("추가 작업"))
                     }
-                    DropdownMenu(menuOpen, { onMenuChange(false) }) {
+                    if (sheet && menuOpen && !busy) {
+                        M3SchedulePickerSheet(subject, onDismiss = { onMenuChange(false) }) {
+                            for (action in actions) {
+                                M3ScheduleSheetRow(scheduledActionLabel(action, row), danger = action.destructive) {
+                                    choose(action)
+                                }
+                            }
+                            M3ScheduleSheetRow(tr("취소"), onClick = { onMenuChange(false) })
+                        }
+                    } else if (!sheet) DropdownMenu(menuOpen && !busy, { onMenuChange(false) }) {
                         for (action in actions) {
-                            val destructive = action == ScheduledAction.DELETE || action == ScheduledAction.CANCEL || action == ScheduledAction.REMOVE
                             DropdownMenuItem(text = {
                                 Text(scheduledActionLabel(action, row),
-                                    color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                            }, onClick = {
-                                onMenuChange(false)
-                                onAction(action)
-                            })
+                                    color = if (action.destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                            }, onClick = { choose(action) })
                         }
                     }
                 }

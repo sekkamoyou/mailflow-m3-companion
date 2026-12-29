@@ -51,6 +51,7 @@ internal fun M3SchedulePickerSheet(
         Text(
             title,
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+            maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium
         )
         HorizontalDivider()

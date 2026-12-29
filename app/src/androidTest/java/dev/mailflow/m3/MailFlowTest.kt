@@ -246,9 +246,15 @@ class MailFlowTest {
         text("예약 메일함").performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithText("Team notes").fetchSemanticsNodes().isNotEmpty() }
         text("Team notes").assertIsDisplayed()
+        text("Team notes").performTouchInput { longClick() }
+        val inMenu = hasAnyAncestor(isDialog()) or hasAnyAncestor(isPopup())
+        ui.onNode(hasText("삭제") and inMenu).performScrollTo().assertIsDisplayed()
+        androidx.test.espresso.Espresso.pressBack()
+        ui.waitUntil(5000) { ui.onAllNodes(hasText("삭제") and inMenu).fetchSemanticsNodes().isEmpty() }
         action("추가 작업")
-        ui.onNode(hasText("삭제") and hasAnyAncestor(isPopup())).performScrollTo().performClick()
-        ui.onNode(hasText("삭제") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNode(hasText("삭제") and inMenu).performScrollTo().performClick()
+        ui.onNodeWithText("예약 메시지를 삭제할까요?").assertIsDisplayed()
+        ui.onNode(hasText("삭제") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithText("Team notes").fetchSemanticsNodes().isEmpty() }
         val undo = text("실행 취소")
         ui.waitUntil(5000) { undo.isDisplayed() }
