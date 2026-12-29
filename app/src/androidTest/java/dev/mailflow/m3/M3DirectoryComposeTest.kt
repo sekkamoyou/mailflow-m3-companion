@@ -195,8 +195,8 @@ class M3DirectoryComposeTest {
             MaterialTheme { AccountsScreen(api, listOf(account()), {}, {}, onOpenIntegrations = { opened++ }) }
         }
         ui.waitUntil(10000) { ui.onAllNodesWithText("Office").fetchSemanticsNodes().isNotEmpty() }
-        ui.waitUntil(5000) { ui.onAllNodesWithText(tr("계정 추가")).fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText(tr("계정 추가")).assertIsDisplayed().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription(tr("계정 추가")).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription(tr("계정 추가")).assertIsDisplayed().performClick()
         ui.waitUntil(10000) {
             ui.onAllNodesWithText(tr("이메일 제공자 설정 열기")).fetchSemanticsNodes().isNotEmpty()
         }

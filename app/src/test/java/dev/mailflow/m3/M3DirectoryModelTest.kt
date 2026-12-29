@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class M3DirectoryModelTest {
+    @Test fun materialAccountColorsAreDistinctAndAcceptedAsHex() {
+        assertEquals(10, accountPalette.size)
+        assertEquals(10, accountPalette.values.distinct().size)
+        assertTrue(accountPalette.keys.all { Regex("#[A-F0-9]{6}").matches(it) })
+    }
+
     @Test fun wideLayoutMatchesWebBreakpoint() {
         assertFalse(m3DirectoryWideLayout(839f))
         assertTrue(m3DirectoryWideLayout(840f))

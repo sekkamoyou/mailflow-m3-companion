@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -205,8 +206,9 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
         floatingActionButton = {
             if (!api.demo) ExtendedFloatingActionButton(
                 onClick = { if (!busy) chooser = true },
+                modifier = Modifier.semantics { contentDescription = tr("계정 추가") },
                 icon = { Icon(Icons.Outlined.Add, null) },
-                text = { Text(tr("계정 추가")) }
+                text = { Text(tr("계정 추가"), Modifier.clearAndSetSemantics {}) }
             )
         }
     ) { padding ->
@@ -479,9 +481,12 @@ private fun AccountErrorCallout(
     }
 }
 
-private val accountPalette = mapOf(
-    "#1565C0" to tr("파란색"), "#00838F" to tr("청록색"), "#2E7D32" to tr("녹색"), "#EF6C00" to tr("주황색"),
-    "#C62828" to tr("빨간색"), "#AD1457" to tr("분홍색"), "#6A1B9A" to tr("보라색")
+// Resolve the web green token to a stable sRGB value for the account API.
+internal val accountPalette get() = linkedMapOf(
+    "#6366F1" to tr("남색"), "#8B5CF6" to tr("보라색"), "#EC4899" to tr("분홍색"),
+    "#EF4444" to tr("빨간색"), "#F97316" to tr("주황색"), "#EAB308" to tr("노랑"),
+    "#146C2E" to tr("녹색"), "#06B6D4" to tr("하늘색"), "#3B82F6" to tr("파란색"),
+    "#14B8A6" to tr("청록색")
 )
 
 private val accountIconChoices = listOf("🏠", "💼", "🏢", "🎓", "🛒", "💰", "👨‍👩‍👧", "❤️", "🎮", "✈️", "📦", "🔒")
