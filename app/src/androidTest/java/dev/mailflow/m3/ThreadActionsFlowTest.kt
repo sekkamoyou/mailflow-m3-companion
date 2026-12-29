@@ -31,7 +31,7 @@ class ThreadActionsFlowTest {
         undo.performClick()
         ui.waitUntil(5000) { ui.onNodeWithText("디자인 검토 일정").isDisplayed() }
         ui.onNodeWithContentDescription("탐색 메뉴").performClick()
-        ui.onNodeWithText("보낸편지함").performClick()
+        ui.onNodeWithText("보낸편지함").performScrollTo().performClick()
         ui.onNodeWithText("시안 검토 요청").assertIsDisplayed()
     }
 

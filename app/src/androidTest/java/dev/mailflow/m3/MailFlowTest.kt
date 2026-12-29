@@ -51,7 +51,7 @@ class MailFlowTest {
         ui.waitUntil(5000) { text("실행 취소").isDisplayed() }
         ui.waitUntil(8000) { !text("실행 취소").isDisplayed() }
         action("탐색 메뉴")
-        text("보관함").performClick()
+        text("보관함").performScrollTo().performClick()
         text("디자인 검토 일정").assertIsDisplayed()
     }
 
@@ -151,7 +151,7 @@ class MailFlowTest {
         action("닫기")
         ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("탐색 메뉴").fetchSemanticsNodes().isNotEmpty() }
         action("탐색 메뉴")
-        text("임시보관함").performClick()
+        text("임시보관함").performScrollTo().performClick()
         // CO-121: tapping a draft in Drafts opens its composer directly, with no reader edit step.
         text("Draft from Android").performClick()
         ui.waitUntil(5000) {
@@ -176,7 +176,7 @@ class MailFlowTest {
         ui.onNode(hasText("임시 저장") and hasAnyAncestor(isDialog())).performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("탐색 메뉴").fetchSemanticsNodes().isNotEmpty() }
         action("탐색 메뉴")
-        text("임시보관함").performClick()
+        text("임시보관함").performScrollTo().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithText("Close confirm draft").fetchSemanticsNodes().isNotEmpty() }
         // CO-121: direct composer on tap; no extra reader edit tap.
         text("Close confirm draft").performClick()
@@ -321,6 +321,9 @@ class MailFlowTest {
         text("프로젝트").performClick()
         text("디자인 검토 일정").assertDoesNotExist()
         action("탐색 메뉴")
+        text("프로젝트").assertExists()
+        text("스튜디오").performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithText("프로젝트").fetchSemanticsNodes().isEmpty() }
         text("스튜디오").performClick()
         text("프로젝트").performScrollTo().performClick()
         text("디자인 검토 일정").assertIsDisplayed()
@@ -336,7 +339,7 @@ class MailFlowTest {
         ui.onNode(hasText("데모 보내기") or hasContentDescription("데모 보내기")).assertIsDisplayed().performClick()
         ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("탐색 메뉴").fetchSemanticsNodes().isNotEmpty() }
         action("탐색 메뉴")
-        text("보낸편지함").performClick()
+        text("보낸편지함").performScrollTo().performClick()
         text("Sample delivery").assertIsDisplayed()
         text("New text").assertIsDisplayed()
     }

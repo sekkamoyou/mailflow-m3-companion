@@ -44,7 +44,7 @@ class M3GtdInboxFlowTest {
             MaterialExpressiveTheme {
                 state = rememberInboxGtd(mail)
                 Column(Modifier.fillMaxSize()) {
-                    InboxGtdTabs(state)
+                    InboxFilters(mail, state, wide = false)
                     if (state.active) InboxGtdContent(state, Modifier.weight(1f))
                     else androidx.compose.material3.Text("normal-list")
                 }

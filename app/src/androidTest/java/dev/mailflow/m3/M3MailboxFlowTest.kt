@@ -39,6 +39,7 @@ class M3MailboxFlowTest {
 
     @Test fun drawerPrivacyRequiresExplicitConfirmation() {
         button("탐색 메뉴").performClick()
+        button("계정 전환").performClick()
         text("외부 이미지 차단").performScrollTo().performClick()
         val warning = text("모든 발신자의 이미지를 표시할까요?")
         warning.assertIsDisplayed()
