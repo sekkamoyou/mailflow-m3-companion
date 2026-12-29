@@ -693,7 +693,7 @@
   "받은편지함 반려동물": "Mascotte della posta in arrivo",
   "받은편지함 자동 분류": "Categorizzazione automatica della posta in arrivo",
   "받은편지함 정리": "Pulisci la posta in arrivo",
-  "받은편지함의 최신 메일만 {1}에 다시 알립니다.": "Posticipa solo l’ultimo messaggio in arrivo fino a {1}.",
+  "같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.": "Posticipa fino a {1} i messaggi di questa conversazione nella posta in arrivo dello stesso account.",
   "발급자 URL": "URL emittente",
   "발급자 URL과 연결 보안 설정을 확인하세요.": "Controllare l'URL dell'emittente e le impostazioni di sicurezza della connessione.",
   "발급한 토큰이 없습니다.": "Nessun token emesso.",

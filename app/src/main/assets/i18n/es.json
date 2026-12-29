@@ -693,7 +693,7 @@
   "받은편지함 반려동물": "Mascota de Recibidos",
   "받은편지함 자동 분류": "Clasificar automáticamente Recibidos",
   "받은편지함 정리": "Limpiar la bandeja de entrada",
-  "받은편지함의 최신 메일만 {1}에 다시 알립니다.": "Solo recibirás un recordatorio del último mensaje de Recibidos el {1}.",
+  "같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.": "Posponer hasta {1} los mensajes de esta conversación en la bandeja de entrada de la misma cuenta.",
   "발급자 URL": "URL del emisor",
   "발급자 URL과 연결 보안 설정을 확인하세요.": "Comprueba la URL del emisor y la seguridad de la conexión.",
   "발급한 토큰이 없습니다.": "No se han emitido tokens.",

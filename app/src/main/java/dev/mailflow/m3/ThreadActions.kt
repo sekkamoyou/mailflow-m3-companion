@@ -1,7 +1,10 @@
 package dev.mailflow.m3
 
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
 import org.json.JSONObject
+
+private const val SNOOZE_WITH_MAX = 500
 
 internal fun isOwnMail(row: JSONObject, accounts: List<JSONObject>, folders: Map<String, List<JSONObject>>): Boolean {
     if (folderRoleOf(row, accounts, folders) == "sent") return true
@@ -59,7 +62,12 @@ internal data class ThreadScope(
                 it.str("from_email").isNotBlank() && !isOwnMail(it, accounts, folders)
             }
             // /mail/thread returns ascending dates, with a stable account/id tie-breaker.
-            "snooze" -> if (fromDraft) emptyList() else listOfNotNull(eligible.lastOrNull { it.str("folder") == "INBOX" })
+            "snooze" -> {
+                if (fromDraft || fromBin) return emptyList()
+                val inbox = eligible.filter { it.str("folder") == "INBOX" }
+                val owner = inbox.lastOrNull()?.str("account_id") ?: return emptyList()
+                inbox.filter { it.str("account_id") == owner }.takeLast(SNOOZE_WITH_MAX + 1)
+            }
             else -> emptyList()
         }
     }
@@ -72,6 +80,13 @@ internal fun sameThreadTargets(approved: List<JSONObject>, current: List<JSONObj
     approved.isNotEmpty() && current.size == approved.size &&
         approved.map { it.threadIdentity() }.toSet() == current.map { it.threadIdentity() }.toSet()
 
+internal suspend fun snoozeConversation(api: MailApi, targets: List<JSONObject>, target: String) {
+    val newest = targets.last()
+    val body = json("until" to snoozeTarget(target).toString())
+    if (targets.size > 1) body.put("with", JSONArray(targets.dropLast(1).map { it.id }))
+    api.request("POST", "/mail/messages/${encode(newest.id)}/snooze", body)
+}
+
 internal val threadLabels get() = linkedMapOf("archive" to tr("보관"), "move" to tr("이동"), "snooze" to tr("다시 알림"),
     "spam" to tr("스팸 신고"), "delete" to tr("삭제"))
 
@@ -81,12 +96,11 @@ internal fun Mailbox.actOnThread(scope: ThreadScope, action: String, approved: L
     removeWithUndo(approved, action, notice) {
         val current = scope.targets(scope.read(api), action, accounts, folders)
         // Don't silently expand a confirmed destructive action to newly delivered messages.
-        check(sameThreadTargets(approved, current)) { tr("대화 내용이 변경되어 작업을 취소했습니다. 다시 확인하세요.") }
+        check(sameThreadTargets(approved, current) && (action != "snooze" || approved.last().id == current.last().id)) {
+            tr("대화 내용이 변경되어 작업을 취소했습니다. 다시 확인하세요.")
+        }
         when (action) {
-            "snooze" -> {
-                val until = snoozeTarget(target)
-                api.request("POST", "/mail/messages/${encode(current.single().id)}/snooze", json("until" to until.toString()))
-            }
+            "snooze" -> snoozeConversation(api, current, target)
             "spam" -> {
                 val failed = mutableListOf<String>()
                 var lastError: Throwable? = null

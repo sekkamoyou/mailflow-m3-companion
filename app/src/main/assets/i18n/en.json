@@ -693,7 +693,7 @@
   "받은편지함 반려동물": "Inbox pet",
   "받은편지함 자동 분류": "Auto-categorize inbox",
   "받은편지함 정리": "Clean up inbox",
-  "받은편지함의 최신 메일만 {1}에 다시 알립니다.": "Snooze only the latest inbox message until {1}.",
+  "같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.": "Snooze the conversation’s inbox messages in the same account until {1}.",
   "발급자 URL": "Issuer URL",
   "발급자 URL과 연결 보안 설정을 확인하세요.": "Check the issuer URL and connection security settings.",
   "발급한 토큰이 없습니다.": "No tokens issued.",

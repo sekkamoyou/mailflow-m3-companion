@@ -693,7 +693,7 @@
   "받은편지함 반려동물": "Pulpit",
   "받은편지함 자동 분류": "Auto- kategoryzuj skrzynkę odbiorczą",
   "받은편지함 정리": "Uporządkuj odebrane",
-  "받은편지함의 최신 메일만 {1}에 다시 알립니다.": "Przypomnienie o {1} dotyczy tylko najnowszej wiadomości z odebranych.",
+  "같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.": "Odłóż do {1} wiadomości z tej rozmowy w skrzynce odbiorczej tego samego konta.",
   "발급자 URL": "URL wystawcy",
   "발급자 URL과 연결 보안 설정을 확인하세요.": "Sprawdź ustawienia URL emitenta i zabezpieczeń połączenia.",
   "발급한 토큰이 없습니다.": "Nie wydano żadnych tokenów.",

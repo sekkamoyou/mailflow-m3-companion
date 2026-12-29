@@ -693,7 +693,7 @@
   "받은편지함 반려동물": "Domácí mazlíčci",
   "받은편지함 자동 분류": "Automaticky-kategorizovat inbox",
   "받은편지함 정리": "Vyčistit doručenou poštu",
-  "받은편지함의 최신 메일만 {1}에 다시 알립니다.": "Do {1} odložit jen nejnovější zprávu z doručené pošty.",
+  "같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.": "Zprávy z této konverzace v doručené poště stejného účtu se připomenou v {1}.",
   "발급자 URL": "URL vydavatele",
   "발급자 URL과 연결 보안 설정을 확인하세요.": "Zkontrolujte URL editora a nastavení zabezpečení spojení.",
   "발급한 토큰이 없습니다.": "Nebyly vydány žádné tokeny.",

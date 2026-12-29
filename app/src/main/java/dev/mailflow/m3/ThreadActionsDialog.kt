@@ -102,7 +102,7 @@ internal fun ThreadActionDialog(mail: Mailbox, anchor: JSONObject, close: () -> 
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (selectedAction) {
-                    "snooze" -> Text(tr("받은편지함의 최신 메일만 {1}에 다시 알립니다.", messageDate(selectedTarget, true)))
+                    "snooze" -> Text(tr("같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.", messageDate(selectedTarget, true)))
                     "archive" -> Text(tr("표시된 폴더의 메일을 보관함으로 이동합니다."))
                     "move" -> Text(tr("‘{1}’ 폴더로 이동합니다.", folderName(selectedTarget)))
                     "spam" -> Text(tr("직접 보낸 메일을 제외하고 스팸으로 신고합니다."))

@@ -6,6 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.OutputStream
+import java.time.Instant
 
 class ThreadActionsTest {
     private val accounts = listOf(
@@ -47,8 +48,37 @@ class ThreadActionsTest {
         val extra = rows + listOf(row("own", from = "ME@demo.invalid"), row("alias", from = "alias@demo.invalid"),
             row("other", from = "work@demo.invalid"), row("unknown", from = ""))
         assertEquals(listOf("old", "new"), one.targets(extra, "spam", accounts).map { it.id })
-        assertEquals("new", one.targets(extra.take(rows.size), "snooze", accounts).single().id)
+        assertEquals(listOf("old", "new"), one.targets(rows, "snooze", accounts).map { it.id })
         assertEquals("second", all.targets(rows, "snooze", accounts).single().id)
+    }
+
+    @Test fun snoozeSendsOnlyTheNewestInboxOwnersCompanionsAndRechecksChanges() = runBlocking {
+        val until = Instant.now().plusSeconds(3600).toString()
+        val sent = mutableListOf<Pair<String, JSONObject>>()
+        val api = object : MailApi {
+            override val demo = true
+            override suspend fun request(method: String, path: String, body: JSONObject?, idempotencyKey: String?): Any {
+                assertEquals("POST", method)
+                sent.add(path to requireNotNull(body))
+                return JSONObject()
+            }
+            override suspend fun download(path: String, output: OutputStream) = error("Unexpected download")
+        }
+        val more = rows + (1..502).map { row("m$it", account = "b") } + row("sent2", "My mail")
+        val targets = all.targets(more, "snooze", accounts)
+        assertEquals(501, targets.size)
+        assertTrue(targets.all { it.str("account_id") == "b" })
+        assertFalse(sameThreadTargets(targets, all.targets(more + row("late"), "snooze", accounts)))
+        assertTrue(one.copy(anchor = "draft").targets(rows, "snooze", accounts).isEmpty())
+        snoozeConversation(api, targets, until)
+        val (path, body) = sent.single()
+        assertEquals("/mail/messages/m502/snooze", path)
+        assertEquals(until, body.getString("until"))
+        val ids = body.getJSONArray("with")
+        assertEquals(500, ids.length())
+        assertEquals((2..501).map { "m$it" }, (0 until ids.length()).map { ids.getString(it) })
+        snoozeConversation(api, all.targets(rows, "snooze", accounts), until)
+        assertFalse(sent.last().second.has("with"))
     }
 
     @Test fun staleOrBroaderTargetsMustNeverCommitWithoutConfirmation() {

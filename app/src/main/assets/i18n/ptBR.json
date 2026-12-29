@@ -693,7 +693,7 @@
   "받은편지함 반려동물": "Animais de estimação de entrada",
   "받은편지함 자동 분류": "Auto- categorizar a caixa de entrada",
   "받은편지함 정리": "Limpar caixa de entrada",
-  "받은편지함의 최신 메일만 {1}에 다시 알립니다.": "Adiar até {1} apenas a mensagem mais recente da caixa de entrada.",
+  "같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.": "Adiar até {1} as mensagens desta conversa na caixa de entrada da mesma conta.",
   "발급자 URL": "URL do emissor (issuer)",
   "발급자 URL과 연결 보안 설정을 확인하세요.": "Verifique a URL do emissor e as configurações de segurança da conexão.",
   "발급한 토큰이 없습니다.": "Nenhum símbolo emitido.",

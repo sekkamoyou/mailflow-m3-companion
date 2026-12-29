@@ -23,6 +23,8 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.format.ResolverStyle
+import java.time.temporal.TemporalAdjusters
+import java.time.temporal.WeekFields
 import java.util.Locale
 
 // Snooze picker matching frontend-material/src/utils/snoozeTimes.js (not Send later's presets).
@@ -33,10 +35,13 @@ private const val SNOOZE_DAY_MS = 86_400_000L
 
 internal data class SnoozePreset(val id: String, val label: String, val at: Instant)
 
-internal fun snoozePresets(now: Instant, zone: ZoneId = ZoneId.systemDefault()): List<SnoozePreset> {
+internal fun snoozePresets(
+    now: Instant, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()
+): List<SnoozePreset> {
     val local = now.atZone(zone)
     val tomorrow = local.toLocalDate().plusDays(1).atTime(SNOOZE_MORNING_HOUR, 0).atZone(zone).toInstant()
-    val nextWeek = local.toLocalDate().plusDays(7).atTime(SNOOZE_MORNING_HOUR, 0).atZone(zone).toInstant()
+    val nextWeek = local.toLocalDate().with(TemporalAdjusters.next(WeekFields.of(locale).firstDayOfWeek))
+        .atTime(SNOOZE_MORNING_HOUR, 0).atZone(zone).toInstant()
     return listOf(
         SnoozePreset("threeHours", tr("3시간 후"), local.plusHours(3).toInstant()),
         SnoozePreset("tomorrowMorning", tr("내일 오전 9시"), tomorrow),
@@ -87,7 +92,9 @@ fun SnoozePicker(close: () -> Unit, choose: (Instant) -> Unit) {
     val zone = remember { ZoneId.systemDefault() }
     val locale = AppLanguage.locale
     val now = remember { Instant.now() }
-    val presets = remember(now, zone) { snoozePresets(now, zone) }
+    // The device region can differ from the selected translation language.
+    val region = android.content.res.Resources.getSystem().configuration.locales[0]
+    val presets = remember(now, zone, region) { snoozePresets(now, zone, region) }
     var custom by remember { mutableStateOf(false) }
     var dateDialog by remember { mutableStateOf(false) }
     val defaultDate = remember(now, zone) { snoozeDefaultDate(now, zone) }

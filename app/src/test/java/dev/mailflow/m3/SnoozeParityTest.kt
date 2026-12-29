@@ -11,6 +11,7 @@ import java.io.OutputStream
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 
 class SnoozeParityTest {
     private class DummyApi : MailApi {
@@ -24,7 +25,7 @@ class SnoozeParityTest {
 
     @Test fun snoozePresetsMatchWebThreeHoursTomorrowNineNextWeekNine() {
         val now = Instant.parse("2026-12-28T10:15:30Z")
-        val presets = snoozePresets(now, utc)
+        val presets = snoozePresets(now, utc, Locale.UK)
         assertEquals(listOf("threeHours", "tomorrowMorning", "nextWeek"), presets.map { it.id })
         assertEquals(Instant.parse("2026-12-28T13:15:30Z"), presets[0].at)
         assertEquals(Instant.parse("2026-12-29T09:00:00Z"), presets[1].at)
@@ -36,9 +37,17 @@ class SnoozeParityTest {
         val zone = ZoneId.of("America/New_York")
         // 2026-03-08 02:00 local is the US spring-forward transition.
         val now = Instant.parse("2026-03-07T15:00:00Z")
-        val presets = snoozePresets(now, zone)
+        val presets = snoozePresets(now, zone, Locale.US)
         assertEquals(Instant.parse("2026-03-08T13:00:00Z"), presets[1].at) // 09:00 EDT
-        assertEquals(Instant.parse("2026-03-14T13:00:00Z"), presets[2].at) // 09:00 EDT, +7 days
+        assertEquals(Instant.parse("2026-03-08T13:00:00Z"), presets[2].at) // 09:00 EDT, Sunday
+    }
+
+    @Test fun nextWeekUsesTheRegionAndAlwaysMovesForward() {
+        val sunday = Instant.parse("2026-12-27T05:00:00Z")
+        fun next(locale: Locale) = snoozePresets(sunday, utc, locale).last().at
+        assertEquals(Instant.parse("2027-01-03T09:00:00Z"), next(Locale.US))
+        assertEquals(Instant.parse("2026-12-28T09:00:00Z"), next(Locale.UK))
+        assertEquals(Instant.parse("2027-01-02T09:00:00Z"), next(Locale.forLanguageTag("ar-EG")))
     }
 
     @Test fun snoozeDateBoundsAndDefaultMatchWeb() {

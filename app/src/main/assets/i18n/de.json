@@ -693,7 +693,7 @@
   "받은편지함 반려동물": "Posteingang Haustier",
   "받은편지함 자동 분류": "Auto-Kategorisierung Inbox",
   "받은편지함 정리": "Posteingang aufräumen",
-  "받은편지함의 최신 메일만 {1}에 다시 알립니다.": "Nur die neueste Nachricht im Posteingang wird bis {1} zurückgestellt.",
+  "같은 계정의 받은편지함에 있는 대화 메일을 {1}에 다시 알립니다.": "Nachrichten dieser Unterhaltung im Posteingang desselben Kontos bis {1} zurückstellen.",
   "발급자 URL": "Aussteller-URL",
   "발급자 URL과 연결 보안 설정을 확인하세요.": "Überprüfen Sie die URL des Emittenten und die Sicherheitseinstellungen für die Verbindung.",
   "발급한 토큰이 없습니다.": "Keine Token ausgestellt.",
