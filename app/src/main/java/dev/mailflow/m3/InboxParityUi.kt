@@ -420,7 +420,9 @@ internal class InboxFolderDragState {
 @Composable
 private fun InboxFolderRowItem(
     mail: Mailbox,
+    account: JSONObject,
     accountId: String,
+    folder: JSONObject,
     row: MailFolderRow,
     selected: Boolean,
     drag: InboxFolderDragState,
@@ -434,6 +436,8 @@ private fun InboxFolderRowItem(
     val endDrag by rememberUpdatedState(onDragEnd)
     val latestDelimiter by rememberUpdatedState(delimiter)
     val dropHere = drag.dropTarget?.takeIf { it.first == row.path }
+    var menuOpen by remember(row.path) { mutableStateOf(false) }
+    val pointer = remember(row.path) { RowPointer() }
     DisposableEffect(controller, accountId, row.path) {
         onDispose { controller?.unregister(accountId, row.path) }
     }
@@ -448,6 +452,7 @@ private fun InboxFolderRowItem(
         if (dropHere?.second == false) {
             HorizontalDivider(Modifier.padding(start = (row.level * 16 + 24).dp), color = colors.primary, thickness = 2.dp)
         }
+        Box(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth()
                 .padding(start = (row.level * 16).dp)
@@ -461,7 +466,14 @@ private fun InboxFolderRowItem(
                     },
                     MaterialTheme.shapes.small
                 )
-                .clickable(onClick = onNavigate)
+                .rowPointerInput(pointer) { menuOpen = true }
+                .combinedClickable(
+                    onClick = onNavigate,
+                    onClickLabel = tr("폴더로 이동"),
+                    onLongClick = { menuOpen = true },
+                    onLongClickLabel = tr("{1} 폴더 옵션", row.path)
+                )
+                .semantics { contentDescription = tr("{1} 폴더 옵션", row.path) }
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -503,7 +515,7 @@ private fun InboxFolderRowItem(
             }
             Icon(
                 if (row.hidden) Icons.Outlined.VisibilityOff
-                else if (selected) Icons.Outlined.FolderOpen else Icons.Outlined.Folder,
+                else inboxRoleIcon(row.role, selected),
                 null, Modifier.size(20.dp),
                 tint = if (selected) colors.primary else colors.onSurfaceVariant
             )
@@ -533,6 +545,11 @@ private fun InboxFolderRowItem(
                 }
             }
         }
+        InboxFolderContextMenu(
+            mail = mail, account = account, folder = folder, path = row.path, title = row.title,
+            expanded = menuOpen, onDismiss = { menuOpen = false }
+        )
+        }
         if (dropHere?.second == true) {
             HorizontalDivider(Modifier.padding(start = (row.level * 16 + 24).dp), color = colors.primary, thickness = 2.dp)
         }
@@ -552,7 +569,7 @@ internal fun InboxFolderTree(
     val existingHidden = inboxPrefPaths(mail.prefs, "hiddenFolders", id)
         .filterTo(mutableSetOf()) { path -> allRows.any { it.str("path") == path } }
     var showHidden by rememberSaveable(id) { mutableStateOf(false) }
-    val rows = drawerFolders(allRows, id, mail.prefs, account, existingHidden, showHidden)
+    val rows = drawerSidebarRows(allRows, id, mail.prefs, account, existingHidden, showHidden)
     val delimiter = inboxFolderDelimiter(allRows)
     val drag = remember(id) { InboxFolderDragState() }
     SideEffect { drag.visibleRows = rows }
@@ -572,8 +589,10 @@ internal fun InboxFolderTree(
     Column(modifier.fillMaxWidth()) {
         rows.forEach { row ->
             key(row.path) {
+                val folder = allRows.firstOrNull { it.str("path") == row.path }
+                    ?: json("path" to row.path, "name" to row.title, "delimiter" to delimiter)
                 InboxFolderRowItem(
-                    mail = mail, accountId = id, row = row,
+                    mail = mail, account = account, accountId = id, folder = folder, row = row,
                     selected = mail.query.account == id && mail.query.folder == row.path,
                     drag = drag, controller = controller, delimiter = delimiter,
                     onDragEnd = ::finishDrag,
