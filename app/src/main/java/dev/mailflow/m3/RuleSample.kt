@@ -12,7 +12,11 @@ internal class RuleSample(private val rows: List<JSONObject> = emptyList()) {
     private val blocked = mutableListOf<JSONObject>()
     private val spam = json("masterEnabled" to false, "trainingRecords" to 0, "maturity" to "insufficient",
         "decayThresholdDays" to 90)
-    private var webhook = json("available" to true, "format" to "generic", "linkAvailable" to true)
+    private var spamThreshold = 0.85
+    private var autoMoveThreshold = 0.95
+    private var webhook = json("available" to true, "format" to "generic", "linkAvailable" to true,
+        "urlConfigured" to false, "tokenConfigured" to false, "failures" to 0)
+    private var webhookPolicy = json("enabled" to true, "allowedOrigins" to JSONArray())
     private var active: String? = null
     private val scripts = linkedMapOf<String, String>()
 
@@ -48,28 +52,87 @@ internal class RuleSample(private val rows: List<JSONObject> = emptyList()) {
                 }
             }
             route.startsWith("/block-list/") -> blocked.removeAll { it.id == id }
-            route == "/spam/status" || route == "/spam/decay-threshold" && method == "GET" -> return JSONObject(spam.toString())
-            route == "/spam/enable" -> spam.put("masterEnabled", data.getBoolean("enabled"))
-            route == "/spam/thresholds" -> return json("spamThreshold" to .85, "autoMoveThreshold" to .95)
-            route == "/spam/decay-threshold" -> spam.put("decayThresholdDays", data.optInt("decayThresholdDays"))
-            route == "/spam/deletions" -> return JSONArray()
-            route == "/spam/explain" -> return json("verdict" to "ham", "method" to "rules", "rulesScore" to 0)
+            route == "/spam/status" && method == "GET" -> return JSONObject(spam.toString())
+            route == "/spam/decay-threshold" && method == "GET" ->
+                return json("decayThresholdDays" to spam.optInt("decayThresholdDays", 90))
+            route == "/spam/decay-threshold" && method == "PATCH" -> {
+                spam.put("decayThresholdDays", data.optInt("decayThresholdDays"))
+                return json("decayThresholdDays" to spam.optInt("decayThresholdDays", 90))
+            }
+            route == "/spam/enable" && method == "POST" -> {
+                spam.put("masterEnabled", data.optBoolean("enabled"))
+                return json("enabled" to data.optBoolean("enabled"))
+            }
+            route == "/spam/thresholds" && method == "GET" ->
+                return json("spamThreshold" to spamThreshold, "autoMoveThreshold" to autoMoveThreshold)
+            route == "/spam/thresholds" && method == "PATCH" -> {
+                if (data.has("spamThreshold")) spamThreshold = data.getDouble("spamThreshold")
+                if (data.has("autoMoveThreshold")) autoMoveThreshold = data.getDouble("autoMoveThreshold")
+                return json("spamThreshold" to spamThreshold, "autoMoveThreshold" to autoMoveThreshold)
+            }
+            route == "/spam/retrain-now" && method == "POST" ->
+                return json("ok" to true, "usersProcessed" to 1)
+            route == "/spam/reset-training-all" && method == "POST" -> {
+                val deleted = spam.optInt("trainingRecords")
+                spam.put("trainingRecords", 0)
+                spam.put("maturity", "insufficient")
+                return json("ok" to true, "deletedTrainingRecords" to deleted)
+            }
+            route == "/spam/deletions" && method == "GET" -> return JSONArray()
+            route == "/spam/authserv-ids" && method == "GET" -> {
+                val accountId = runCatching {
+                    URLDecoder.decode(path.substringAfter("accountId=", "").substringBefore("&"), "UTF-8")
+                }.getOrDefault("")
+                return json("accountId" to accountId, "trustedAuthservId" to null,
+                    "analyzed" to 0, "detected" to JSONArray())
+            }
+            route == "/spam/explain" && method == "GET" ->
+                return json("verdict" to "ham", "method" to "rules", "rulesScore" to 0)
             route == "/categories/sources" && method == "GET" -> return json("sources" to JSONArray(sources),
                 "builtinSets" to JSONArray(listOf("social_networks", "developer_platforms")))
-            route == "/categories/sources" -> {
+            route == "/categories/sources" && method == "POST" -> {
                 val source = sources.find { it.str("value") == data.str("value") }
                 if (source != null) source.put("enabled", true)
-                else sources.add(data.with("id", (++sequence).toString()).put("source_type", data.str("sourceType")).put("enabled", true))
+                else sources.add(data.with("id", (++sequence).toString()).put("source_type", data.str("sourceType"))
+                    .put("enabled", true).put("domain_count", 0))
+            }
+            route.startsWith("/categories/sources/") && route.endsWith("/refresh") && method == "POST" -> {
+                val sourceId = route.removePrefix("/categories/sources/").removeSuffix("/refresh")
+                val source = sources.find { it.id == sourceId }
+                    ?: error(tr("목록을 찾을 수 없습니다."))
+                source.put("domain_count", 0)
+                source.put("last_fetched_at", "2026-01-01T00:00:00Z")
+                return json("ok" to true, "domainCount" to 0, "error" to JSONObject.NULL)
             }
             route.startsWith("/categories/sources/") && method == "DELETE" -> sources.removeAll { it.id == id }
             route.startsWith("/categories/sources/") && method == "PATCH" ->
                 sources.find { it.id == id }?.put("enabled", data.optBoolean("enabled"))
+            route.startsWith("/categories/recategorize/") && method == "POST" -> return ok
+            route == "/webhooks/admin" && method == "GET" -> return JSONObject(webhookPolicy.toString())
+            route == "/webhooks/admin" && method == "PUT" -> {
+                webhookPolicy = json("enabled" to data.optBoolean("enabled"),
+                    "allowedOrigins" to (data.optJSONArray("allowedOrigins") ?: JSONArray()))
+                return JSONObject(webhookPolicy.toString())
+            }
+            route == "/webhooks/test" && method == "POST" -> return json("sent" to true)
             route == "/webhooks" -> {
-                if (method != "GET") {
-                    webhook = json("available" to true, "linkAvailable" to true, "enabled" to data.optBoolean("enabled"),
-                        "format" to data.str("format").ifBlank { "generic" }, "includeSubject" to data.optBoolean("includeSubject"),
-                        "includeSender" to data.optBoolean("includeSender"), "includeLink" to data.optBoolean("includeLink"),
-                        "urlConfigured" to (method != "DELETE" && (data.has("url") || webhook.optBoolean("urlConfigured"))))
+                if (method == "DELETE") {
+                    webhook = json("available" to true, "linkAvailable" to true, "format" to "generic",
+                        "urlConfigured" to false, "tokenConfigured" to false, "failures" to 0)
+                } else if (method != "GET") {
+                    val format = data.str("format").ifBlank { webhook.str("format").ifBlank { "generic" } }
+                    val tokenConfigured = when {
+                        format == "generic" -> false
+                        data.has("token") -> data.str("token").isNotEmpty()
+                        else -> webhook.optBoolean("tokenConfigured")
+                    }
+                    webhook = json("available" to true, "linkAvailable" to true,
+                        "enabled" to data.optBoolean("enabled"), "format" to format,
+                        "includeSubject" to data.optBoolean("includeSubject"),
+                        "includeSender" to data.optBoolean("includeSender"),
+                        "includeLink" to data.optBoolean("includeLink"),
+                        "urlConfigured" to (data.has("url") || webhook.optBoolean("urlConfigured")),
+                        "tokenConfigured" to tokenConfigured, "failures" to 0)
                 }
                 return webhook
             }
@@ -77,6 +140,12 @@ internal class RuleSample(private val rows: List<JSONObject> = emptyList()) {
                 val name = data.str("name").ifEmpty { URLDecoder.decode(path.substringAfter("?name=", ""), "UTF-8") }
                 when (id) {
                     "active" -> active = name.ifBlank { null }
+                    "check" -> return json("ok" to true, "warnings" to "", "message" to "")
+                    "settings" -> {
+                        val host = data.str("host").ifBlank { null }
+                        return json("settings" to json("host" to host, "port" to data.optInt("port").takeIf { it > 0 },
+                            "defaultHost" to "imap.example.invalid", "defaultPort" to 4190))
+                    }
                     "rename" -> {
                         val from = data.str("from")
                         val to = data.str("to")
@@ -93,6 +162,8 @@ internal class RuleSample(private val rows: List<JSONObject> = emptyList()) {
                     }
                 }
                 return ok.put("available", true).put("settings", JSONObject())
+                    .put("capabilities", json("implementation" to "Sample Sieve",
+                        "extensions" to JSONArray(listOf("fileinto"))))
                     .put("scripts", JSONArray(scripts.keys.map { json("name" to it, "active" to (it == active)) }))
             }
             else -> error(tr("체험 모드에서는 서버 작업을 실행할 수 없습니다."))

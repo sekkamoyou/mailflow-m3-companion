@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -31,10 +32,11 @@ internal fun spamAccountUpdate(account: JSONObject, enabled: Boolean, trusted: S
 @Composable
 fun SpamScreen(mail: Mailbox, back: () -> Unit) {
     val work = rememberRuleWork(mail)
+    val initialEntry = LocalSettingsEntry.current
     var status by remember { mutableStateOf<JSONObject?>(null) }
-    var blocklist by remember { mutableStateOf(false) }
+    var blocklist by rememberSaveable { mutableStateOf(initialEntry == "spam-blocked") }
     var account by remember { mutableStateOf<JSONObject?>(null) }
-    var model by remember { mutableStateOf(false) }
+    var model by rememberSaveable { mutableStateOf(initialEntry == "spam-learning") }
     var audit by remember { mutableStateOf<List<JSONObject>?>(null) }
     val admin = mail.user.optBoolean("isAdmin")
     suspend fun load() {
@@ -144,9 +146,24 @@ private fun SpamAccountScreen(mail: Mailbox, account: JSONObject, close: () -> U
     var enabled by remember { mutableStateOf(account.optBoolean("antispam_enabled")) }
     var trusted by remember { mutableStateOf(account.str("trusted_authserv_id")) }
     var detected by remember { mutableStateOf<JSONObject?>(null) }
+    val admin = mail.user.optBoolean("isAdmin")
     val dirty = account.optBoolean("antispam_enabled") != enabled || enabled && trusted.trim() != account.str("trusted_authserv_id")
     val path = "/accounts/${encode(account.id)}"
     val email = account.str("email_address")
+    LaunchedEffect(enabled, admin) {
+        if (!admin) return@LaunchedEffect
+        if (!enabled) {
+            detected = null
+            return@LaunchedEffect
+        }
+        try {
+            detected = mail.api.request("GET", "/spam/authserv-ids?accountId=${encode(account.id)}") as JSONObject
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // The manual lookup button below reports failures; the hint simply stays hidden here.
+        }
+    }
     RulePanel(tr("계정별 스팸 필터"), work, close, dirty, actions = {
         TextButton({
             work.ask(tr("스팸 설정을 변경할까요?"), tr("{1} 계정에 적용됩니다. 인증 서버 ID는 메일 제공자가 확인한 값만 사용하세요.", email), tr("저장")) {
@@ -160,7 +177,7 @@ private fun SpamAccountScreen(mail: Mailbox, account: JSONObject, close: () -> U
         if (enabled) {
             DirectoryField(tr("신뢰할 인증 서버 ID (선택)"), trusted, !work.busy) { trusted = it }
             RuleNote(tr("Authentication-Results 헤더에서 이 서버가 작성한 결과만 신뢰합니다. 확인하지 못했다면 비워 두세요."))
-            if (mail.user.optBoolean("isAdmin")) {
+            if (admin) {
                 TextButton({
                     work.run {
                         detected = mail.api.request("GET", "/spam/authserv-ids?accountId=${encode(account.id)}") as JSONObject
@@ -265,12 +282,7 @@ fun SpamExplanation(mail: Mailbox, id: String, close: () -> Unit) {
                 if (work.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (work.error.isNotBlank()) Text(work.error, color = MaterialTheme.colorScheme.error)
                 details?.let { data ->
-                    val verdict = when (data.str("verdict")) {
-                        "spam" -> tr("스팸")
-                        "ham" -> tr("정상 메일")
-                        "suspect", "suspicious" -> tr("스팸 의심")
-                        else -> data.str("verdict").ifBlank { tr("판정 기록 없음") }
-                    }
+                    val verdict = spamVerdictText(data.str("verdict"))
                     val confidence = data.optDouble("mlProbability", data.optDouble("confidence", Double.NaN))
                     Text(verdict + if (confidence.isFinite()) " · ${(confidence * 100).roundToInt()}%" else "")
                     Text(if (data.str("method") == "blended") tr("규칙 및 학습 모델") else tr("규칙 기반"))
@@ -296,6 +308,14 @@ fun SpamExplanation(mail: Mailbox, id: String, close: () -> Unit) {
         },
         confirmButton = { TextButton(close) { Text(tr("닫기")) } }
     )
+}
+
+internal fun spamVerdictText(verdict: String): String = when (verdict) {
+    "spam" -> tr("스팸")
+    "ham" -> tr("정상 메일")
+    "unsure", "uncertain" -> tr("불확실")
+    "suspect", "suspicious" -> tr("스팸 의심")
+    else -> verdict.ifBlank { tr("판정 기록 없음") }
 }
 
 internal fun isAutoSpamMessage(row: JSONObject): Boolean =

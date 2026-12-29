@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,9 +40,12 @@ internal fun categorySource(kind: String, value: String, label: String, builtins
 @Composable
 fun CategoryScreen(mail: Mailbox, back: () -> Unit) {
     val work = rememberRuleWork(mail)
+    val initialEntry = LocalSettingsEntry.current
     var entries by remember { mutableStateOf(emptyList<JSONObject>()) }
     var builtins by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var adding by remember { mutableStateOf(false) }
+    var socialFocus by rememberSaveable { mutableStateOf(initialEntry == "categories-social") }
+    val scroll = rememberScrollState()
     val global = mail.prefs.optBoolean("categorizationEnabled")
     val enabled = !work.busy && !mail.updatingPrefs
     suspend fun load() {
@@ -51,6 +55,16 @@ fun CategoryScreen(mail: Mailbox, back: () -> Unit) {
         builtins = (0 until sets.length()).map { sets.getString(it) }.associateWith { sourceSets[it] ?: it }
     }
     LaunchedEffect(mail) { work.attempt { load() } }
+    LaunchedEffect(socialFocus, work.busy, entries.size) {
+        if (!socialFocus || work.busy) return@LaunchedEffect
+        var frames = 0
+        while (scroll.maxValue == Int.MAX_VALUE && frames < 20) {
+            withFrameNanos { }
+            frames++
+        }
+        if (scroll.maxValue != Int.MAX_VALUE) scroll.scrollTo(scroll.maxValue)
+        socialFocus = false
+    }
 
     if (adding) {
         val used = entries.filter { it.str("source_type") == "builtin" }.map { it.str("value") }
@@ -60,7 +74,7 @@ fun CategoryScreen(mail: Mailbox, back: () -> Unit) {
         }
         return
     }
-    RulePanel(tr("카테고리"), work, back, actions = {
+    RulePanel(tr("카테고리"), work, back, scrollState = scroll, actions = {
         IconButton({ work.run { load() } }, enabled = enabled) { Icon(Icons.Outlined.Refresh, tr("새로고침")) }
     }) {
         DirectorySwitch(tr("모든 계정 자동 분류"), global, enabled) { mail.savePrefs(json("categorizationEnabled" to it)) }

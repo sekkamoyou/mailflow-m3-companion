@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 
 internal const val SIEVE_EXAMPLE_SCRIPT = """require ["fileinto"];
@@ -113,6 +114,27 @@ internal fun SieveScreen(mail: Mailbox, back: () -> Unit) {
     fun replaceScripts(result: JSONObject) {
         status = status?.with("scripts", result.getJSONArray("scripts"))
     }
+    suspend fun reloadQuietly() {
+        if (account.isEmpty()) return
+        try {
+            status = mail.api.request("GET", url) as JSONObject
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Keep the original failure visible when the follow-up status read also fails.
+        }
+    }
+    // A failed step may still have changed something on the server: refresh what is there now.
+    suspend fun guarded(block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            reloadQuietly()
+            throw e
+        }
+    }
     val scripts = status?.optJSONArray("scripts")?.objects().orEmpty()
     val names = scripts.map { it.str("name") }.toSet()
     val current = status
@@ -135,9 +157,11 @@ internal fun SieveScreen(mail: Mailbox, back: () -> Unit) {
         RulePanel(tr("필터 이름 변경"), work, { rename = null }, dirty = from != name, actions = {
             TextButton({
                 work.run {
-                    val to = sieveName(name, names)
-                    replaceScripts(mail.api.request("POST", "$url/rename", json("from" to from, "to" to to)) as JSONObject)
-                    rename = null
+                    guarded {
+                        val to = sieveName(name, names)
+                        replaceScripts(mail.api.request("POST", "$url/rename", json("from" to from, "to" to to)) as JSONObject)
+                        rename = null
+                    }
                 }
             }, enabled = !work.busy && from != name && name.isNotBlank()) { Text(tr("저장")) }
         }) { DirectoryField(tr("필터 이름"), name, !work.busy) { name = it } }
@@ -183,8 +207,10 @@ internal fun SieveScreen(mail: Mailbox, back: () -> Unit) {
                             val detail = if (activate) tr("‘{1}’ 필터를 실행하고 기존 필터를 중지합니다.", name)
                                 else tr("이 계정에서 서버 필터가 더 이상 실행되지 않습니다.")
                             work.ask(title, detail, tr("변경")) {
-                                val body = json("name" to name.takeIf { activate })
-                                replaceScripts(mail.api.request("POST", "$url/active", body) as JSONObject)
+                                guarded {
+                                    val body = json("name" to name.takeIf { activate })
+                                    replaceScripts(mail.api.request("POST", "$url/active", body) as JSONObject)
+                                }
                             }
                         }
                         FlowRow(verticalArrangement = Arrangement.Center) {
@@ -192,7 +218,9 @@ internal fun SieveScreen(mail: Mailbox, back: () -> Unit) {
                             TextButton({ rename = name; work.error = "" }, enabled = !work.busy) { Text(tr("이름 변경")) }
                             IconButton({
                                 work.ask(tr("필터를 삭제할까요?"), tr("‘{1}’ 필터가 서버에서 영구 삭제됩니다.", name), tr("삭제")) {
-                                    replaceScripts(mail.api.request("DELETE", "$url/script?name=${encode(name)}") as JSONObject)
+                                    guarded {
+                                        replaceScripts(mail.api.request("DELETE", "$url/script?name=${encode(name)}") as JSONObject)
+                                    }
                                 }
                             }, enabled = !active && !work.busy) { Icon(Icons.Outlined.Delete, tr("필터 삭제")) }
                         }
