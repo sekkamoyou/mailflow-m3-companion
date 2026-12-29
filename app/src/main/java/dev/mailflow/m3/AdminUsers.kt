@@ -29,6 +29,34 @@ internal val adminEmailPattern = Regex("""[^\s@]+@[^\s@]+\.[^\s@]+""")
 internal fun adminPasswordValid(value: String, confirmation: String) =
     value == confirmation && value.length >= 8 && value.toByteArray().size <= 72
 
+// Compare the same normalized values userChanges() sends, so whitespace or case-only edits
+// do not enable a save button that would send no changes at all.
+internal fun adminUserDirty(
+    current: JSONObject, name: String, recovery: String, admin: Boolean, ai: Boolean
+): Boolean {
+    val username = name.lowercase().trim()
+    val email = recovery.trim().lowercase()
+    return username != current.str("username").trim().lowercase() ||
+        email != current.str("recoveryEmail").trim().lowercase() ||
+        admin != current.optBoolean("isAdmin") ||
+        ai != current.optBoolean("aiEnabled")
+}
+
+internal fun adminUserErrorText(error: Throwable): String {
+    val raw = (error as? ApiError)?.details?.str("error").orEmpty().ifBlank { error.message.orEmpty() }
+    return when (raw) {
+        "Username already taken" -> tr("이미 사용 중인 사용자 이름입니다.")
+        "Invalid email address" -> tr("올바른 이메일 주소가 아닙니다.")
+        "Password must be at most 72 bytes" -> tr("비밀번호는 UTF-8 기준 72바이트 이하여야 합니다.")
+        "Password must be at least 8 characters" -> tr("비밀번호는 8자 이상이어야 합니다.")
+        "Cannot remove your own admin status" -> tr("자신의 관리자 권한을 해제할 수 없습니다.")
+        "Cannot delete your own account" -> tr("자신의 계정은 삭제할 수 없습니다.")
+        "This is the user's only way to sign in. Set a password for them first, with password sign-in turned on." ->
+            tr("이 계정의 유일한 로그인 방법입니다. 비밀번호 로그인을 켠 상태에서 먼저 비밀번호를 설정하세요.")
+        else -> error.userMessage()
+    }
+}
+
 internal fun adminAvatarBytes(value: String): ByteArray? {
     if (value.length > 700_000) return null
     val match = Regex("""^data:image/(?:jpeg|png|webp|gif);base64,([A-Za-z0-9+/=]+)$""").matchEntire(value) ?: return null
@@ -95,8 +123,8 @@ internal fun userChanges(
     require(email.isEmpty() || adminEmailPattern.matches(email)) { tr("복구 이메일 주소를 확인하세요.") }
     require(current.id != ownId || admin) { tr("자신의 관리자 권한을 해제할 수 없습니다.") }
     return JSONObject().apply {
-        if (username != current.str("username")) put("username", username)
-        if (email != current.str("recoveryEmail")) put("recoveryEmail", email)
+        if (username != current.str("username").trim().lowercase()) put("username", username)
+        if (email != current.str("recoveryEmail").trim().lowercase()) put("recoveryEmail", email)
         if (admin != current.optBoolean("isAdmin")) put("isAdmin", admin)
         if (ai != current.optBoolean("aiEnabled")) put("aiEnabled", ai)
     }
@@ -202,8 +230,7 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     val enabled = !actions.busy
-    val dirtyInfo = username != old || recovery != saved.str("recoveryEmail") ||
-        admin != saved.optBoolean("isAdmin") || ai != saved.optBoolean("aiEnabled")
+    val dirtyInfo = adminUserDirty(saved, username, recovery, admin, ai)
     val passwordTouched = password.isNotEmpty() || confirmation.isNotEmpty()
     val validPassword = adminPasswordValid(password, confirmation)
     val passwordOk = !passwordTouched || validPassword
@@ -215,7 +242,7 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
         dirtyInfo -> tr("변경 사항 저장")
         else -> tr("비밀번호 재설정")
     }
-    AdminFrame(if (creating) tr("사용자 추가") else tr("사용자 관리"), back, actions,
+    AdminFrame(if (creating) tr("사용자 추가") else tr("{1} 편집", old), back, actions,
         dirty = dirtyInfo || passwordTouched) {
         if (!creating) {
             val joined = messageDate(saved.str("created_at"), true)
@@ -223,14 +250,21 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
             if (self) AdminNote(tr("현재 로그인한 관리자입니다."))
         }
         AdminField(tr("사용자 이름"), username, enabled) { username = it.take(120) }
+        AdminNote(tr("MailFlow에 로그인할 때 사용합니다."))
         if (!creating) {
             AdminField(tr("복구 이메일"), recovery, enabled, KeyboardType.Email) { recovery = it }
+            AdminNote(tr("\"비밀번호를 잊으셨나요?\" 링크를 받습니다. 비워 두면 삭제됩니다."))
             AdminSwitch(tr("관리자 권한"), admin, !self && enabled) { admin = it }
             AdminSwitch(tr("AI 사용 허용"), ai, enabled) { ai = it }
             HorizontalDivider()
         }
         AdminHeading(if (creating) tr("초기 비밀번호") else tr("비밀번호 재설정"))
         AdminNote(tr("8자 이상, UTF-8 기준 72바이트 이하로 입력하세요."))
+        AdminNote(if (self) {
+            tr("비워 두면 현재 비밀번호가 유지됩니다. 다른 기기에서는 로그아웃되고 이 기기는 로그인 상태로 유지됩니다. 내 API 토큰도 함께 삭제됩니다.")
+        } else {
+            tr("비워 두면 현재 비밀번호가 유지됩니다. 새 비밀번호를 저장하면 모든 기기에서 로그아웃됩니다. 해당 사용자의 API 토큰도 함께 삭제됩니다.")
+        })
         AdminPasswordField(tr("새 비밀번호"), password, enabled) { password = it }
         AdminPasswordField(tr("새 비밀번호 확인"), confirmation, enabled) { confirmation = it }
         if (password.isNotEmpty() && password.length < 8) AdminNote(tr("비밀번호는 8자 이상이어야 합니다."), true)
@@ -248,7 +282,13 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
             }
             actions.confirm(label, detail, destructive = !creating && passwordTouched) {
                 if (creating) {
-                    api.request("POST", "/admin/users", json("username" to username.trim(), "password" to password))
+                    try {
+                        api.request("POST", "/admin/users", json("username" to username.trim(), "password" to password))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw IllegalArgumentException(adminUserErrorText(e))
+                    }
                     password = ""
                     confirmation = ""
                     mail.show(tr("사용자를 추가했습니다."))
@@ -260,7 +300,13 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
                 if (dirtyInfo) {
                     val changes = userChanges(saved, mail.user.id, username, recovery, admin, ai)
                     if (changes.length() > 0) {
-                        api.request("PATCH", path, changes)
+                        try {
+                            api.request("PATCH", path, changes)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            throw IllegalArgumentException(adminUserErrorText(e))
+                        }
                         if (self && changes.has("username")) mail.user = mail.user.with("username", changes.str("username"))
                         val updated = JSONObject(saved.toString())
                         changes.keys().forEach { updated.put(it, changes.get(it)) }
@@ -280,7 +326,7 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
                         throw e
                     } catch (e: Exception) {
                         if (infoSaved) mail.show(tr("사용자 정보를 저장했습니다."))
-                        throw IllegalArgumentException(tr("사용자 정보는 저장했지만 비밀번호를 변경하지 못했습니다. {1}", e.userMessage()))
+                        throw IllegalArgumentException(tr("사용자 정보는 저장했지만 비밀번호를 변경하지 못했습니다. {1}", adminUserErrorText(e)))
                     }
                 }
                 password = ""
@@ -300,6 +346,7 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
             AdminLoad(actions, { api.getAdmin("$path/identities") }) { data ->
                 val identities = data.getJSONArray("identities").objects()
                 if (identities.isEmpty()) AdminNote(tr("연결된 계정이 없습니다."))
+                else AdminNote(tr("비밀번호 로그인이 켜져 있는 동안 새 비밀번호를 설정하면 아래의 SSO 계정 연결도 해제됩니다."))
                 identities.forEach { identity ->
                     val provider = identity.str("provider_name")
                     val email = identity.str("email").ifBlank { identity.str("issuer") }
@@ -308,11 +355,18 @@ private fun UserEditor(mail: Mailbox, target: JSONObject, back: () -> Unit) {
                     AdminNote(adminIdentityUsageText(identity.str("last_used_at")))
                     AdminDelete(tr("연결 해제"), available) {
                         actions.confirm(tr("연결 해제"), tr("{1} 계정에서 {2} 계정({3})을 해제합니다. 다른 로그인 세션과 해당 제공업체의 API 토큰이 종료될 수 있습니다.", old, provider, email), true) {
-                            api.request("DELETE", "$path/identities/${encode(identity.id)}")
+                            try {
+                                api.request("DELETE", "$path/identities/${encode(identity.id)}")
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                throw IllegalArgumentException(adminUserErrorText(e))
+                            }
                             actions.reload()
                         }
                     }
                 }
+                if (identities.isNotEmpty()) AdminNote(tr("이 사용자가 로그인에 사용할 수 있는 로그인 제공자 계정입니다. 사용자가 모르는 계정은 연결을 해제하세요. 모든 기기에서 로그아웃도 됩니다."))
             }
             if (!self) {
                 HorizontalDivider()

@@ -81,10 +81,13 @@ internal fun appOrigin(value: String): String? {
 }
 
 // The backend builds every provider callback from APP_URL, not from the address the admin is
-// currently using. Warn when those origins differ so the registered redirect URI is corrected.
+// currently using. Warn when those origins differ, including a malformed configured APP_URL
+// (web originOf falls back to the raw text so the admin still sees the mismatch).
 internal fun oidcAppUrlMismatch(redirectBase: String, origin: String): Boolean {
-    val base = appOrigin(redirectBase) ?: return false
+    val raw = redirectBase.trim()
+    if (raw.isEmpty()) return false
     val here = appOrigin(origin) ?: return false
+    val base = appOrigin(raw) ?: return raw != origin.trim()
     return base != here
 }
 
@@ -186,7 +189,15 @@ internal fun AdminProviders(api: MailApi, back: () -> Unit) {
                                     Text(provider.str("name"), style = MaterialTheme.typography.titleMedium)
                                     AdminNote("$state · ${provider.str("issuer_url")}")
                                 }
-                                TextButton({ edit(provider) }) { Text(tr("편집")) }
+                                TextButton({ edit(provider) }, enabled = !actions.busy) { Text(tr("편집")) }
+                                AdminDelete(tr("삭제"), !actions.busy) {
+                                    actions.confirm(tr("제공업체 삭제"),
+                                        tr("{1} 제공업체의 연결 정보와 이 계정으로 인증한 토큰을 삭제합니다. 사용자가 로그인할 다른 수단이 있는지 확인하세요.", provider.str("name")), true) {
+                                        api.request("DELETE", "/admin/oidc/${encode(provider.id)}")
+                                        actions.notice = tr("로그인 제공업체를 삭제했습니다.")
+                                        actions.reload()
+                                    }
+                                }
                             }
                             val uri = adminOidcCallbackUri(base, provider.str("slug"))
                             if (uri.isNotEmpty()) {
@@ -419,6 +430,12 @@ internal fun AdminOAuth(api: MailApi, back: () -> Unit) {
     }
 }
 
+// A saved config stores port as a JSON number. Normalize it to text like the editable field so
+// selecting the same encryption option does not look like an edit or block deletion.
+internal fun smtpInitialForm(config: JSONObject?): JSONObject =
+    if (config == null) json("port" to "587", "tls" to "STARTTLS", "fromName" to "MailFlow")
+    else config.with("port", config.str("port").ifBlank { "587" })
+
 internal fun smtpPayload(form: JSONObject, password: String): JSONObject {
     val host = form.str("host").trim()
     val user = form.str("user").trim()
@@ -442,7 +459,7 @@ internal fun AdminSmtp(api: MailApi, back: () -> Unit) {
     AdminFrame(tr("시스템 메일"), back, actions) {
         AdminLoad(actions, { api.getAdmin(path) }) { data ->
             val config = data.optJSONObject("config")
-            val initial = remember { config ?: json("port" to "587", "tls" to "STARTTLS", "fromName" to "MailFlow") }
+            val initial = remember { smtpInitialForm(config) }
             var form by remember { mutableStateOf(initial) }
             var password by remember { mutableStateOf("") }
             val edited = form.toString() != initial.toString() || password.isNotEmpty()
@@ -456,7 +473,9 @@ internal fun AdminSmtp(api: MailApi, back: () -> Unit) {
             field("port", tr("포트"), KeyboardType.Number)
             AdminChoice(tr("연결 방식"), form.str("tls"),
                 mapOf("STARTTLS" to "STARTTLS (587)", "SSL" to "SSL/TLS (465)", "none" to tr("사용 안 함 (25)")), enabled) {
-                form = form.with("tls", it).with("port", when (it) { "SSL" -> "465"; "none" -> "25"; else -> "587" })
+                // The port is a separate input, as in the web SystemEmailSection; changing the
+                // encryption mode must not overwrite a manually configured port.
+                form = form.with("tls", it)
             }
             field("user", tr("사용자 이름"))
             AdminField(if (config?.str("pass") == ADMIN_KEEP_SECRET) tr("새 비밀번호 (비워 두면 유지)") else tr("비밀번호"),

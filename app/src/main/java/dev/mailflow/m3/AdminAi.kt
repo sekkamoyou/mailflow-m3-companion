@@ -117,6 +117,7 @@ internal fun AdminAi(api: MailApi, back: () -> Unit) {
             var form by remember { mutableStateOf(original) }
             actions.WatchEdits(form != original)
             val ready = !actions.busy
+            if (stored == null) AdminNote(tr("아직 구성된 AI 제공업체가 없습니다."))
             AdminSwitch(tr("AI 사용"), form.enabled, ready, tr("사용자별 권한은 사용자 관리에서 지정합니다.")) {
                 form = form.copy(enabled = it)
             }
@@ -176,6 +177,9 @@ internal fun AdminAi(api: MailApi, back: () -> Unit) {
                     TextButton({ form = form.copy(headers = form.headers + AdminHeader("")) },
                         enabled = ready && form.headers.size < 10) { Text(tr("헤더 추가")) }
                 }
+                // Match the web panel: the API-key test is shown only when the saved provider is
+                // API-key, not while switching to an unsaved ChatGPT account configuration.
+                if (stored?.str("provider") == "api-key") AdminAiTestButton(api, actions, ready)
             }
             AdminHeading(tr("접근 권한"))
             AdminSwitch(tr("메일 작성"), form.compose, ready) { form = form.copy(compose = it) }
@@ -192,12 +196,6 @@ internal fun AdminAi(api: MailApi, back: () -> Unit) {
                 }
             }, enabled = ready) { Text(tr("저장")) }
             if (stored != null) {
-                OutlinedButton({
-                    actions.confirm(tr("연결 테스트"), tr("저장된 모델에 짧은 테스트 요청을 보냅니다. 사용량이 차감될 수 있습니다.")) {
-                        api.request("POST", "$path/test")
-                        actions.notice = tr("AI 제공업체가 응답했습니다.")
-                    }
-                }, enabled = ready) { Text(tr("저장된 모델 테스트")) }
                 AdminDelete(tr("AI 설정 삭제"), ready) {
                     actions.confirm(tr("AI 설정 삭제"), tr("저장된 키와 모델 설정을 삭제합니다. 연결한 ChatGPT 계정은 별도로 해제해야 합니다."), true) {
                         api.request("DELETE", path)
@@ -207,6 +205,16 @@ internal fun AdminAi(api: MailApi, back: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun AdminAiTestButton(api: MailApi, actions: AdminActions, enabled: Boolean) {
+    OutlinedButton({
+        actions.confirm(tr("연결 테스트"), tr("저장된 모델에 짧은 테스트 요청을 보냅니다. 사용량이 차감될 수 있습니다.")) {
+            api.request("POST", "/admin/ai/test")
+            actions.notice = tr("AI 제공업체가 응답했습니다.")
+        }
+    }, enabled = enabled) { Text(tr("저장된 모델 테스트")) }
 }
 
 @Composable
@@ -300,11 +308,14 @@ private fun CodexConnection(api: MailApi, actions: AdminActions, onConnected: su
             }
         }
         state == CodexConnectionState.CONNECTED -> {
-            AdminDelete(tr("ChatGPT 연결 해제"), !actions.busy) {
-                actions.confirm(tr("ChatGPT 연결 해제"), tr("서버의 모든 사용자가 이 계정을 사용할 수 없게 됩니다."), true) {
-                    api.request("DELETE", base)
-                    phase = ""
-                    revision++
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AdminAiTestButton(api, actions, !actions.busy)
+                AdminDelete(tr("ChatGPT 연결 해제"), !actions.busy) {
+                    actions.confirm(tr("ChatGPT 연결 해제"), tr("서버의 모든 사용자가 이 계정을 사용할 수 없게 됩니다."), true) {
+                        api.request("DELETE", base)
+                        phase = ""
+                        revision++
+                    }
                 }
             }
         }

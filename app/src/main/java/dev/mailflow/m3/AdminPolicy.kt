@@ -24,6 +24,14 @@ internal fun mfaDeviceTrustNote(): String = tr(
     "2단계 인증을 다시 요구하기 전까지 인증된 기기를 신뢰할 기간입니다. 2단계 인증이 필수인지와 관계없이 모든 2단계 인증 로그인에 적용됩니다."
 )
 
+internal fun adminAppDisplayName(value: String): String {
+    val next = value.trim().ifBlank { "MailFlow M3" }
+    require(next.codePointCount(0, next.length) <= 60 && next.none { it.code < 32 || it.code == 127 }) {
+        tr("제어 문자 없이 60자 이내의 이름을 입력하세요.")
+    }
+    return next
+}
+
 // Never return the full settings object to the server or expose its unrelated credentials.
 internal fun loginRatePatch(attempts: String, minutes: String): JSONObject {
     val max = attempts.toIntOrNull()
@@ -40,8 +48,9 @@ internal fun AdminPolicy(mail: Mailbox, back: () -> Unit) {
     AdminFrame(tr("서버 설정"), back, actions) {
         AdminLoad(actions, {
             val settings = api.getAdmin("/admin/settings").getJSONObject("settings")
-            val providers = runCatching { api.getAdmin("/admin/oidc").optJSONArray("providers") }
-                .getOrNull() ?: JSONArray()
+            // A failed provider lookup must block this screen instead of pretending no SSO provider
+            // exists and unlocking MFA controls that the SSO-only guard should hide.
+            val providers = api.getAdmin("/admin/oidc").optJSONArray("providers") ?: JSONArray()
             json("settings" to settings,
                 "mfaLocked" to ssoOnlyMfaLocked(settings, providers),
                 "providerEnabled" to providers.objects().any { it.optBoolean("enabled") })
@@ -80,11 +89,7 @@ internal fun AdminPolicy(mail: Mailbox, back: () -> Unit) {
             AdminField(tr("앱 이름"), name, ready) { name = it }
             Button({
                 save(tr("앱 이름 저장"), tr("개인 이름을 설정하지 않은 사용자에게 새 앱 이름이 표시됩니다.")) {
-                    val next = name.trim().ifBlank { "MailFlow M3" }
-                    require(next.codePointCount(0, next.length) <= 60 && next.none { it.code < 32 || it.code == 127 }) {
-                        tr("제어 문자 없이 60자 이내의 이름을 입력하세요.")
-                    }
-                    json("app_display_name" to next)
+                    json("app_display_name" to adminAppDisplayName(name))
                 }
             }, enabled = ready && name.trim() != appName) { Text(tr("이름 저장")) }
 
