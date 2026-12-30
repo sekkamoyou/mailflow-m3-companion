@@ -142,6 +142,11 @@ private fun SettingsPanel(
         if (childPage == null) action() else afterBack = action
     }
     fun dismiss() = navigate(back)
+    fun closeSearch() {
+        query = ""
+        focusManager.clearFocus()
+        panelFocus.requestFocus()
+    }
     fun jump(entry: SettingsEntry) {
         navigate {
             if (entry.availableTo(mail.user, mail.api.demo)) {
@@ -685,7 +690,7 @@ private fun SettingsPanel(
                 .clickable(interactionSource = null, indication = null, onClick = ::dismiss)
                 .clearAndSetSemantics { })
         }
-        val backdrop = if (wide) Modifier.systemBarsPadding().padding(24.dp)
+        val backdrop = if (wide) Modifier.systemBarsPadding().imePadding().padding(24.dp)
             else Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)
         BoxWithConstraints(
             Modifier.fillMaxSize().then(backdrop),
@@ -700,7 +705,7 @@ private fun SettingsPanel(
                     .onPreviewKeyEvent { event ->
                         if (event.key != Key.Escape) return@onPreviewKeyEvent false
                         if (event.type == KeyEventType.KeyUp) {
-                            if (query.isNotEmpty()) query = "" else dismiss()
+                            if (query.isNotEmpty()) closeSearch() else dismiss()
                         }
                         true
                     }
@@ -802,7 +807,7 @@ private fun SettingsPanel(
                                     Box(Modifier.fillMaxSize().then(cover)) { childContent() }
                                 }
                             }
-                            BackHandler(query.isNotEmpty()) { query = "" }
+                            BackHandler(query.isNotEmpty(), onBack = ::closeSearch)
                             if (childPage == null || childContent == null || query.isNotBlank()) {
                                 val padding = if (wide) PaddingValues(SETTINGS_CONTENT_PADDING_DP.dp)
                                     else PaddingValues(horizontal = SETTINGS_MOBILE_PADDING_DP.dp, vertical = 20.dp)
