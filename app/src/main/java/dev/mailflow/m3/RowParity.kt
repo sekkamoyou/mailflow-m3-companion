@@ -389,3 +389,11 @@ internal class RowBodyCache(
         chars = 0
     }
 }
+
+// Only these context actions opt into the checked set. Read, star and archive still
+// pass the clicked row through Mailbox, which expands its own thread when applicable.
+internal fun rowMenuTargets(row: JSONObject, rows: List<JSONObject>, selection: Set<String>, action: String): List<JSONObject> =
+    if (selection.size > 1 && row.id in selection &&
+        (action == "move" || action == "delete" || action == "spam" || action == "ham"))
+        rows.filter { it.id in selection }
+    else listOf(row)

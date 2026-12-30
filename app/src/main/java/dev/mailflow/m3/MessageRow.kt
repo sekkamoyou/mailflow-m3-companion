@@ -421,8 +421,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     }
     DisposableEffect(row.id, gtdHover) { onDispose { gtdHover?.leave(row) } }
 
-    val targets = if (row.id in mail.selection && mail.selection.size > 1)
-        mail.messages.filter { it.id in mail.selection } else listOf(row)
+    val targets = rowMenuTargets(row, mail.messages, mail.selection, "move")
 
     Box(modifier.fillMaxWidth()) {
         SwipeToDismissBox(

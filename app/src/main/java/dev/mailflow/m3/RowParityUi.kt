@@ -359,9 +359,9 @@ internal fun RowActionMenuItems(
     val single = targets.size == 1
     val address = row.str("reply_from_email").ifBlank { row.str("from_email") }.trim()
     val subject = row.str("reply_subject").ifBlank { row.str("subject") }.trim()
-    val draft = single && mail.isDraft(first)
-    val anyUnread = targets.any { rowUnread(it, mail.threaded) }
-    val anyUnstar = targets.any { !rowStarred(it) }
+    val draft = mail.isDraft(row)
+    val anyUnread = rowUnread(row, mail.threaded)
+    val anyUnstar = rowStarToggle(row)
     val oneAccount = targets.all { it.str("account_id") == first.str("account_id") }
     val spam = mail.selectionSpam(targets)
     val spamPaths = mail.spamPaths(first.str("account_id"))
@@ -385,11 +385,11 @@ internal fun RowActionMenuItems(
         add(RowActionItem("detach", tr("새 창에서 열기"), Icons.AutoMirrored.Outlined.OpenInNew) { mail.detachRow(row) })
         add(RowActionItem("read", if (anyUnread) tr("읽음으로 표시") else tr("안 읽음으로 표시"),
             if (anyUnread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread) {
-            mail.flag(targets, "read", anyUnread)
+            mail.flag(listOf(row), "read", anyUnread, preserveSelection = true)
         })
         add(RowActionItem("star", if (anyUnstar) tr("별표 추가") else tr("별표 삭제"),
             if (anyUnstar) Icons.Outlined.StarOutline else Icons.Filled.Star) {
-            mail.flag(targets, "star", anyUnstar)
+            mail.flag(listOf(row), "star", anyUnstar, preserveSelection = true)
         })
         if (single && onDone != null) {
             add(RowActionItem("gtdDone", tr("완료로 표시"), Icons.Outlined.Check, action = onDone))
@@ -417,7 +417,7 @@ internal fun RowActionMenuItems(
             mail.composeForwardAsAttachment(row)
         })
         if (!draft) add(RowActionItem("archive", tr("보관"), Icons.Outlined.Archive) {
-            mail.change(targets, "archive")
+            mail.change(listOf(row), "archive")
         })
         if (oneAccount) add(RowActionItem("move", tr("이동"), Icons.AutoMirrored.Outlined.DriveFileMove) {
             onDialog("move", targets)
