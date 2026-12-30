@@ -406,6 +406,9 @@ internal fun RowActionMenuItems(
             })
         }
     }
+    if (account.isNotBlank() && (subject.isNotBlank() || address.isNotBlank())) group {
+        add(RowActionItem("find", tr("메일 검색"), Icons.Outlined.Search))
+    }
     group {
         add(RowActionItem("reply", tr("답장"), Icons.AutoMirrored.Outlined.Reply) {
             mail.composeReplyFromList(row, false)
@@ -443,6 +446,7 @@ internal fun RowActionMenuItems(
         if (mail.categorizedFor(account)) {
             add(RowActionItem("category", tr("분류 변경"), Icons.Outlined.Category))
         }
+        if (gtd) add(RowActionItem("gtd", tr("업무 정리"), Icons.Outlined.TaskAlt))
         if (address.matches(directoryAddress) && !isOwnMail(row, mail.accounts, mail.folders)) {
             add(RowActionItem("block", tr("발신자 차단"), Icons.Outlined.Block))
         }
@@ -519,6 +523,25 @@ internal fun RowActionMenuItems(
     }
 }
 
+@Composable
+internal fun RowSearchItems(mail: Mailbox, row: JSONObject, close: () -> Unit) {
+    val address = row.str("from_email").trim()
+    val subject = row.str("subject").trim()
+    fun search(field: String, term: String) {
+        close()
+        mail.endRowSelection()
+        mail.navigate(relatedMail(row.str("account_id"), field, term))
+    }
+    if (address.isNotBlank()) DropdownMenuItem(
+        text = { Text(tr("이 사람이 보낸 메일 찾기")) },
+        leadingIcon = { Icon(Icons.Outlined.PersonSearch, null) },
+        onClick = { search("from", address) })
+    if (subject.isNotBlank()) DropdownMenuItem(
+        text = { Text(tr("같은 제목의 메일 찾기")) },
+        leadingIcon = { Icon(Icons.Outlined.Search, null) },
+        onClick = { search("subject", subject) })
+}
+
 internal fun Mailbox.rowGtdEnabled(row: JSONObject): Boolean =
     pluginActive("gtd") && accounts.any { it.id == row.str("account_id") && it.gtdActive }
 
@@ -529,5 +552,77 @@ internal fun Mailbox.completeRowGtd(row: JSONObject) {
     scope.launch {
         val outcome = gtdCompleteInboxRow(this@completeRowGtd, row, next)
         show(if (outcome.ok) outcome.notices.joinToString("\n") else outcome.error)
+    }
+}
+
+@Composable
+internal fun RowGtdItems(mail: Mailbox, row: JSONObject, close: () -> Unit) {
+    val account = row.str("account_id")
+    if (!mail.rowGtdEnabled(row)) {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
+    val indexed = mail.gtdIndex.labels[row.id]
+    var resolved by remember(row.id) { mutableStateOf<List<String>>(emptyList()) }
+    var remove by remember(row.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(row.id, indexed, mail.gtdRevision) {
+        if (indexed != null) return@LaunchedEffect
+        try {
+            val result = mail.api.request("POST", "/gtd/metadata",
+                json("accountId" to account, "messageIds" to JSONArray().put(row.id))) as JSONObject
+            resolved = gtdMetadataFor(result, row.id)?.states.orEmpty()
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { mail.show(gtdErrorText(e)) }
+    }
+    val states = indexed ?: resolved
+    gtdNames.forEach { (id, title) ->
+        DropdownMenuItem(text = { Text(title) }, enabled = !mail.mutating, onClick = {
+            close()
+            GtdOpenTracker.cancelAutoReadFor(row)
+            mail.scope.launch {
+                val result = gtdClassifyMany(mail, listOf(row), id)
+                val notice = gtdBulkNotice(result, title)
+                if (notice == null) mail.show(tr("라벨을 적용할 수 없습니다."))
+                else if (!gtdBulkUndoable(result)) mail.show(notice)
+                else {
+                    mail.snackbar.currentSnackbarData?.dismiss()
+                    val response = mail.snackbar.showSnackbar(notice, tr("실행 취소"), duration = SnackbarDuration.Long)
+                    if (response == SnackbarResult.ActionPerformed && !gtdUndoMany(mail, result.undoTokens)) {
+                        mail.show(tr("라벨을 실행취소할 수 없습니다."))
+                    }
+                }
+            }
+        })
+    }
+    if (states.isNotEmpty()) HorizontalDivider()
+    states.distinct().filter { it in gtdNames }.forEach { id ->
+        DropdownMenuItem(text = { Text(tr("{1}에서 제거", gtdNames.getValue(id))) },
+            leadingIcon = { Icon(Icons.Outlined.Remove, null) }, enabled = !mail.mutating, onClick = { remove = id })
+    }
+    remove?.takeIf { it in states }?.let { id ->
+        AlertDialog(onDismissRequest = { remove = null }, title = { Text(tr("분류를 해제할까요?")) },
+            text = { Text(tr("해당 GTD 폴더에서 이 메일의 사본을 삭제합니다.")) },
+            confirmButton = {
+                TextButton({
+                    close()
+                    GtdOpenTracker.cancelAutoReadFor(row)
+                    mail.scope.launch {
+                        try {
+                            val response = mail.api.request("DELETE", "/gtd/classify",
+                                json("messageId" to row.id, "state" to id)) as JSONObject
+                            val removed = response.optBoolean("removed")
+                            if (removed && response.str("folder") == row.str("folder") && mail.current?.id == row.id) {
+                                mail.closeMessage()
+                            }
+                            mail.refresh()
+                            mail.gtdIndex.reload(mail)
+                            GtdOpenTracker.revision++
+                            mail.show(if (removed) tr("분류를 해제했습니다.") else tr("이미 해제된 분류입니다."))
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { mail.show(gtdErrorText(e)) }
+                    }
+                }, enabled = !mail.mutating) { Text(tr("확인")) }
+            },
+            dismissButton = { TextButton({ remove = null }) { Text(tr("취소")) } })
     }
 }

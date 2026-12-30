@@ -173,7 +173,10 @@ private fun ActiveRowMenu(menu: RowMenuController) {
         var view by remember { mutableStateOf(request.action) }
         val scroll = rememberScrollState()
         val mobile = rowsMatchMobile(with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp().value.toInt() })
-        fun back() = menu.close()
+        fun back() {
+            if (request.action.isNotEmpty() || view.isEmpty()) menu.close()
+            else view = if (view == "sender") "category" else ""
+        }
         fun targets(action: String) = rowMenuTargets(row, rows, request.selection, action)
         fun printRow() {
             scope.launch {
@@ -186,7 +189,7 @@ private fun ActiveRowMenu(menu: RowMenuController) {
             }
         }
         when (view) {
-            "", "category" -> RowMenuPanel(request.anchor, mobile, ::back) {
+            "", "category", "find", "gtd" -> RowMenuPanel(request.anchor, mobile, ::back) {
                 Column(Modifier.verticalScroll(if (view.isEmpty()) scroll else rememberScrollState())
                     .onPreviewKeyEvent { event ->
                         if (view.isNotEmpty() && event.key == Key.DirectionLeft) {
@@ -212,6 +215,7 @@ private fun ActiveRowMenu(menu: RowMenuController) {
                             leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, null) }, onClick = ::back)
                         HorizontalDivider()
                         when (view) {
+                            "find" -> RowSearchItems(mail, row, menu::close)
                             "category" -> {
                                 categories.forEach { (id, name) ->
                                     DropdownMenuItem(text = { Text(name) }, onClick = {
@@ -224,6 +228,7 @@ private fun ActiveRowMenu(menu: RowMenuController) {
                                     DropdownMenuItem(text = { Text(tr("이 발신자 자동 분류")) }, onClick = { view = "sender" })
                                 }
                             }
+                            "gtd" -> RowGtdItems(mail, row, menu::close)
                         }
                     }
                 }
