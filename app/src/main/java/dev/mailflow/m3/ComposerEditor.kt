@@ -1018,7 +1018,9 @@ private fun HtmlSource(
     dismiss: () -> Unit,
     apply: (MailDocument) -> Unit
 ) {
-    var field by remember { mutableStateOf(TextFieldValue(document.toHtml())) }
+    val original = remember { document.toHtml() }
+    var field by remember { mutableStateOf(TextFieldValue(original)) }
+    var discard by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
@@ -1072,20 +1074,25 @@ private fun HtmlSource(
             finally { busy = false }
         }
     }
+    fun closeSource() {
+        if (busy || picking) return
+        if (field.text == original) dismiss() else discard = true
+    }
     Dialog(
-        onDismissRequest = { if (!busy) dismiss() },
+        onDismissRequest = ::closeSource,
         properties = DialogProperties(
             usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
             dismissOnBackPress = !busy, dismissOnClickOutside = false
         )
     ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        Surface(Modifier.safeDrawingPadding().imePadding().padding(16.dp).widthIn(max = 760.dp).fillMaxSize(),
+            shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("뒤로"), !busy) { dismiss() }
+                    BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("뒤로"), !busy) { closeSource() }
                     Text(tr("HTML 편집"), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -1121,12 +1128,18 @@ private fun HtmlSource(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton({ dismiss() }, enabled = !busy) { Text(tr("취소")) }
+                    TextButton(::closeSource, enabled = !busy) { Text(tr("취소")) }
                     Button({ applySource() }, enabled = !busy) { Text(tr("적용")) }
                 }
             }
         }
     }
+    if (discard) AlertDialog(
+        onDismissRequest = { discard = false },
+        title = { Text(tr("수정한 내용을 버릴까요?")) },
+        confirmButton = { TextButton(dismiss) { Text(tr("변경 버리기")) } },
+        dismissButton = { TextButton({ discard = false }) { Text(tr("계속 작성")) } }
+    )
     if (picking && templatePicker != null) {
         templatePicker({ fragment -> insert(fragment); picking = false }, { picking = false })
     }
