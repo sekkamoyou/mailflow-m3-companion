@@ -11,7 +11,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.FormatIndentDecrease
@@ -312,6 +311,7 @@ internal fun FormattingBar(
 
     var link by remember { mutableStateOf<String?>(null) }
     var styles by remember { mutableStateOf(false) }
+    var styleAnchor by remember { mutableStateOf("styles") }
     var table by remember { mutableStateOf(false) }
     var tablePick by remember { mutableStateOf(false) }
     val localSource = remember { mutableStateOf(false) }
@@ -532,14 +532,103 @@ internal fun FormattingBar(
     }
 
     @Composable
+    fun ToolPopup(key: String) {
+        if (key == "table" && tablePick) {
+            DropdownMenu(expanded = true, onDismissRequest = { release(); tablePick = false }) {
+                for ((rows, columns) in COMPOSE_TABLE_PRESETS) {
+                    DropdownMenuItem(
+                        text = { Text("${rows}×${columns}") },
+                        onClick = { insertTablePreset(rows, columns) }
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(tr("직접 지정")) },
+                    onClick = { release(); tablePick = false; table = true }
+                )
+            }
+        }
+        if (styles && key == styleAnchor) {
+            val currentFamily = cursor.typingValues[Format.FONT]
+                ?: document.marks.find { it.kind == Format.FONT && it.start <= start && it.end >= end }?.value
+                ?: if (document.text.isEmpty() && document.marks.isEmpty()) (savedFamily.ifBlank { "" }) else ""
+            val currentSize = cursor.typingValues[Format.SIZE]
+                ?: document.marks.find { it.kind == Format.SIZE && it.start <= start && it.end >= end }?.value
+                ?: if (document.text.isEmpty() && document.marks.isEmpty()) savedSize else ComposeStylePrefs.DEFAULT_SIZE
+            val activeColor = cursor.typingValues[Format.COLOR]
+                ?: document.marks.find { it.kind == Format.COLOR && it.start <= start && it.end >= end }?.value.orEmpty()
+            val activeHighlight = cursor.typingValues[Format.HIGHLIGHT]
+                ?: document.marks.find { it.kind == Format.HIGHLIGHT && it.start <= start && it.end >= end }?.value.orEmpty()
+            StyleOptions(
+                line = start == end, active = active, currentFamily = currentFamily, currentSize = currentSize,
+                activeColor = activeColor, activeHighlight = activeHighlight, currentAlign = currentAlign,
+                currentHeading = currentHeading, quoteActive = quoteActive, codeBlockActive = codeBlockActive,
+                dismiss = { release(); styles = false },
+                chooseFont = { applyInlineStyle(Format.FONT, it) },
+                chooseSize = { applyInlineStyle(Format.SIZE, it) },
+                chooseColor = { applyInlineStyle(Format.COLOR, it) },
+                chooseHighlight = { applyInlineStyle(Format.HIGHLIGHT, it) },
+                clearHighlight = {
+                    release()
+                    if (start == end) change(document.clearMark(Format.HIGHLIGHT, lineStart, lineEnd))
+                    else change(document.clearMark(Format.HIGHLIGHT, start, end))
+                    styles = false
+                },
+                chooseAlign = { applyBlock(Format.ALIGN, it) },
+                chooseHeading = { applyBlock(Format.HEADING, it) },
+                chooseQuote = { toggleQuote(); styles = false },
+                chooseCodeBlock = { toggleCodeBlock(); styles = false }
+            )
+        }
+        if (key == "link") link?.let { value ->
+            val existing = document.marks.find { it.kind == Format.LINK && it.start <= start && end <= it.end }
+            val first = if (existing != null && start == end) existing.start else start
+            val last = if (existing != null && start == end) existing.end else end
+            val normalized = normalizeMailLink(value)
+            ComposeFormattingPopup(
+                onDismissRequest = { release(); link = null },
+                title = { Text(tr("링크")) },
+                text = {
+                    Column {
+                        OutlinedTextField(value, { link = it }, singleLine = true, label = { Text(tr("링크 주소")) })
+                        if (value.isNotBlank() && normalized == null) Text(tr("지원하지 않는 링크 주소입니다."),
+                            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        if (existing != null) TextButton({
+                            release()
+                            change(document.clearMark(Format.LINK, existing.start, existing.end))
+                            link = null
+                        }) { Text(tr("링크 삭제")) }
+                    }
+                },
+                confirmButton = {
+                    TextButton({
+                        val href = normalized ?: return@TextButton
+                        release()
+                        if (first == last) {
+                            change(cursor.insert(document, MailDocument(href, listOf(Mark(0, href.length, Format.LINK, href)))))
+                        } else {
+                            val cleared = document.clearMark(Format.LINK, first, last)
+                            change(cleared.copy(marks = cleared.marks + Mark(first, last, Format.LINK, href), source = null))
+                        }
+                        link = null
+                    }, enabled = normalized != null) { Text(tr("적용")) }
+                },
+                dismissButton = { TextButton({ release(); link = null }) { Text(tr("취소")) } })
+        }
+    }
+
+    @Composable
     fun ToolIcon(key: String, icon: ImageVector, label: String, canClick: Boolean = enabled, selected: Boolean? = null, action: () -> Unit) {
         val modifier = Modifier.focusRequester(focuser(key)).onFocusChanged { if (it.isFocused) focusedKey = key }
-        if (selected != null) {
-            IconToggleButton(checked = selected, onCheckedChange = { if (canClick) action() }, enabled = canClick, modifier = modifier) {
-                Icon(icon, label)
+        Box {
+            if (selected != null) {
+                IconToggleButton(checked = selected, onCheckedChange = { if (canClick) action() }, enabled = canClick, modifier = modifier) {
+                    Icon(icon, label)
+                }
+            } else {
+                IconButton(onClick = { if (canClick) action() }, enabled = canClick, modifier = modifier) { Icon(icon, label) }
             }
-        } else {
-            IconButton(onClick = { if (canClick) action() }, enabled = canClick, modifier = modifier) { Icon(icon, label) }
+            ToolPopup(key)
         }
     }
 
@@ -558,10 +647,10 @@ internal fun FormattingBar(
             toggle(Format.STRIKE)
         },
         M3FormatTool("styles", Icons.Outlined.FormatColorText, tr("글꼴 및 정렬")) {
-            savedRange = cursor.selection; styles = true
+            savedRange = cursor.selection; styleAnchor = "styles"; styles = true
         },
         M3FormatTool("heading", Icons.Outlined.Title, tr("문단 스타일")) {
-            savedRange = cursor.selection; styles = true
+            savedRange = cursor.selection; styleAnchor = "heading"; styles = true
         },
         M3FormatTool("ltr", Icons.Outlined.FormatTextdirectionLToR, tr("왼쪽에서 오른쪽으로"), selected = currentDirection == "ltr") {
             applyDirection("ltr")
@@ -628,17 +717,20 @@ internal fun FormattingBar(
         }
     )
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compactToolbar = m3ComposeToolbarIsCompact(maxWidth.value)
+        val compactToolbar = m3ComposeToolbarIsCompact(maxWidth.value, compactHeader)
         if (compactHeader && compactToolbar && onAttach != null) {
             val toolByKey = tools.associateBy { it.key }
             @Composable fun CompactTool(key: String, modifier: Modifier = Modifier) {
                 val tool = toolByKey[key] ?: return
-                M3ComposeToolButton(
-                    tool.label, enabled = tool.canClick, selected = tool.selected,
-                    modifier = modifier.focusRequester(focuser(key)).onFocusChanged { if (it.isFocused) focusedKey = key },
-                    onClick = tool.action
-                ) {
-                    Icon(tool.icon, null, Modifier.size(24.dp))
+                Box {
+                    M3ComposeToolButton(
+                        tool.label, enabled = tool.canClick, selected = tool.selected,
+                        modifier = modifier.focusRequester(focuser(key)).onFocusChanged { if (it.isFocused) focusedKey = key },
+                        onClick = tool.action
+                    ) {
+                        Icon(tool.icon, null, Modifier.size(24.dp))
+                    }
+                    ToolPopup(key)
                 }
             }
             Column(Modifier.fillMaxWidth()) {
@@ -646,7 +738,7 @@ internal fun FormattingBar(
                 if (imageError.isNotBlank()) Text(imageError, color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 Row(
-                    Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp)
+                    Modifier.fillMaxWidth().height(48.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)
                         .semantics { contentDescription = tr("서식") }
                         .onPreviewKeyEvent { handleToolbarKey(it, compactToolbar, showMore) },
                     verticalAlignment = Alignment.CenterVertically
@@ -751,105 +843,45 @@ internal fun FormattingBar(
             }
         }
     }
-    if (source) HtmlSource(document, templatePicker, sourceActions, { source = false }) {
+    if (source) HtmlSource(document, templatePicker, sourceActions, { release(); source = false }) {
+        savedRange = null
         cursor.place(it.text.length)
         change(it)
         source = false
     }
-    if (tablePick) AlertDialog(
-        onDismissRequest = { release(); tablePick = false },
-        title = { Text(tr("표 삽입")) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for ((rows, columns) in COMPOSE_TABLE_PRESETS) {
-                        FilterChip(false, { insertTablePreset(rows, columns) }, { Text("${rows}×${columns}") })
-                    }
-                }
-                TextButton({ release(); tablePick = false; table = true }) { Text(tr("직접 지정")) }
-            }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton({ release(); tablePick = false }) { Text(tr("취소")) } }
-    )
     if (table) TableEditor(remember { ComposerTable.blank() }, { release(); table = false }) {
         release()
         val part = MailDocument("▦", listOf(Mark(0, 1, Format.TABLE, it)))
         change(cursor.insert(document, part))
         table = false
     }
-    if (styles) {
-        val currentFamily = cursor.typingValues[Format.FONT]
-            ?: document.marks.find { it.kind == Format.FONT && it.start <= start && it.end >= end }?.value
-            ?: if (document.text.isEmpty() && document.marks.isEmpty()) (savedFamily.ifBlank { "" }) else ""
-        val currentSize = cursor.typingValues[Format.SIZE]
-            ?: document.marks.find { it.kind == Format.SIZE && it.start <= start && it.end >= end }?.value
-            ?: if (document.text.isEmpty() && document.marks.isEmpty()) savedSize else ComposeStylePrefs.DEFAULT_SIZE
-        val activeColor = cursor.typingValues[Format.COLOR]
-            ?: document.marks.find { it.kind == Format.COLOR && it.start <= start && it.end >= end }?.value.orEmpty()
-        val activeHighlight = cursor.typingValues[Format.HIGHLIGHT]
-            ?: document.marks.find { it.kind == Format.HIGHLIGHT && it.start <= start && it.end >= end }?.value.orEmpty()
-        StyleOptions(
-            line = start == end, active = active, currentFamily = currentFamily, currentSize = currentSize,
-            activeColor = activeColor, activeHighlight = activeHighlight, currentAlign = currentAlign,
-            currentHeading = currentHeading, quoteActive = quoteActive, codeBlockActive = codeBlockActive,
-            dismiss = { release(); styles = false },
-            chooseFont = { applyInlineStyle(Format.FONT, it) },
-            chooseSize = { applyInlineStyle(Format.SIZE, it) },
-            chooseColor = { applyInlineStyle(Format.COLOR, it) },
-            chooseHighlight = { applyInlineStyle(Format.HIGHLIGHT, it) },
-            clearHighlight = {
-                release()
-                if (start == end) change(document.clearMark(Format.HIGHLIGHT, lineStart, lineEnd))
-                else change(document.clearMark(Format.HIGHLIGHT, start, end))
-                styles = false
-            },
-            chooseAlign = { applyBlock(Format.ALIGN, it) },
-            chooseHeading = { applyBlock(Format.HEADING, it) },
-            chooseQuote = { toggleQuote(); styles = false },
-            chooseCodeBlock = { toggleCodeBlock(); styles = false }
-        )
-    }
-    link?.let { value ->
-        val existing = document.marks.find { it.kind == Format.LINK && it.start <= start && end <= it.end }
-        val first = if (existing != null && start == end) existing.start else start
-        val last = if (existing != null && start == end) existing.end else end
-        val normalized = normalizeMailLink(value)
-        AlertDialog(
-            onDismissRequest = { release(); link = null },
-            title = { Text(tr("링크")) },
-            text = {
-                Column {
-                    OutlinedTextField(value, { link = it }, singleLine = true, label = { Text(tr("링크 주소")) })
-                    if (value.isNotBlank() && normalized == null) Text(tr("지원하지 않는 링크 주소입니다."),
-                        color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    if (existing != null) TextButton({
-                        release()
-                        change(document.clearMark(Format.LINK, existing.start, existing.end))
-                        link = null
-                    }) { Text(tr("링크 삭제")) }
-                }
-            },
-            confirmButton = {
-                TextButton({
-                    val href = normalized ?: return@TextButton
-                    release()
-                    if (first == last) {
-                        change(cursor.insert(document, MailDocument(href, listOf(Mark(0, href.length, Format.LINK, href)))))
-                    } else {
-                        val cleared = document.clearMark(Format.LINK, first, last)
-                        change(cleared.copy(marks = cleared.marks + Mark(first, last, Format.LINK, href), source = null))
-                    }
-                    link = null
-                }, enabled = normalized != null) { Text(tr("적용")) }
-            },
-            dismissButton = { TextButton({ release(); link = null }) { Text(tr("취소")) } })
-    }
     if (emoji) {
         EmojiPickerDialog(onDismiss = { release(); emoji = false }) { symbol ->
             release()
             change(cursor.insert(document, MailDocument(symbol)))
             emoji = false
+        }
+    }
+}
+
+// Keep keyboard, selection and dismissal local to the toolbar that opened the popup.
+// DropdownMenu supplies the single scroll container even on a short landscape screen.
+@Composable
+private fun ComposeFormattingPopup(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null
+) {
+    DropdownMenu(expanded = true, onDismissRequest = onDismissRequest, modifier = Modifier.width(320.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ProvideTextStyle(MaterialTheme.typography.titleSmall, title)
+            text()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                dismissButton?.invoke()
+                confirmButton()
+            }
         }
     }
 }
@@ -870,9 +902,9 @@ private fun StyleOptions(
     @Composable fun section(name: String) {
         Text(name, style = MaterialTheme.typography.labelLarge, color = colors.primary, modifier = Modifier.padding(top = 6.dp))
     }
-    AlertDialog(onDismissRequest = dismiss, title = { Text(if (line) tr("현재 줄 서식") else tr("선택 영역 서식")) },
+    ComposeFormattingPopup(onDismissRequest = dismiss, title = { Text(if (line) tr("현재 줄 서식") else tr("선택 영역 서식")) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column {
                 section(tr("문단 스타일"))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val headingChoices = listOf("" to tr("본문")) + (1..6).map { it.toString() to tr("제목 {1}", it) }

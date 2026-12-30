@@ -18,7 +18,10 @@ class M3ComposeUiTest {
 
         assertTrue(m3ComposeUsesReplyTabs(360f, windowed = false))
         assertFalse(m3ComposeUsesReplyTabs(360f, windowed = true))
-        assertFalse(m3ComposeUsesReplyTabs(600f, windowed = false))
+        assertTrue(m3ComposeUsesReplyTabs(600f, windowed = false))
+        assertTrue(m3ComposeUsesReplyTabs(839f, windowed = false))
+        assertFalse(m3ComposeUsesReplyTabs(840f, windowed = false))
+        assertFalse(m3ComposeUsesReplyTabs(540f, windowed = true))
     }
 
     @Test fun ccAndBccOpenIndividuallyAndStayOpen() {
@@ -59,7 +62,10 @@ class M3ComposeUiTest {
     @Test fun compactFormattingToolbarKeepsPrimaryToolsAndRevealsTheRest() {
         assertTrue(m3ComposeToolbarIsCompact(360f))
         assertTrue(m3ComposeToolbarIsCompact(599f))
-        assertFalse(m3ComposeToolbarIsCompact(600f))
+        assertFalse(m3ComposeToolbarIsCompact(600f, composeHeader = false))
+        assertTrue(m3ComposeToolbarIsCompact(600f))
+        assertTrue(m3ComposeToolbarIsCompact(1119f))
+        assertFalse(m3ComposeToolbarIsCompact(1120f))
         assertTrue(m3ComposeToolbarIsCompact(Float.NaN))
 
         val collapsed = m3ComposeVisibleToolKeys(compact = true, showMore = false)

@@ -23,8 +23,8 @@ import androidx.compose.ui.unit.dp
 // unit tested without a device. The web mobile header drops secondary actions into a sheet on
 // narrow phones while keeping Send and the title readable.
 internal const val M3_COMPOSE_QUICK_ACTIONS_MIN_WIDTH = 380f
-internal const val M3_COMPOSE_REPLY_TABS_MAX_WIDTH = 600f
-internal const val M3_COMPOSE_TOOLBAR_COMPACT_MAX_WIDTH = 600f
+internal const val M3_COMPOSE_REPLY_TABS_MAX_WIDTH = 840f
+internal const val M3_COMPOSE_TOOLBAR_COMPACT_MAX_WIDTH = 1120f
 internal const val M3_COMPOSE_SEND_LABEL_MIN_WIDTH = 420f
 
 internal fun m3ComposeHeaderShowsQuickActions(widthDp: Float): Boolean =
@@ -33,8 +33,10 @@ internal fun m3ComposeHeaderShowsQuickActions(widthDp: Float): Boolean =
 internal fun m3ComposeUsesReplyTabs(widthDp: Float, windowed: Boolean): Boolean =
     !windowed && (!widthDp.isFinite() || widthDp < M3_COMPOSE_REPLY_TABS_MAX_WIDTH)
 
-internal fun m3ComposeToolbarIsCompact(widthDp: Float): Boolean =
-    !widthDp.isFinite() || widthDp < M3_COMPOSE_TOOLBAR_COMPACT_MAX_WIDTH
+// RichToolbar uses a 1120px container breakpoint. Smaller embedded editors
+// (signatures, templates and quotes) retain their own 600dp breakpoint.
+internal fun m3ComposeToolbarIsCompact(widthDp: Float, composeHeader: Boolean = true): Boolean =
+    !widthDp.isFinite() || widthDp < (if (composeHeader) M3_COMPOSE_TOOLBAR_COMPACT_MAX_WIDTH else 600f)
 
 internal fun m3ComposeShowsSendLabel(widthDp: Float): Boolean =
     widthDp.isFinite() && widthDp >= M3_COMPOSE_SEND_LABEL_MIN_WIDTH
@@ -143,6 +145,32 @@ internal fun M3ComposeSheetAction(
     )
 }
 
+private fun priorityChoices() = listOf(
+    Triple("high", tr("높음"), Icons.Outlined.PriorityHigh),
+    Triple("normal", tr("보통"), Icons.Outlined.Flag),
+    Triple("low", tr("낮음"), Icons.Outlined.ArrowDownward)
+)
+
+@Composable
+internal fun ComposePriorityMenu(
+    selected: String,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onPick: (String) -> Unit
+) {
+    DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
+        for ((key, label, icon) in priorityChoices()) {
+            DropdownMenuItem(
+                text = { Text(label) },
+                leadingIcon = { Icon(icon, null) },
+                trailingIcon = { if (selected == key) Icon(Icons.Outlined.Check, null) },
+                enabled = enabled,
+                onClick = { onPick(key) }
+            )
+        }
+    }
+}
+
 @Composable
 internal fun M3ComposePrioritySheet(
     selected: String,
@@ -151,12 +179,7 @@ internal fun M3ComposePrioritySheet(
     onPick: (String) -> Unit
 ) {
     M3ComposeActionSheet(tr("중요도"), onDismiss) {
-        val choices: List<Triple<String, String, ImageVector>> = listOf(
-            Triple("high", tr("높음"), Icons.Outlined.PriorityHigh),
-            Triple("normal", tr("보통"), Icons.Outlined.Flag),
-            Triple("low", tr("낮음"), Icons.Outlined.ArrowDownward)
-        )
-        for ((key, label, icon) in choices) {
+        for ((key, label, icon) in priorityChoices()) {
             M3ComposeSheetAction(icon, label, enabled = enabled, selected = selected == key) { onPick(key) }
         }
         M3ComposeSheetAction(Icons.Outlined.Close, tr("취소")) { onDismiss() }

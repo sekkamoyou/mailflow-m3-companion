@@ -1209,20 +1209,20 @@ fun ComposerScreen(
                                     enabled = enabled && !state.discarding
                                 ) { Icon(Icons.Outlined.Delete, tr("삭제"), tint = colors.onSurfaceVariant) }
                             }
-                            IconButton({ prioritySheet = true }, enabled = enabled) {
-                                val priorityIcon = when (form.priority) {
-                                    "high" -> Icons.Outlined.PriorityHigh
-                                    "low" -> Icons.Outlined.ArrowDownward
-                                    else -> Icons.Outlined.Flag
+                            Box {
+                                IconButton({ prioritySheet = true }, enabled = enabled) {
+                                    val priorityIcon = when (form.priority) {
+                                        "high" -> Icons.Outlined.PriorityHigh
+                                        "low" -> Icons.Outlined.ArrowDownward
+                                        else -> Icons.Outlined.Flag
+                                    }
+                                    Icon(priorityIcon, tr("중요도"), tint = colors.onSurfaceVariant)
                                 }
-                                Icon(priorityIcon, tr("중요도"), tint = colors.onSurfaceVariant)
-                            }
-                            if (showClock) {
-                                IconButton({ scheduling = true }, enabled = canSendNow) {
-                                    Icon(
-                                        Icons.Outlined.Schedule, tr("전송 예약"),
-                                        tint = if (canSendNow) colors.primary else colors.onSurface.copy(alpha = 0.38f)
-                                    )
+                                if (prioritySheet && windowed) {
+                                    ComposePriorityMenu(form.priority, enabled, { prioritySheet = false }) { key ->
+                                        prioritySheet = false
+                                        state.edit(form.copy(priority = key))
+                                    }
                                 }
                             }
                         } else {
@@ -1586,7 +1586,7 @@ fun ComposerScreen(
         }
         M3ComposeSheetAction(Icons.Outlined.Close, tr("취소")) { overflow = false }
     }
-    if (prioritySheet) M3ComposePrioritySheet(form.priority, enabled, { prioritySheet = false }) { key ->
+    if (prioritySheet && !windowed) M3ComposePrioritySheet(form.priority, enabled, { prioritySheet = false }) { key ->
         prioritySheet = false
         state.edit(form.copy(priority = key))
     }
