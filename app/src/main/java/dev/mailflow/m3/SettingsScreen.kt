@@ -147,7 +147,7 @@ private fun SettingsPanel(
         navigate {
             if (entry.availableTo(mail.user, mail.api.demo)) {
                 if (entry.tab == SettingsTabId.SHORTCUTS) { shortcuts = true; return@navigate }
-                chosenTab = (entry.destination as? SettingsDestination.Anchor)?.let { settingsTabForAnchor(it.key) } ?: chosenTab
+                chosenTab = entry.tab
                 highlight = (entry.destination as? SettingsDestination.Anchor)?.key
                 subTab = highlight?.let(::settingsSubTabForAnchor)
                 if (entry.destination is SettingsDestination.Page) mail.openSettingsResult(entry)
@@ -157,7 +157,7 @@ private fun SettingsPanel(
     if (shortcuts) ShortcutSettingsDialog(mail) { shortcuts = false }
     fun openTab(tab: SettingsTabId) {
         if (tab == SettingsTabId.SHORTCUTS) { shortcuts = true; return }
-        val id = settingsTabEntry(tab)?.takeUnless { it == "plugins-todoist" || it == "ai-actions" }
+        val id = settingsTabEntry(tab)
         val direct = index.firstOrNull { it.id == id }
         if (direct != null) jump(direct) else navigate {
             chosenTab = tab
@@ -607,10 +607,16 @@ private fun SettingsPanel(
                             }
                         }
                         SettingsTabId.AI_ACTIONS -> PreferenceGroup {
+                            index.firstOrNull { it.id == "ai-actions" }?.let { actions ->
+                                ListItem(modifier = Modifier.clickable { jump(actions) }) { Text(actions.label) }
+                            }
                             GoTo(mail, Page.AI, tr("AI 도우미"), Icons.Outlined.AutoAwesome)
                         }
                         SettingsTabId.INTEGRATIONS -> PreferenceGroup {
                             if (!mail.api.demo) {
+                                index.firstOrNull { it.id == "plugins-todoist" }?.let { todoist ->
+                                    ListItem(modifier = Modifier.clickable { jump(todoist) }) { Text(todoist.label) }
+                                }
                                 Anchored("open-browser", requesters, highlight == "open-browser") {
                                     WebAccessButton(mail.api, tr("브라우저에서 MailFlow 열기"))
                                 }

@@ -306,7 +306,9 @@ internal fun MailboxHost(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit
                                     Page.WEBHOOKS -> WebhooksScreen(mail, childBack)
                                     Page.NOTIFICATIONS -> NotificationSettings(mail, childBack)
                                     Page.AI -> AiScreen(mail, childBack)
-                                    Page.PLUGINS -> PluginsScreen(mail, childBack)
+                                    Page.PLUGINS -> if (LocalSettingsEntry.current == "plugins-todoist") {
+                                        TodoistSettings(mail, childBack)
+                                    } else PluginsScreen(mail, childBack)
                                     Page.TEMPLATES -> TemplatesScreen(mail, childBack)
                                     else -> Unit
                                 }

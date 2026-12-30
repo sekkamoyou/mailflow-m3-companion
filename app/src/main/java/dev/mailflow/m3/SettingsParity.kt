@@ -450,7 +450,7 @@ internal fun settingsIndex(
         pluginsCrumb, Page.PLUGINS)
     pageEntry("plugins-todoist", "Todoist",
         listOf("todoist", "tasks", "to-do", "할 일", "연동"),
-        pluginsCrumb, Page.PLUGINS)
+        "$settingsCrumb › ${tr("통합")}", Page.PLUGINS, demoHidden = true)
     pageEntry("plugins-templates", tr("메일 템플릿"),
         listOf("template", "templates", "plugin", "템플릿", "플러그인"),
         pluginsCrumb, Page.TEMPLATES)
