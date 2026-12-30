@@ -28,7 +28,6 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.ReplyAll
 import androidx.compose.material.icons.automirrored.outlined.Send
@@ -1074,7 +1073,7 @@ fun ComposerScreen(
     val showOverflow = m3ComposeHeaderShowsOverflow(composeWidthDp)
     val showClock = m3ComposeHeaderShowsClock(composeWidthDp)
     val showSendText = m3ComposeHeaderShowsSendText(composeWidthDp)
-    val headerPadding = m3ComposeHeaderPaddingDp(composeWidthDp).dp
+    val headerPadding = if (windowed) 8.dp else m3ComposeHeaderPaddingDp(composeWidthDp).dp
     val hasDraft = scheduled == null && (source.mode == "draft" || state.savedCopy != null)
     val titleDropdown = replyMode && form.reply != null && !usesReplyTabs
     val hasRecipients = m3ComposeHasRecipients(form.to)
@@ -1110,7 +1109,7 @@ fun ComposerScreen(
                 Icon(Icons.Outlined.Edit, null, Modifier.size(24.dp))
             }
         }
-        if (mail != null && scheduled == null) {
+        if (mail != null && scheduled == null && !windowed) {
             M3ComposeToolButton(
                 tr("최소화"),
                 enabled = (enabled && !state.autosaving) || state.autosaving || state.isDeliveryPending,
@@ -1135,7 +1134,7 @@ fun ComposerScreen(
             ) {
                 Row(
                     Modifier.fillMaxWidth().height(M3_COMPOSE_HEADER_HEIGHT_DP.dp)
-                        .padding(horizontal = headerPadding),
+                        .then(LocalComposeTitleDrag.current).padding(horizontal = headerPadding),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(::close, enabled = enabled && !state.autosaving) {
@@ -1182,17 +1181,21 @@ fun ComposerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        val windowControl = canWindow && onToggleWindow != null
-                        if (quickActions) {
-                            if (windowControl) {
-                                IconButton({ onToggleWindow?.invoke() }, enabled = enabled && !state.busy) {
-                                    Icon(
-                                        if (windowed) Icons.Outlined.FullscreenExit else Icons.AutoMirrored.Outlined.OpenInNew,
-                                        if (windowed) tr("전체 화면으로 복원") else tr("창 모드로 열기"),
-                                        tint = colors.onSurfaceVariant
-                                    )
+                        if (canWindow && onToggleWindow != null) {
+                            if (mail != null && scheduled == null) {
+                                IconButton(::minimizeComposer, enabled = enabled || state.isDeliveryPending) {
+                                    Icon(Icons.Outlined.Remove, tr("최소화"), tint = colors.onSurfaceVariant)
                                 }
                             }
+                            IconButton(onToggleWindow) {
+                                Icon(
+                                    if (reserveWindowResize) Icons.Outlined.Fullscreen else Icons.Outlined.FullscreenExit,
+                                    if (reserveWindowResize) tr("최대화") else tr("이전 크기로 복원"),
+                                    tint = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (quickActions) {
                             if (scheduled == null) {
                                 IconButton(
                                     onClick = { requestDiscard() },
@@ -1216,15 +1219,6 @@ fun ComposerScreen(
                                 }
                             }
                         } else {
-                            if (windowControl) {
-                                IconButton({ onToggleWindow?.invoke() }, enabled = enabled && !state.busy) {
-                                    Icon(
-                                        if (windowed) Icons.Outlined.FullscreenExit else Icons.AutoMirrored.Outlined.OpenInNew,
-                                        if (windowed) tr("전체 화면으로 복원") else tr("창 모드로 열기"),
-                                        tint = colors.onSurfaceVariant
-                                    )
-                                }
-                            }
                             if (mail != null && scheduled == null) {
                                 val canMinimize = (enabled && !state.autosaving) || state.autosaving || state.isDeliveryPending
                                 IconButton({ minimizeComposer() }, enabled = canMinimize) {
@@ -1517,11 +1511,11 @@ fun ComposerScreen(
                 if (plaintext && form.document.rich)
                     Text(tr("일반 텍스트로 보내기 설정에 따라 서식은 전송되지 않습니다."),
                         Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(if (reserveWindowResize) 48.dp else 16.dp))
             }
             if (state.undoRemaining > 0 || state.isDeliveryPending) {
                 Surface(color = colors.surfaceContainer) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = if (reserveWindowResize) 56.dp else 16.dp)
                         .heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (state.undoRemaining > 0) {
                             Text(tr("{1}초 후 전송", state.undoRemaining), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)

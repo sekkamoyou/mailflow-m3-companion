@@ -13,15 +13,17 @@ class ComposeWindowTest {
         assertTrue(composeWindowSupported(1280f, 800f))
     }
 
-    @Test fun defaultWindowCentersAndClampsToAvailableDisplay() {
+    @Test fun defaultWindowAnchorsToBottomRightWithWebDimensions() {
         val rect = defaultComposeWindow(840f, 560f)
-        assertEquals(60f, rect.x, 0.01f)
-        assertEquals(16f, rect.y, 0.01f)
-        assertEquals(720f, rect.width, 0.01f)
-        assertEquals(528f, rect.height, 0.01f)
+        assertEquals(276f, rect.x, 0.01f)
+        assertEquals(140f, rect.y, 0.01f)
+        assertEquals(540f, rect.width, 0.01f)
+        assertEquals(420f, rect.height, 0.01f)
         assertTrue(rect.x >= 16f && rect.y >= 16f)
         assertTrue(rect.x + rect.width <= 840f - 16f + 0.01f)
-        assertTrue(rect.y + rect.height <= 560f - 16f + 0.01f)
+        assertEquals(560f, rect.y + rect.height, 0.01f)
+        assertEquals(24f, 840f - rect.x - rect.width, 0.01f)
+        assertEquals(rect, clampComposeWindow(rect, 840f, 560f))
     }
 
     @Test fun savedSizeIsRestoredButClampedOnSmallerOrRotatedDisplays() {
@@ -32,7 +34,7 @@ class ComposeWindowTest {
         assertEquals(468f, onSmall.height, 0.01f)
         assertTrue(onSmall.x >= 16f && onSmall.y >= 16f)
         assertTrue(onSmall.x + onSmall.width <= 700f - 16f + 0.01f)
-        assertTrue(onSmall.y + onSmall.height <= 500f - 16f + 0.01f)
+        assertEquals(500f, onSmall.y + onSmall.height, 0.01f)
 
         val rotated = clampComposeWindow(ComposeWindowRect(600f, 400f, 700f, 600f), 560f, 840f)
         assertTrue(rotated.width <= 560f - 32f + 0.01f)
@@ -51,7 +53,7 @@ class ComposeWindowTest {
 
         val movedRight = moveComposeWindow(base, 2000f, 2000f, 840f, 560f)
         assertEquals(840f - base.width - 16f, movedRight.x, 0.01f)
-        assertEquals(560f - base.height - 16f, movedRight.y, 0.01f)
+        assertEquals(560f - base.height, movedRight.y, 0.01f)
 
         val tiny = resizeComposeWindow(base, -5000f, -5000f, 840f, 560f)
         assertEquals(COMPOSE_WINDOW_MIN_WIDTH, tiny.width, 0.01f)
@@ -62,7 +64,9 @@ class ComposeWindowTest {
         assertEquals(560f - 32f, huge.height, 0.01f)
         assertTrue(huge.x >= 16f && huge.y >= 16f)
         assertTrue(huge.x + huge.width <= 840f - 16f + 0.01f)
-        assertTrue(huge.y + huge.height <= 560f - 16f + 0.01f)
+        // Enlarging an already docked window keeps its bottom on the safe drawing edge.
+        assertEquals(32f, huge.y, 0.01f)
+        assertEquals(560f, huge.y + huge.height, 0.01f)
     }
 
     @Test fun invalidStoredSizesAreIgnored() {
@@ -73,18 +77,13 @@ class ComposeWindowTest {
         assertEquals(400f to 360f, sanitizeComposeWindowSize(10f, 10f))
     }
 
-    @Test fun maximizeUsesFullAvailableSurfaceAndRestoreKeepsPreviousRect() {
+    @Test fun maximizeLeavesScrimToRestorePreviousRect() {
         val desired = ComposeWindowRect(120f, 60f, 700f, 500f)
-        val maximized = ComposeWindowRect(0f, 0f, 840f, 560f)
-        assertEquals(840f, maximized.width, 0.01f)
-        assertEquals(560f, maximized.height, 0.01f)
+        val maximized = maximizedComposeWindow(840f, 560f)
+        assertEquals(ComposeWindowRect(28f, 28f, 784f, 504f), maximized)
         val restored = clampComposeWindow(desired, 840f, 560f)
-        assertEquals(120f, restored.x, 0.01f)
-        // 500dp tall in 560dp keeps the 16dp bottom margin, so y is clamped to 560-500-16 = 44.
-        assertEquals(44f, restored.y, 0.01f)
-        assertEquals(700f, restored.width, 0.01f)
-        assertEquals(500f, restored.height, 0.01f)
-        assertEquals(16f, 560f - (restored.y + restored.height), 0.01f)
+        assertEquals(desired, restored)
+        assertEquals(560f, restored.y + restored.height, 0.01f)
     }
 
     @Test fun clampWithinBoundsPreservesPosition() {

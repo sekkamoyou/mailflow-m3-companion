@@ -319,9 +319,10 @@ internal fun MailboxHost(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit
             }
         }
         if (seed != null) key(seed) {
-            var windowed by rememberSaveable { mutableStateOf(false) }
+            var windowed by rememberSaveable { mutableStateOf(true) }
             ComposeWindowHost(
-                windowed = windowed, onWindowedChange = { windowed = it }
+                windowed = windowed, onWindowedChange = { windowed = it },
+                onModalChange = { composerModal = it }
             ) { desktop, canWindow, toggleWindow ->
                 ComposerScreen(mail.api, mail.accounts, seed,
                     { if (mail.composing === seed) mail.composing = null },

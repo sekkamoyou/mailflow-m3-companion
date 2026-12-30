@@ -5,7 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -19,161 +19,111 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-// True only while the compose surface is a non-maximized floating window, so the bottom
-// composer toolbar can reserve trailing space for the resize handle's 48dp hit target.
-internal val LocalComposeWindowResizeClearance = staticCompositionLocalOf { false }
+internal val LocalComposeWindowResizeClearance = compositionLocalOf { false }
+internal val LocalComposeTitleDrag = compositionLocalOf<Modifier> { Modifier }
 
-/**
- * Hosts the single active composer. On phones and short displays it renders the existing
- * full-screen ComposerScreen untouched; on expanded displays it offers an opt-in modal
- * Material 3 window with drag/move, resize, persisted size and maximize/restore.
- */
+// Keep the editor at a single composition location through folding, resizing and maximizing.
+// Replacing its subtree would discard field selections and release a scheduled editing hold.
 @Composable
 internal fun ComposeWindowHost(
     windowed: Boolean,
     onWindowedChange: (Boolean) -> Unit,
+    onModalChange: (Boolean) -> Unit = {},
     content: @Composable (windowed: Boolean, canWindow: Boolean, onToggleWindow: (() -> Unit)?) -> Unit
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val canWindow = composeWindowSupported(maxWidth.value, maxHeight.value)
-        // Rotating or shrinking a display below the expanded layout returns to full-screen compose
-        // and forgets the window flag, so reopening on an expanded display does not jump back.
-        LaunchedEffect(windowed, canWindow) {
-            if (windowed && !canWindow) onWindowedChange(false)
+        val desktop = composeWindowSupported(maxWidth.value, maxHeight.value)
+        val floating = desktop && windowed
+        SideEffect { onModalChange(!floating) }
+        // The floating surface alone receives input. Only maximize needs a scrim.
+        if (desktop && !windowed) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f))
+                .clickable(onClickLabel = tr("이전 크기로 복원")) { onWindowedChange(true) })
         }
-        if (!windowed || !canWindow) {
-            content(false, canWindow, if (canWindow) ({ onWindowedChange(true) }) else null)
-        } else {
+        BoxWithConstraints(Modifier.fillMaxSize().then(if (desktop) Modifier.safeDrawingPadding() else Modifier)) {
+            val availW = maxWidth.value
+            val availH = maxHeight.value
             val context = LocalContext.current
-            val store = remember { ComposeWindowStore(context) }
-            val saved = remember { store.load() }
-            Box(Modifier.fillMaxSize()) {
-                // Modal scrim: blocks all input to anything behind the compose surface and never
-                // dismisses or sends when tapped.
-                Surface(
-                    Modifier.fillMaxSize().clickable { },
-                    color = Color.Black.copy(alpha = 0.32f)
-                ) {}
-                BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    val availW = maxWidth.value
-                    val availH = maxHeight.value
-                    var desired by remember { mutableStateOf(defaultComposeWindow(availW, availH, saved)) }
-                    var maximized by remember { mutableStateOf(false) }
-                    val density = LocalDensity.current.density
-                    val shown = if (maximized) ComposeWindowRect(0f, 0f, availW, availH)
-                    else clampComposeWindow(desired, availW, availH)
-                    val latest = rememberUpdatedState(shown)
-                    val step = COMPOSE_WINDOW_STEP
-
-                    fun nudge(dx: Float, dy: Float) {
-                        if (maximized) return
-                        desired = moveComposeWindow(clampComposeWindow(desired, availW, availH), dx, dy, availW, availH)
+            val store = remember(context) { ComposeWindowStore(context) }
+            val saved = remember(store) { store.load() }
+            // Keep the default anchored to the lower right until the user moves or resizes it.
+            var moved by remember { mutableStateOf<ComposeWindowRect?>(null) }
+            val shown = when {
+                !desktop -> ComposeWindowRect(0f, 0f, availW, availH)
+                !floating -> maximizedComposeWindow(availW, availH)
+                else -> moved?.let { clampComposeWindow(it, availW, availH) }
+                    ?: defaultComposeWindow(availW, availH, saved)
+            }
+            val density = LocalDensity.current.density
+            val latest by rememberUpdatedState(shown)
+            val step = COMPOSE_WINDOW_STEP
+            fun move(dx: Float, dy: Float) {
+                moved = moveComposeWindow(latest, dx, dy, availW, availH)
+            }
+            fun resize(dw: Float, dh: Float) {
+                val next = resizeComposeWindow(latest, dw, dh, availW, availH)
+                moved = next
+                store.save(next.width, next.height)
+            }
+            val drag = if (!floating) Modifier else Modifier
+                .pointerInput(availW, availH, density) {
+                    var rect = latest
+                    detectDragGestures(onDragStart = { rect = latest }) { change, delta ->
+                        change.consume()
+                        rect = moveComposeWindow(rect, delta.x / density, delta.y / density, availW, availH)
+                        moved = rect
                     }
-                    fun resizeStep(dw: Float, dh: Float) {
-                        if (maximized) return
-                        val next = resizeComposeWindow(clampComposeWindow(desired, availW, availH), dw, dh, availW, availH)
-                        desired = next
-                        store.save(next.width, next.height)
-                    }
-
-                    Surface(
-                        Modifier.offset(shown.x.dp, shown.y.dp).size(shown.width.dp, shown.height.dp),
-                        shape = if (maximized) RectangleShape else MaterialTheme.shapes.extraLarge,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        tonalElevation = 3.dp,
-                        shadowElevation = 12.dp
+                }.semantics {
+                    contentDescription = tr("작성창 제목 표시줄 이동")
+                    customActions = listOf(
+                        CustomAccessibilityAction(tr("왼쪽으로 이동")) { move(-step, 0f); true },
+                        CustomAccessibilityAction(tr("오른쪽으로 이동")) { move(step, 0f); true },
+                        CustomAccessibilityAction(tr("위로 이동")) { move(0f, -step); true },
+                        CustomAccessibilityAction(tr("아래로 이동")) { move(0f, step); true }
+                    )
+                }
+            Surface(
+                Modifier.absoluteOffset(shown.x.dp, shown.y.dp).size(shown.width.dp, shown.height.dp),
+                shape = if (desktop) MaterialTheme.shapes.medium else RectangleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = if (desktop) 12.dp else 0.dp
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    CompositionLocalProvider(
+                        LocalComposeWindowResizeClearance provides floating,
+                        LocalComposeTitleDrag provides drag
                     ) {
-                        Column(Modifier.fillMaxSize()) {
-                            Row(
-                                Modifier.fillMaxWidth().height(48.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    Modifier.weight(1f).fillMaxHeight()
-                                        .pointerInput(availW, availH, maximized, density) {
-                                            if (!maximized) {
-                                                var rect = latest.value
-                                                detectDragGestures(
-                                                    onDragStart = { rect = latest.value }
-                                                ) { change, delta ->
-                                                    change.consume()
-                                                    val next = moveComposeWindow(
-                                                        rect, delta.x / density, delta.y / density, availW, availH
-                                                    )
-                                                    rect = next
-                                                    desired = next
-                                                }
-                                            }
-                                        }
-                                        .semantics {
-                                            contentDescription = tr("작성창 제목 표시줄 이동")
-                                            customActions = if (maximized) emptyList<CustomAccessibilityAction>() else listOf(
-                                                CustomAccessibilityAction(tr("왼쪽으로 이동")) { nudge(-step, 0f); true },
-                                                CustomAccessibilityAction(tr("오른쪽으로 이동")) { nudge(step, 0f); true },
-                                                CustomAccessibilityAction(tr("위로 이동")) { nudge(0f, -step); true },
-                                                CustomAccessibilityAction(tr("아래로 이동")) { nudge(0f, step); true }
-                                            )
-                                        }
-                                        .padding(start = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(Icons.Outlined.DragIndicator, null, Modifier.size(18.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(tr("메일 작성"), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.titleSmall)
-                                }
-                                IconButton({ maximized = !maximized }, Modifier.size(48.dp)) {
-                                    Icon(
-                                        if (maximized) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
-                                        if (maximized) tr("이전 크기로 복원") else tr("최대화")
-                                    )
-                                }
-                            }
-                            Box(Modifier.weight(1f).fillMaxWidth()) {
-                                CompositionLocalProvider(LocalComposeWindowResizeClearance provides !maximized) {
-                                    content(true, true, { onWindowedChange(false) })
-                                }
-                                if (!maximized) {
-                                    Box(
-                                        Modifier.align(Alignment.BottomEnd).size(48.dp)
-                                            .pointerInput(availW, availH, maximized, density) {
-                                                if (!maximized) {
-                                                    var rect = latest.value
-                                                    detectDragGestures(
-                                                        onDragStart = { rect = latest.value },
-                                                        onDragEnd = { store.save(rect.width, rect.height) }
-                                                    ) { change, delta ->
-                                                        change.consume()
-                                                        val next = resizeComposeWindow(
-                                                            rect, delta.x / density, delta.y / density, availW, availH
-                                                        )
-                                                        rect = next
-                                                        desired = next
-                                                    }
-                                                }
-                                            }
-                                            .semantics {
-                                                contentDescription = tr("작성창 크기 조절")
-                                                customActions = listOf(
-                                                    CustomAccessibilityAction(tr("너비 늘리기")) { resizeStep(step, 0f); true },
-                                                    CustomAccessibilityAction(tr("너비 줄이기")) { resizeStep(-step, 0f); true },
-                                                    CustomAccessibilityAction(tr("높이 늘리기")) { resizeStep(0f, step); true },
-                                                    CustomAccessibilityAction(tr("높이 줄이기")) { resizeStep(0f, -step); true }
-                                                )
-                                            }
-                                            .padding(6.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Outlined.OpenInFull, null, Modifier.size(18.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        content(desktop, desktop, if (desktop) ({ onWindowedChange(!windowed) }) else null)
+                    }
+                    if (floating) {
+                        Box(
+                            Modifier.align(Alignment.BottomEnd).size(48.dp)
+                                .pointerInput(availW, availH, density) {
+                                    var rect = latest
+                                    detectDragGestures(
+                                        onDragStart = { rect = latest },
+                                        onDragEnd = { store.save(rect.width, rect.height) }
+                                    ) { change, delta ->
+                                        change.consume()
+                                        rect = resizeComposeWindow(rect, delta.x / density, delta.y / density, availW, availH)
+                                        moved = rect
                                     }
                                 }
-                            }
+                                .semantics {
+                                    contentDescription = tr("작성창 크기 조절")
+                                    customActions = listOf(
+                                        CustomAccessibilityAction(tr("너비 늘리기")) { resize(step, 0f); true },
+                                        CustomAccessibilityAction(tr("너비 줄이기")) { resize(-step, 0f); true },
+                                        CustomAccessibilityAction(tr("높이 늘리기")) { resize(0f, step); true },
+                                        CustomAccessibilityAction(tr("높이 줄이기")) { resize(0f, -step); true }
+                                    )
+                                }.padding(6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.OpenInFull, null, Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }

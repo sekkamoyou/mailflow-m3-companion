@@ -10,8 +10,8 @@ internal const val COMPOSE_WINDOW_MIN_DISPLAY_WIDTH = 840f
 internal const val COMPOSE_WINDOW_MIN_DISPLAY_HEIGHT = 560f
 internal const val COMPOSE_WINDOW_MIN_WIDTH = 400f
 internal const val COMPOSE_WINDOW_MIN_HEIGHT = 360f
-internal const val COMPOSE_WINDOW_DEFAULT_WIDTH = 720f
-internal const val COMPOSE_WINDOW_DEFAULT_HEIGHT = 680f
+internal const val COMPOSE_WINDOW_DEFAULT_WIDTH = 540f
+private const val DEFAULT_HEIGHT_FRACTION = 0.75f
 internal const val COMPOSE_WINDOW_MARGIN = 16f
 internal const val COMPOSE_WINDOW_STEP = 40f
 
@@ -43,13 +43,18 @@ internal fun defaultComposeWindow(
     val minW = min(COMPOSE_WINDOW_MIN_WIDTH, maxW)
     val minH = min(COMPOSE_WINDOW_MIN_HEIGHT, maxH)
     val width = (saved?.first ?: COMPOSE_WINDOW_DEFAULT_WIDTH).coerceIn(minW, maxW)
-    val height = (saved?.second ?: COMPOSE_WINDOW_DEFAULT_HEIGHT).coerceIn(minH, maxH)
+    val height = (saved?.second ?: availH * DEFAULT_HEIGHT_FRACTION).coerceIn(minH, maxH)
     return ComposeWindowRect(
-        x = ((availW - width) / 2f).coerceAtLeast(0f),
-        y = ((availH - height) / 2f).coerceAtLeast(0f),
+        x = (availW - width - 24f).coerceAtLeast(margin),
+        y = availH - height,
         width = width,
         height = height
     )
+}
+
+internal fun maximizedComposeWindow(availableWidth: Float, availableHeight: Float): ComposeWindowRect {
+    val inset = min(28f, min(availableWidth, availableHeight) / 4f)
+    return ComposeWindowRect(inset, inset, availableWidth - inset * 2f, availableHeight - inset * 2f)
 }
 
 internal fun clampComposeWindow(
@@ -71,7 +76,7 @@ internal fun clampComposeWindow(
     val minX = min(margin, maxX)
     val minY = min(margin, maxY)
     val topX = (maxX - margin).coerceAtLeast(minX)
-    val topY = (maxY - margin).coerceAtLeast(minY)
+    val topY = maxY
     val x = rect.x.takeIf { it.isFinite() }?.coerceIn(minX, topX) ?: minX
     val y = rect.y.takeIf { it.isFinite() }?.coerceIn(minY, topY) ?: minY
     return ComposeWindowRect(x, y, width, height)
