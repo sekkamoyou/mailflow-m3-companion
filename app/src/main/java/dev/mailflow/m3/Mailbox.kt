@@ -168,6 +168,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     val appearance get() = appearanceController?.appearance ?: Appearance.parse(prefs.optJSONObject("materialAppearance"))
     var query by mutableStateOf(MailQuery())
         private set
+    private var retainedUnreadId: String? = null
     var messages by mutableStateOf(emptyList<JSONObject>())
         private set
     var more by mutableStateOf(false)
@@ -469,13 +470,23 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 data
             }
             if (query != view) return@task
+            val openedRow = if (!append && view.unread && view.search.isBlank() &&
+                (!paged || pageStart == result.start)) messages.find { it.id == current?.id } else null
+            val expandedKey = expandedId?.let { id ->
+                messages.find { it.id == id }?.let { inboxRowKey(it, threaded) }
+            }
             pageStart = if (paged) result.start else 0
             total = result.total
             offset = result.start + result.rows.size
-            messages = ((if (append && !paged) messages else emptyList()) + result.rows)
-                .filterNot { row ->
-                    row.id in removing || threadRemovalKey(row)?.let { it in removingThreads } == true
-                }.distinctBy { it.id }
+            val rows = (if (append && !paged) messages else emptyList()) + result.rows
+            val distinct = distinctInboxRows(rows, threaded)
+            if (!append) {
+                retainedUnreadId = openedRow?.id?.takeUnless { id -> distinct.any { it.id == id } }
+            }
+            val retained = keepOpenUnreadRow(distinct, openedRow, threaded)
+            messages = retained.filterNot { row ->
+                row.id in removing || threadRemovalKey(row)?.let { it in removingThreads } == true
+            }
             selection = selection.intersect(messages.map { it.id }.toSet())
             more = result.more
             loading = false
@@ -486,9 +497,12 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             }
             syncFoldersOnEntry(view)
             expandedId?.let { id ->
-                val row = messages.find { it.id == id }
+                val row = messages.find { it.id == id || inboxRowKey(it, threaded) == expandedKey }
                 if (row == null || !inline(row)) collapseThread()
-                else if (!append) expandThread(row)
+                else if (!append || row.id != id) {
+                    expandedId = row.id
+                    expandThread(row)
+                }
             }
             val open = current
             if (open != null && conversation.isNotEmpty() && open.str("thread_id").isNotBlank() &&
@@ -1683,6 +1697,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         val previousId = current?.id
         autoDraftJob?.cancel()
         if (!inThread) closeMessage() else {
+            if (previousId != row.id) dropRetainedUnread()
             bodyJob?.cancel()
             body = null
             bodyError = ""
@@ -1741,7 +1756,18 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             folders[id]?.any { it.str("path") == path && it.str("special_use").equals("\\Drafts", ignoreCase = true) } == true
     }
 
+    private fun dropRetainedUnread() {
+        val id = retainedUnreadId ?: return
+        retainedUnreadId = null
+        if (query.unread) {
+            messages = messages.filterNot { it.id == id }
+            selection = selection - id
+            if (expandedId == id) collapseThread()
+        }
+    }
+
     fun closeMessage() {
+        dropRetainedUnread()
         showImageConfirm = ""
         autoDraftJob?.cancel()
         autoDraftJob = null
@@ -1962,7 +1988,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 list.add(index, row)
             }
         }
-        messages = list.distinctBy { it.id }
+        messages = distinctInboxRows(list, threaded)
     }
 
     private fun threadRemovalKey(row: JSONObject): String? {

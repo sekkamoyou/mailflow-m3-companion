@@ -460,7 +460,7 @@ private fun Inbox(
                             }
                         }
                         mail.messages.forEach { row ->
-                            item(key = row.id, contentType = "message") {
+                            item(key = inboxRowKey(row, mail.threaded), contentType = "message") {
                                 val animate = Modifier.animateItem(
                                     fadeInSpec = motion.defaultEffectsSpec(),
                                     placementSpec = motion.defaultSpatialSpec(),

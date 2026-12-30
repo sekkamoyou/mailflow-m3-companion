@@ -56,3 +56,39 @@ internal fun sampleSearchTerms(text: String): List<String> = buildList {
     }
     flush()
 }
+
+// Threaded lists can receive a new representative while a thread is expanded.
+// Match the web list key, including its single-message search and snooze behavior.
+internal fun inboxRowKey(row: JSONObject, threaded: Boolean): String {
+    val thread = row.str("thread_id")
+    return if (threaded && thread.isNotBlank()) "conversation:$thread" else "message:${row.id}"
+}
+
+internal fun distinctInboxRows(rows: List<JSONObject>, threaded: Boolean): List<JSONObject> {
+    if (!threaded) return rows.distinctBy { it.id }
+    val keep = mutableMapOf<String, Int>()
+    rows.forEachIndexed { index, row ->
+        val key = inboxRowKey(row, true)
+        val held = keep[key]
+        if (held == null || newerInboxCopy(row, rows[held])) keep[key] = index
+    }
+    if (keep.size == rows.size) return rows
+    return rows.filterIndexed { index, row -> keep[inboxRowKey(row, true)] == index }
+}
+
+private fun newerInboxCopy(candidate: JSONObject, previous: JSONObject): Boolean = try {
+    java.time.Instant.parse(candidate.str("date")).isAfter(java.time.Instant.parse(previous.str("date")))
+} catch (_: java.time.format.DateTimeParseException) {
+    false
+}
+
+internal fun keepOpenUnreadRow(
+    rows: List<JSONObject>, active: JSONObject?, threaded: Boolean
+): List<JSONObject> {
+    if (active == null || rows.any { it.id == active.id }) return rows
+    val key = inboxRowKey(active, threaded)
+    val at = rows.indexOfFirst { inboxRowKey(it, threaded) == key }
+    return rows.toMutableList().apply {
+        if (at < 0) add(0, active) else set(at, active)
+    }
+}
