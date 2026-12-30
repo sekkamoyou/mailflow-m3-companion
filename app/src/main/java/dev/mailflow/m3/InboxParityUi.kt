@@ -238,10 +238,8 @@ internal fun InboxFolderSearchResults(mail: Mailbox, hits: List<InboxFolderSearc
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = {
-                    val next = if (favorite != null) favorites - favorite
-                    else favorites + json("accountId" to hit.accountId, "path" to path)
-                    mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
+                IconButton(enabled = !mail.updatingPrefs, onClick = {
+                    mail.editSidebarFavorites { sidebarToggleFavorite(it, hit.accountId, path, favorite == null) }
                 }, modifier = Modifier.semantics {
                     contentDescription = if (favorite != null) tr("{1} 즐겨찾기 해제", label)
                     else tr("{1} 즐겨찾기 추가", label)
@@ -911,10 +909,10 @@ internal fun InboxFavoriteRows(
     }
     fun saveLabel(favorite: JSONObject) {
         val target = inboxFavoriteKey(favorite)
-        val next = favorites.map {
-            if (inboxFavoriteKey(it) == target) inboxFavoriteWithLabel(it, renameValue) else it
+        if (mail.updatingPrefs) return
+        mail.editSidebarFavorites { all ->
+            all.map { if (inboxFavoriteKey(it) == target) inboxFavoriteWithLabel(it, renameValue) else it }
         }
-        mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
         renamingKey = null
     }
     fun moveFavorite(key: String, delta: Int) {
@@ -922,8 +920,7 @@ internal fun InboxFavoriteRows(
         if (from < 0) return
         val target = (from + delta).coerceIn(0, keys.lastIndex)
         if (target == from) return
-        val next = inboxReorderFavorites(favorites, key, target) ?: return
-        mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
+        mail.editSidebarFavorites { sidebarMoveFavorite(it, keys, key, target) }
     }
     favorites.forEach { favorite ->
         val key = inboxFavoriteKey(favorite)
@@ -968,10 +965,7 @@ internal fun InboxFavoriteRows(
                                             val dragged = drag.dragKey
                                             if (dragged != null) {
                                                 val index = drag.insertionIndex(keys, dragged, rowHeightPx)
-                                                val next = inboxReorderFavorites(favorites, dragged, index)
-                                                if (next != null) {
-                                                    mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
-                                                }
+                                                mail.editSidebarFavorites { sidebarMoveFavorite(it, keys, dragged, index) }
                                             }
                                             drag.clear()
                                         }
