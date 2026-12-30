@@ -819,7 +819,10 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                         backoff = 2000L
                     }
                     "new_messages", "folder_updated", "sync_complete", "message_flags", "backfill_complete",
-                    "flags_synced", "drafts_changed", "snooze_wakeup" -> queueRefresh()
+                    "flags_synced", "drafts_changed", "snooze_wakeup" -> {
+                        if (query.account.isBlank() || accountId.isBlank() || accountId == query.account) queueRefresh()
+                        else refreshCounts()
+                    }
                 }
                 if (event == "drafts_changed") invalidateReplyDrafts()
             }

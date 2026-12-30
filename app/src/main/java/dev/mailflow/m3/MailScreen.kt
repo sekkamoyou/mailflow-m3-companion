@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -104,9 +105,13 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
     LaunchedEffect(drawer.targetValue) {
         if (drawer.targetValue == DrawerValue.Open) mail.snackbar.currentSnackbarData?.dismiss()
     }
-    var previousSearch by remember { mutableStateOf(view.search) }
+    var previousSearch by rememberSaveable { mutableStateOf(view.search) }
+    var lastListKey by rememberSaveable { mutableStateOf(inboxListKey(view, mail.pageStart)) }
     var pendingRestore by remember { mutableStateOf<InboxScrollPosition?>(null) }
     LaunchedEffect(view, mail.pageStart) {
+        val listKey = inboxListKey(view, mail.pageStart)
+        if (lastListKey == listKey && previousSearch == view.search) return@LaunchedEffect
+        lastListKey = listKey
         val cameFromSearch = previousSearch.isNotBlank() && view.search.isBlank()
         if (view.search.isNotBlank()) {
             pendingRestore = null
@@ -404,7 +409,6 @@ private fun Inbox(
             } else if (search.waiting) {
                 Spacer(Modifier.weight(1f))
             } else Column(Modifier.weight(1f)) {
-                if (mail.mutating || (mail.loading && mail.messages.isNotEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
                 PullToRefreshBox(
                     isRefreshing = mail.loading && mail.messages.isEmpty(),
                     onRefresh = { if (!mail.loading) mail.refresh(sync = true) },
@@ -419,7 +423,7 @@ private fun Inbox(
                         if (folderHits.isNotEmpty()) item(key = "folder-results") {
                             InboxFolderSearchResults(mail, folderHits)
                         }
-                        if (mail.error.isNotEmpty()) item {
+                        if (mail.error.isNotEmpty() && mail.messages.isEmpty()) item {
                             val searching = view.search.isNotBlank()
                             StatusPanel(
                                 Icons.Outlined.CloudOff,
@@ -481,19 +485,29 @@ private fun Inbox(
                                 }
                             }
                         }
-                        if (!mail.paginated && mail.more && mail.error.isBlank()) item {
+                        if (!mail.paginated && mail.more) item(key = "load-more") {
                             LaunchedEffect(mail.messages.size, mail.loading) {
-                                if (!mail.loading) mail.refresh(append = true)
+                                if (!mail.loading && mail.error.isBlank()) mail.refresh(append = true)
                             }
-                            Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                                if (mail.loading) LoadingIndicator() else TextButton({ mail.refresh(append = true) }) { Text(tr("메일 더 보기")) }
+                            Box(Modifier.fillMaxWidth().padding(12.dp).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                                if (mail.loading) LoadingIndicator(modifier = Modifier.size(40.dp))
+                                else TextButton({ mail.refresh(append = true) }) { Text(tr("메일 더 보기")) }
                             }
-                        } else if (!mail.paginated && mail.messages.isNotEmpty() && !mail.loading && mail.error.isBlank()) item {
+                        } else if (!mail.paginated && mail.messages.isNotEmpty()) item(key = "end-of-list") {
                             Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                 Text(tr("더 이상 메시지가 없습니다"), style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurfaceVariant)
                             }
                         }
+                    }
+                    // Keep the viewport and its end anchor identical on refresh.
+                    if (mail.mutating || (mail.loading && mail.messages.isNotEmpty())) {
+                        LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+                    } else if (mail.error.isNotBlank() && mail.messages.isNotEmpty()) {
+                        Snackbar(
+                            Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                            action = { TextButton({ mail.refresh() }) { Text(tr("다시 시도")) } }
+                        ) { Text(mail.error, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                     }
                 }
             }
