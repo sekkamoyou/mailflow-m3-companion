@@ -1549,18 +1549,14 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         val unread = members.filter { !it.read }
         if (unread.isEmpty()) return
         val unreadIds = unread.map { it.id }.toSet()
-        val beforeMessages = messages
-        val beforeCurrent = current
-        val beforeConversation = conversation
-        val beforeInline = inlineMessages
-        val beforeWindows = windows.map { it.message }
+        val change = FlagChanges()
         fun patch(message: JSONObject): JSONObject {
             if (message.id == row.id) {
                 var next = message.with("unread_count", (message.optInt("unread_count", unread.size) - unread.size).coerceAtLeast(0))
                 if (message.id in unreadIds) next = next.with("is_read", true)
-                return next
+                return change.record(message, next)
             }
-            return if (message.id in unreadIds) message.with("is_read", true) else message
+            return if (message.id in unreadIds) change.record(message, message.with("is_read", true)) else message
         }
         messages = messages.map(::patch)
         conversation = conversation.map(::patch)
@@ -1575,17 +1571,10 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 }
             }
             refreshCounts()
-            if (threaded || query.unread || query.search.isNotEmpty() || query.starredFirst) refresh()
+            if (change.sameView() && (threaded || query.unread || query.search.isNotEmpty() || query.starredFirst)) refresh()
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            messages = beforeMessages
-            current = beforeCurrent
-            conversation = beforeConversation
-            inlineMessages = beforeInline
-            beforeWindows.zip(windows).forEach { (message, window) -> window.message = message }
-            show(e.userMessage())
-            refresh()
-            refreshCounts()
+            change.rollback(e.userMessage())
         }
     }
 
@@ -1790,7 +1779,35 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         selection = if (id in selection) selection - id else selection + id
     }
 
-    fun flag(rows: List<JSONObject>, kind: String, value: Boolean, automatic: Boolean = false) {
+    // Only revert objects this request still owns. A newer edit, fetched row, reader
+    // or detached window must never be replaced by an old list snapshot.
+    private inner class FlagChanges {
+        private val view = query
+        private val start = pageStart
+        private val originals = java.util.IdentityHashMap<JSONObject, JSONObject>()
+
+        fun sameView() = view == query && start == pageStart
+
+        fun record(old: JSONObject, next: JSONObject): JSONObject {
+            if (next !== old) originals[next] = originals[old] ?: old
+            return next
+        }
+
+        fun rollback(message: String) {
+            fun restore(row: JSONObject) = originals[row] ?: row
+            messages = messages.map(::restore)
+            conversation = conversation.map(::restore)
+            inlineMessages = inlineMessages.map(::restore)
+            current = current?.let(::restore)
+            windows.forEach { window -> window.message = restore(window.message) }
+            show(message)
+            if (sameView() && !loading) refresh()
+            refreshCounts()
+        }
+    }
+
+    fun flag(rows: List<JSONObject>, kind: String, value: Boolean, automatic: Boolean = false,
+             preserveSelection: Boolean = false) {
         if (rows.isEmpty()) return
         if (kind != "read" && kind != "star") return
         val visible = rows.distinctBy { it.id }.filter { it.id.isNotBlank() }
@@ -1812,11 +1829,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             if (threadFlags[row.id] == true && value && !row.starred && row.optBoolean("others_starred")) false else value
         } else value
         val unified = query.account.isBlank()
-        val beforeMessages = messages
-        val beforeConversation = conversation
-        val beforeInline = inlineMessages
-        val beforeCurrent = current
-        val beforeWindows = windows.map { it.message }
+        val change = FlagChanges()
         fun updateVisible(row: JSONObject, current: JSONObject): JSONObject {
             val isThread = threadFlags[row.id] == true
             return if (!starred) {
@@ -1843,24 +1856,24 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
         fun mapVisible(list: List<JSONObject>): List<JSONObject> = list.map { message ->
             val row = visible.find { it.id == message.id }
-            if (row == null) message else updateVisible(row, message)
+            if (row == null) message else change.record(message, updateVisible(row, message))
         }
         messages = mapVisible(messages)
         conversation = mapVisible(conversation)
         inlineMessages = mapVisible(inlineMessages)
         current = current?.let { message ->
             val row = visible.find { it.id == message.id }
-            if (row == null) message else updateVisible(row, message)
+            if (row == null) message else change.record(message, updateVisible(row, message))
         }
         windows.forEach { window -> window.message = mapVisible(listOf(window.message)).first() }
-        if (!automatic) selection = emptySet()
+        if (!automatic && !preserveSelection) selection = emptySet()
         fun updateThreadCount(rowId: String, count: Int) {
             fun patch(list: List<JSONObject>) = list.map { message ->
                 val row = visible.find { it.id == message.id }
                 if (message.id == rowId && row != null && threadFlags[rowId] == true) {
                     val next = message.with("is_read", effectiveValue)
                     if (!starred) next.put("unread_count", if (effectiveValue) 0 else count)
-                    next
+                    change.record(message, next)
                 } else message
             }
             messages = patch(messages)
@@ -1873,7 +1886,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             if (ids.isEmpty()) return
             fun patch(list: List<JSONObject>) = list.map { message ->
                 if (visible.any { it.id == message.id }) message
-                else if (message.id in ids) message.with(field, effectiveValue)
+                else if (message.id in ids) change.record(message, message.with(field, effectiveValue))
                 else message
             }
             messages = patch(messages)
@@ -1881,21 +1894,12 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             inlineMessages = patch(inlineMessages)
             current = current?.let { message ->
                 if (visible.any { it.id == message.id }) message
-                else if (message.id in ids) message.with(field, effectiveValue)
+                else if (message.id in ids) change.record(message, message.with(field, effectiveValue))
                 else message
             }
             windows.forEach { window -> window.message = patch(listOf(window.message)).first() }
         }
-        task({ message ->
-            messages = beforeMessages
-            conversation = beforeConversation
-            inlineMessages = beforeInline
-            current = beforeCurrent
-            beforeWindows.zip(windows).forEach { (saved, window) -> window.message = saved }
-            show(message)
-            refresh()
-            refreshCounts()
-        }) {
+        task(change::rollback) {
             val resolved = LinkedHashMap<String, List<JSONObject>>()
             for (row in visible) {
                 resolved[row.id] = if (threadFlags[row.id] == true) {
@@ -1915,7 +1919,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 }
             }
             if (!starred) refreshCounts()
-            if (threaded || (query.unread && effectiveValue && !starred) || (query.search.isNotEmpty() && !automatic) || query.starredFirst) refresh()
+            if (change.sameView() &&
+                (threaded || (query.unread && effectiveValue && !starred) || (query.search.isNotEmpty() && !automatic) || query.starredFirst)) refresh()
         }
     }
 
