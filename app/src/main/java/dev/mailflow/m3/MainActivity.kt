@@ -7,7 +7,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.animation.*
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -15,6 +14,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -210,7 +211,7 @@ class MainActivity : ComponentActivity() {
                                     model.share = null
                                 }
                             }
-                            MailApp(mail, model)
+                            MailboxHost(mail, onLock = { model.lock() }, onLogout = model::logout)
                         }
                     }
                 }
@@ -243,77 +244,89 @@ internal val accents get() = linkedMapOf(
 )
 
 @Composable
-private fun MailApp(mail: Mailbox, model: MailViewModel) {
-    val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
+internal fun MailboxHost(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
+    val page = mail.page
+    val seed = mail.composing
+    val settings = page == Page.SETTINGS || page.isSettingsChild
     val back = mail::previousPage
+    var composerModal by remember(seed) { mutableStateOf(true) }
     var adminStartOAuth by rememberSaveable { mutableStateOf(false) }
-    var adminReturnAccounts by rememberSaveable { mutableStateOf(false) }
+    var accountChild by rememberSaveable { mutableStateOf<Page?>(null) }
+    // Keep the mailbox mounted. In particular, closing a panel must not recreate
+    // the LazyListState, search text, expanded conversation or selected rows.
     Box(Modifier.fillMaxSize()) {
-        AnimatedContent(mail.page to mail.composing, transitionSpec = {
-            val enter = when {
-                targetState.second != null -> slideInVertically(spatial) { it / 4 }
-                targetState.first == Page.MAIL -> slideInHorizontally(spatial) { -it / 10 }
-                else -> slideInHorizontally(spatial) { it / 6 }
-            }
-            val exit = if (initialState.second != null) slideOutVertically(spatial) { it / 4 }
-                else slideOutHorizontally(spatial) { if (targetState.first == Page.MAIL) it / 8 else -it / 10 }
-            (enter + fadeIn(effects)) togetherWith (exit + fadeOut(effects))
-        }, label = "MailFlow destination") { (page, seed) ->
-            if (seed != null) {
-                var composeWindowed by rememberSaveable(seed) { mutableStateOf(false) }
-                ComposeWindowHost(
-                    windowed = composeWindowed,
-                    onWindowedChange = { composeWindowed = it }
-                ) { windowed, canWindow, toggleWindow ->
-                    ComposerScreen(mail.api, mail.accounts, seed, { mail.composing = null }, mail::complete,
-                        mail.scope, mail.prefs.optInt("undoSendSeconds", 10).coerceIn(0, 30), mail = mail,
-                        windowed = windowed, canWindow = canWindow, onToggleWindow = toggleWindow)
-                }
-            } else WithSettingsEntry(mail, page) {
+        val obscured = page != Page.MAIL || (seed != null && composerModal)
+        Box(Modifier.fillMaxSize().then(if (obscured) Modifier.clearAndSetSemantics {} else Modifier)) {
+            MailWorkspace(mail, onLock, onLogout)
+        }
+        if (page != Page.MAIL) {
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { /* prevent hits on the mailbox */ }
+                .then(if (seed != null && composerModal) Modifier.clearAndSetSemantics {} else Modifier)) {
                 when (page) {
                     Page.CONTACTS -> ContactsScreen(mail.api, back) { mail.compose(to = it) }
-                    Page.ACCOUNTS -> {
-                        val target = remember(mail) { mail.sidebarAccountTarget }
-                        SideEffect { mail.sidebarAccountTarget = null }
-                        AccountsScreen(
-                        mail.api, mail.accounts, back, mail::load,
-                        sidebarTarget = target,
-                        onOpenIntegrations = if (mail.user.optBoolean("isAdmin")) ({
-                            adminStartOAuth = true
-                            adminReturnAccounts = true
-                            mail.page = Page.ADMIN
-                        }) else null
-                    ) { mail.page = Page.OAUTH }
-                    }
-                    Page.OAUTH -> OAuthAccounts(mail, back)
-                    Page.SETTINGS -> SettingsScreen(mail, back, model::logout)
                     Page.SCHEDULED -> ScheduledScreen(mail, back)
-                    Page.PROFILE -> ProfileScreen(mail, back)
-                    Page.ADMIN -> AdminScreen(
-                        mail,
-                        openOAuth = adminStartOAuth,
-                        onOAuthConsumed = { adminStartOAuth = false },
-                        back = {
-                            if (adminReturnAccounts) {
-                                adminReturnAccounts = false
-                                mail.page = Page.ACCOUNTS
+                    Page.GTD -> GtdScreen(mail, back)
+                    else -> if (settings) {
+                        val child = page.takeIf { it.isSettingsChild }
+                        val childBack: () -> Unit = {
+                            if (accountChild == page) {
+                                accountChild = null
+                                mail.settingsPage(Page.ACCOUNTS)
                             } else back()
                         }
-                    )
-                    Page.DIAGNOSTICS -> DiagnosticsScreen(mail, back)
-                    Page.FOLDERS -> FolderScreen(mail, back)
-                    Page.RULES -> RulesScreen(mail, back, mail.ruleSender)
-                    Page.SPAM -> SpamScreen(mail, back)
-                    Page.CATEGORIES -> CategoryScreen(mail, back)
-                    Page.WEBHOOKS -> WebhooksScreen(mail, back)
-                    Page.NOTIFICATIONS -> NotificationSettings(mail, back)
-                    Page.AI -> AiScreen(mail, back)
-                    Page.PLUGINS -> PluginsScreen(mail, back)
-                    Page.GTD -> GtdScreen(mail, back)
-                    Page.TEMPLATES -> TemplatesScreen(mail, back)
-                    Page.MAIL -> MailWorkspace(mail, onLock = { model.lock() }, onLogout = model::logout)
+                        if (child == null) SettingsScreen(mail, childBack, onLogout)
+                        else {
+                            WithSettingsEntry(mail, child) {
+                                when (child) {
+                                    Page.ACCOUNTS -> {
+                                        val target = remember(mail) { mail.sidebarAccountTarget }
+                                        SideEffect { mail.sidebarAccountTarget = null }
+                                        AccountsScreen(
+                                            mail.api, mail.accounts, childBack, mail::load,
+                                            onOpenIntegrations = if (mail.user.optBoolean("isAdmin")) ({
+                                                adminStartOAuth = true
+                                                accountChild = Page.ADMIN
+                                                mail.settingsPage(Page.ADMIN)
+                                            }) else null,
+                                            sidebarTarget = target,
+                                            onOAuth = {
+                                                accountChild = Page.OAUTH
+                                                mail.settingsPage(Page.OAUTH)
+                                            }
+                                        )
+                                    }
+                                    Page.OAUTH -> OAuthAccounts(mail, childBack)
+                                    Page.PROFILE -> ProfileScreen(mail, childBack)
+                                    Page.ADMIN -> AdminScreen(mail, openOAuth = adminStartOAuth,
+                                        onOAuthConsumed = { adminStartOAuth = false }, back = childBack)
+                                    Page.DIAGNOSTICS -> DiagnosticsScreen(mail, childBack)
+                                    Page.FOLDERS -> FolderScreen(mail, childBack)
+                                    Page.RULES -> RulesScreen(mail, childBack, mail.ruleSender)
+                                    Page.SPAM -> SpamScreen(mail, childBack)
+                                    Page.CATEGORIES -> CategoryScreen(mail, childBack)
+                                    Page.WEBHOOKS -> WebhooksScreen(mail, childBack)
+                                    Page.NOTIFICATIONS -> NotificationSettings(mail, childBack)
+                                    Page.AI -> AiScreen(mail, childBack)
+                                    Page.PLUGINS -> PluginsScreen(mail, childBack)
+                                    Page.TEMPLATES -> TemplatesScreen(mail, childBack)
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+        if (seed != null) key(seed) {
+            var windowed by rememberSaveable { mutableStateOf(false) }
+            ComposeWindowHost(
+                windowed = windowed, onWindowedChange = { windowed = it }
+            ) { desktop, canWindow, toggleWindow ->
+                ComposerScreen(mail.api, mail.accounts, seed,
+                    { if (mail.composing === seed) mail.composing = null },
+                    { if (mail.composing === seed) mail.complete(it) },
+                    mail.scope, mail.prefs.optInt("undoSendSeconds", 10).coerceIn(0, 30), mail = mail,
+                    windowed = desktop, canWindow = canWindow, onToggleWindow = toggleWindow)
             }
         }
         val controls = when {

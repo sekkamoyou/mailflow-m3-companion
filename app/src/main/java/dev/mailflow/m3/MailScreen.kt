@@ -100,9 +100,9 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         val pref = mail.prefs.str("sidebarWidth").toIntOrNull()
         if (pref != null && pref in 160..400) leftWidth = pref.toFloat()
     }
-    LaunchedEffect(view, mail.categorized) {
+    LaunchedEffect(view, mail.categorized, mail.page) {
         val normalized = inboxNormalizedCategory(view, mail.categorized)
-        if (normalized != view) mail.navigate(normalized)
+        if (normalized != view && mail.page == Page.MAIL) mail.navigate(normalized)
     }
     LaunchedEffect(drawer.targetValue) {
         if (drawer.targetValue == DrawerValue.Open) mail.snackbar.currentSnackbarData?.dismiss()

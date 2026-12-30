@@ -5,6 +5,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
@@ -29,6 +30,12 @@ enum class Page {
     MAIL, ACCOUNTS, CONTACTS, SETTINGS, SCHEDULED, ADMIN, DIAGNOSTICS, PROFILE, FOLDERS,
     RULES, SPAM, CATEGORIES, WEBHOOKS, PLUGINS, GTD, AI, NOTIFICATIONS, TEMPLATES, OAUTH
 }
+
+internal val Page.isSettingsChild: Boolean
+    get() = when (this) {
+        Page.MAIL, Page.SETTINGS, Page.SCHEDULED, Page.CONTACTS, Page.GTD -> false
+        else -> true
+    }
 
 class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     var user by mutableStateOf(user)
@@ -75,7 +82,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         if (settingsChild == target && page == target) settingsEntryId else ""
 
     fun previousPage() {
-        page = if (settingsChild == page) Page.SETTINGS else Page.MAIL
+        page = if (page.isSettingsChild) Page.SETTINGS else Page.MAIL
         settingsChild = null
         settingsEntryId = ""
         ruleSender = ""
@@ -85,7 +92,16 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         private set
     var scheduleRevision by mutableIntStateOf(0)
         private set
-    var composing by mutableStateOf<ComposeSeed?>(null)
+    private var activeComposer by mutableStateOf<ComposeSeed?>(null, referentialEqualityPolicy())
+    var composing: ComposeSeed?
+        get() = activeComposer
+        set(value) {
+            if (value != null && activeComposer != null && value !== activeComposer) {
+                show(tr("이미 작성 중인 메일이 있습니다. 먼저 닫아 주세요."))
+                return
+            }
+            activeComposer = value
+        }
     internal val editors = androidx.compose.runtime.mutableStateListOf<ComposeSeed>()
     internal val windows = androidx.compose.runtime.mutableStateListOf<ReadingWindow>()
 
