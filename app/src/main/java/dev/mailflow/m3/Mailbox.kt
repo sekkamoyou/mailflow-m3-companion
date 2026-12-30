@@ -109,7 +109,6 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         if (composing !== seed) return
         editors.add(seed)
         composing = null
-        page = Page.MAIL
     }
 
     internal fun restoreEditor(seed: ComposeSeed) {
@@ -2358,6 +2357,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         clearRowPrefetch()
         RuleRun.reset(this)
         automaticReplySeeds.clear()
+        clearComposerHistory()
         editors.clear()
         windows.clear()
         aiHistory.clear()

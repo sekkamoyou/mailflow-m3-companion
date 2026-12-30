@@ -170,7 +170,14 @@ fun ComposerScreen(
     val reserveWindowResize = LocalComposeWindowResizeClearance.current
     val scheduled = source.message?.takeIf { source.mode == "scheduled" }
     val enabled = !state.busy && state.completed.isEmpty()
-    val cursor = remember(state) { ComposeCursor() }
+    val cursor = state.cursor
+    DisposableEffect(cursor) {
+        // The keyboard composition belongs to the current input connection only.
+        onDispose {
+            cursor.composition = null
+            cursor.focusAfterObject = null
+        }
+    }
     var subjectFocused by remember { mutableStateOf(false) }
     var templateSelection by remember(state) { mutableStateOf<TextRange?>(null) }
     var replyAssistant by remember(source) { mutableStateOf(source.openAiReply) }

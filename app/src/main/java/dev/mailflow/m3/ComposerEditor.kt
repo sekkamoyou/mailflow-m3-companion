@@ -68,6 +68,14 @@ internal class ComposeCursor {
     val canUndo get() = previous.isNotEmpty()
     val canRedo get() = next.isNotEmpty()
 
+    fun clearHistory() {
+        previous.clear()
+        next.clear()
+        lastTyping = 0L
+        defaultValues = emptyMap()
+        place(0)
+    }
+
     fun record(document: MailDocument, typing: Boolean = false) {
         val now = System.nanoTime()
         if (!typing || now - lastTyping > 750_000_000L || previous.isEmpty()) {

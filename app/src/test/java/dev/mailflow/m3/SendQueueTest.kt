@@ -163,6 +163,24 @@ class SendQueueTest {
         assertNotNull(savedWithFiles.minimizeBlockMessage(ComposeSeed()))
     }
 
+    @Test fun editorRetainsHistoryOnlyInItsOwnSessionAndClearsItWithoutChangingTheDraft() {
+        val form = baseForm().copy(document = MailDocument("after"))
+        val session = ComposerSession(form)
+        val seed = ComposeSeed().also { it.session = session }
+        session.cursor.record(MailDocument("before"))
+        session.cursor.place(4)
+        assertSame(session.cursor, seed.session?.cursor)
+        assertTrue(session.cursor.canUndo)
+        assertFalse(ComposerSession(form).cursor.canUndo)
+        assertEquals("before", session.cursor.restore(form.document, true).text)
+        assertTrue(session.cursor.canRedo)
+        session.cursor.clearHistory()
+        assertFalse(session.cursor.canUndo)
+        assertFalse(session.cursor.canRedo)
+        assertEquals(0, session.cursor.selection.start)
+        assertEquals(form, session.form)
+    }
+
     @Test fun minimizeAllowsPendingDeliveryButBlocksUnsavedFilesScheduledEditAndQueuedSend() {
         val base = baseForm()
         val withFiles = base.copy(files = listOf(MailFile("note.txt", "text/plain")))

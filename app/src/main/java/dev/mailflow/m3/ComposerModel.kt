@@ -120,7 +120,19 @@ internal fun captureComposeRestore(source: ComposeSeed, form: MailForm): Compose
     )
 }
 
+// Undo records can contain deleted text and images. They belong only to an unlocked
+// in-memory editor, never to a draft payload, a Bundle or the lock recovery envelope.
+internal fun Mailbox.clearComposerHistory() {
+    fun clear(seed: ComposeSeed) {
+        seed.session?.cursor?.clearHistory()
+        seed.recovered?.session?.cursor?.clearHistory()
+    }
+    composing?.let(::clear)
+    editors.forEach(::clear)
+}
+
 internal class ComposerSession(val initial: MailForm) {
+    val cursor = ComposeCursor()
     // A link can add hidden recipients before the user minimizes, rotates or locks the editor.
     var mailtoBccConfirm by mutableStateOf(false)
     var form by mutableStateOf(initial)

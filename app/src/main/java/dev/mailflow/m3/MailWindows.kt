@@ -209,9 +209,12 @@ internal fun MailWorkspace(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Un
         LocalGtdSidebarHover provides gtdSidebarHover
     ) {
         Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().statusBarsPadding()) {
-                if (editorShelf) Row(Modifier.fillMaxWidth().displayCutoutPadding().horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                RowMenuHost(mail) { MailScreen(mail, onLock, onLogout) }
+                if (editorShelf) Row(Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                    .padding(end = 12.dp, start = 12.dp, bottom = if (minimizedWindows.isEmpty()) 0.dp else 56.dp)
+                    .displayCutoutPadding().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     mail.editors.forEach { seed ->
                         val title = (seed.recovered ?: seed).session?.form?.subject.orEmpty().ifBlank { tr("새 메일") }
                         InputChip(false, { mail.restoreEditor(seed) }, {
@@ -219,7 +222,6 @@ internal fun MailWorkspace(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Un
                         }, leadingIcon = { Icon(Icons.Outlined.Edit, tr("계속 작성"), Modifier.size(18.dp)) })
                     }
                 }
-                Box(Modifier.weight(1f)) { RowMenuHost(mail) { MailScreen(mail, onLock, onLogout) } }
             }
             if (minimizedWindows.isNotEmpty()) {
                 Row(

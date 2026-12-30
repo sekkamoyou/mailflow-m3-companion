@@ -576,6 +576,7 @@ class MailViewModel(application: Application) : AndroidViewModel(application) {
 
     fun lock(notifyServer: Boolean = true) {
         if (stage == SignIn.LOCKED) return
+        mailbox?.clearComposerHistory()
         val pending = captureLockDraftForLock()
         MailNotifications.pause(getApplication())
         if (connection != null) store.setLocked(true)
