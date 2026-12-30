@@ -2,14 +2,18 @@ package dev.mailflow.m3
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -28,8 +32,15 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.dialog
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -48,7 +59,28 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 @Composable
-fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
+fun SettingsScreen(
+    mail: Mailbox,
+    back: () -> Unit,
+    logout: () -> Unit,
+    childPage: Page? = null,
+    childContent: (@Composable () -> Unit)? = null
+) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        SettingsPanel(mail, back, logout, childPage, childContent, maxWidth >= SETTINGS_WIDE_BREAKPOINT_DP.dp)
+    }
+}
+
+@Composable
+private fun SettingsPanel(
+    mail: Mailbox,
+    back: () -> Unit,
+    logout: () -> Unit,
+    childPage: Page?,
+    childContent: (@Composable () -> Unit)?,
+    wide: Boolean
+) {
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     BackHandler(onBack = back)
     val appContext = LocalContext.current.applicationContext
     val appearanceController = remember(mail, appContext) { mail.appearanceForSession(appContext) }
@@ -62,99 +94,85 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
     var pinEditor by remember { mutableStateOf(false) }
     var removePin by remember { mutableStateOf(false) }
     val senders = remember(mail.accounts) { senders(mail.accounts) }
-    val scope = rememberCoroutineScope()
+    val panelFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val searchFocus = remember { FocusRequester() }
     var query by rememberSaveable { mutableStateOf("") }
     val isAdmin = mail.user.optBoolean("isAdmin")
     val dynamicColor = Build.VERSION.SDK_INT >= 31
-    val viewport = LocalWindowInfo.current.containerSize.width
-    val keyboardTab = with(LocalDensity.current) { viewport.toDp() >= SETTINGS_WIDE_BREAKPOINT_DP.dp }
-    var shortcuts by rememberSaveable { mutableStateOf(false) }
-    val index = remember(keyboardTab, isAdmin, mail.user.optBoolean("hasPassword", true), mail.api.demo, AppLanguage.code, dynamicColor) {
+    val index = remember(wide, isAdmin, mail.user.optBoolean("hasPassword", true), mail.api.demo, AppLanguage.code, dynamicColor) {
         settingsIndex(isAdmin = isAdmin, isDemo = mail.api.demo, dynamicColorSupported = dynamicColor)
-            .filter { it.availableTo(mail.user, mail.api.demo) && (keyboardTab || it.id != "shortcuts") }
+            .filter { it.availableTo(mail.user, mail.api.demo) && (wide || it.id != "shortcuts") }
     }
     val results = remember(index, query, isAdmin) { matchingSettings(index, query, isAdmin) }
-    val groups = remember(keyboardTab, isAdmin, mail.api.demo, AppLanguage.code) {
+    val groups = remember(wide, isAdmin, mail.api.demo, AppLanguage.code) {
         settingsTabGroups(isAdmin, mail.api.demo).map { (group, tabs) ->
-            group to tabs.filter { keyboardTab || it.tab != SettingsTabId.SHORTCUTS }
+            group to tabs.filter { wide || it.tab != SettingsTabId.SHORTCUTS }
         }
     }
     val sections = remember(groups) { groups.flatMap { it.second } }
     val appearanceEnabled = enabled
     val requesters = remember { mutableMapOf<String, BringIntoViewRequester>() }
     var highlight by remember { mutableStateOf<String?>(null) }
-    var activeTab by rememberSaveable { mutableStateOf(mail.lastSettingsTab) }
-    LaunchedEffect(activeTab, sections) {
-        if (sections.none { it.tab == activeTab }) activeTab = sections.first().tab
+    val entryId = childPage?.let(mail::initialSettingsEntry).orEmpty()
+    var chosenTab by rememberSaveable { mutableStateOf(mail.lastSettingsTab) }
+    val current = childPage?.let { settingsChildTab(it, entryId) } ?: chosenTab
+    val activeTab = sections.firstOrNull { it.tab == current }?.tab ?: sections.first().tab
+    LaunchedEffect(activeTab) {
+        chosenTab = activeTab
         mail.lastSettingsTab = activeTab
     }
-    val settingsScroll = key(activeTab) { rememberScrollState() }
+    var subTab by rememberSaveable { mutableStateOf<SettingsSubTab?>(null) }
+    val settingsScroll = key(activeTab, subTab) { rememberScrollState() }
     val resultsScroll = rememberScrollState()
+    LaunchedEffect(query) { resultsScroll.scrollTo(0) }
     LaunchedEffect(appearanceController) { appearanceController.resume() }
     LaunchedEffect(mail.prefs, appearanceController) {
         if (mail.prefs.length() > 0) appearanceController.onServerPrefs(mail.prefs)
     }
-    fun jump(entry: SettingsEntry) {
-        when (val destination = entry.destination) {
-            is SettingsDestination.Page -> {
-                query = ""
-                focusManager.clearFocus()
-                mail.openSettingsResult(entry)
-            }
-            is SettingsDestination.Anchor -> {
-                query = ""
-                focusManager.clearFocus()
-                if (destination.key == "shortcuts") {
-                    shortcuts = true
-                    return
-                }
-                highlight = destination.key
-                activeTab = settingsTabForAnchor(destination.key)
-                scope.launch {
-                    val fallback = if (destination.key == "auto-lock") "lock-pin" else null
-                    var target = requesters[destination.key]
-                    var tries = 0
-                    while (target == null && tries < 40) {
-                        delay(16)
-                        target = requesters[destination.key] ?: fallback?.let { requesters[it] }
-                        tries++
-                    }
-                    target?.bringIntoView()
-                }
-            }
-        }
-    }
-    fun openTab(tab: SettingsTabId) {
-        val direct = when (tab) {
-            SettingsTabId.PROVIDERS -> "admin-ai"
-            SettingsTabId.SSO -> "admin-oidc"
-            SettingsTabId.MAIL_SIGN_IN -> "admin-oauth"
-            SettingsTabId.WEBHOOKS -> "webhooks-policy"
-            SettingsTabId.BACKUP -> "admin-backup"
-            else -> null
-        }
-        if (direct != null) {
-            index.firstOrNull { it.id == direct }?.let(::jump)
-            return
-        }
-        if (tab == SettingsTabId.SHORTCUTS) {
-            shortcuts = true
-            return
-        }
-        activeTab = tab
+    // Only the active editor knows whether leaving requires confirmation.
+    // A nested Back or an unsaved-change prompt keeps the current child mounted.
+    // Never enqueue navigation behind a prompt the user can cancel.
+    var afterBack by remember(childPage, entryId) { mutableStateOf<(() -> Unit)?>(null) }
+    fun navigate(action: () -> Unit) {
+        if (afterBack != null) return
         query = ""
         focusManager.clearFocus()
-        highlight = null
+        panelFocus.requestFocus()
+        if (childPage == null) action() else afterBack = action
     }
-    LaunchedEffect(highlight) {
-        if (highlight != null) {
-            delay(2000)
-            highlight = null
+    fun dismiss() = navigate(back)
+    var shortcuts by remember { mutableStateOf(false) }
+    fun jump(entry: SettingsEntry) {
+        navigate {
+            if (entry.availableTo(mail.user, mail.api.demo)) {
+                if (entry.tab == SettingsTabId.SHORTCUTS) { shortcuts = true; return@navigate }
+                chosenTab = (entry.destination as? SettingsDestination.Anchor)?.let { settingsTabForAnchor(it.key) } ?: chosenTab
+                highlight = (entry.destination as? SettingsDestination.Anchor)?.key
+                subTab = highlight?.let(::settingsSubTabForAnchor)
+                if (entry.destination is SettingsDestination.Page) mail.openSettingsResult(entry)
+            }
         }
     }
     if (shortcuts) ShortcutSettingsDialog(mail) { shortcuts = false }
+    fun openTab(tab: SettingsTabId) {
+        if (tab == SettingsTabId.SHORTCUTS) { shortcuts = true; return }
+        val id = settingsTabEntry(tab)?.takeUnless { it == "plugins-todoist" || it == "ai-actions" }
+        val direct = index.firstOrNull { it.id == id }
+        if (direct != null) jump(direct) else navigate {
+            chosenTab = tab
+            subTab = null
+            highlight = null
+        }
+    }
+    LaunchedEffect(highlight, activeTab, subTab) {
+        val target = highlight ?: return@LaunchedEffect
+        withFrameNanos { }
+        val requester = requesters[target] ?: if (target == "auto-lock") requesters["lock-pin"] else null
+        requester?.bringIntoView()
+        delay(2000)
+        highlight = null
+    }
     if (pinEditor || removePin) PinEditor(mail, removePin) { pinEditor = false; removePin = false }
 
     val body: @Composable () -> Unit = {
@@ -615,9 +633,15 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
                             }
                             GoTo(mail, Page.ADMIN, tr("관리자 설정"), Icons.Outlined.AdminPanelSettings)
                         }
-                        // Direct destinations open their own guarded editor via openTab.
-                        SettingsTabId.PROVIDERS, SettingsTabId.SHORTCUTS, SettingsTabId.WEBHOOKS,
-                        SettingsTabId.MAIL_SIGN_IN, SettingsTabId.SSO, SettingsTabId.BACKUP -> Unit
+                        SettingsTabId.SHORTCUTS -> Unit
+                        SettingsTabId.PROVIDERS, SettingsTabId.WEBHOOKS, SettingsTabId.MAIL_SIGN_IN,
+                        SettingsTabId.SSO, SettingsTabId.BACKUP -> {
+                            val item = index.firstOrNull { it.id == settingsTabEntry(section.tab) }
+                            val route = item?.let { settingsAdminRoute(it.id) }
+                            if (item != null && route != null) {
+                                AdminRow(item.label, route.summary, route.icon) { jump(item) }
+                            }
+                        }
                         SettingsTabId.ABOUT -> {
                             PreferenceGroup {
                                 Anchored("app-info", requesters, highlight == "app-info") {
@@ -649,127 +673,171 @@ fun SettingsScreen(mail: Mailbox, back: () -> Unit, logout: () -> Unit) {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth >= SETTINGS_WIDE_BREAKPOINT_DP.dp
+    Box(Modifier.fillMaxSize()) {
+        // A sibling backdrop catches taps outside the panel, never taps inside it.
         if (wide) {
-            BoxWithConstraints(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
-                    .systemBarsPadding().padding(24.dp),
-                contentAlignment = Alignment.Center
+            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.6f))
+                .clickable(interactionSource = null, indication = null, onClick = ::dismiss)
+                .clearAndSetSemantics { })
+        }
+        val backdrop = if (wide) Modifier.systemBarsPadding().padding(24.dp)
+            else Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)
+        BoxWithConstraints(
+            Modifier.fillMaxSize().then(backdrop),
+            contentAlignment = Alignment.Center
+        ) {
+            val bounds = if (wide) Modifier.widthIn(max = SETTINGS_PANEL_MAX_WIDTH_DP.dp)
+                .fillMaxWidth().height(minOf(maxHeight * 0.82f, SETTINGS_PANEL_MAX_HEIGHT_DP.dp))
+                else Modifier.fillMaxSize()
+            Surface(
+                modifier = bounds
+                    .semantics { dialog(); paneTitle = tr("설정") }
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Escape) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyUp) {
+                            if (query.isNotEmpty()) query = "" else dismiss()
+                        }
+                        true
+                    }
+                    .focusRequester(panelFocus).focusable(),
+                shape = RoundedCornerShape(if (wide) 28.dp else 0.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = if (wide) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+                shadowElevation = if (wide) 6.dp else 0.dp
             ) {
-                Surface(
-                    modifier = Modifier.widthIn(max = SETTINGS_PANEL_MAX_WIDTH_DP.dp)
-                        .fillMaxWidth()
-                        .height(minOf(maxHeight * 0.82f, SETTINGS_PANEL_MAX_HEIGHT_DP.dp))
-                        .semantics { paneTitle = tr("설정") },
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shadowElevation = 6.dp
-                ) {
-                    Row(Modifier.fillMaxSize()) {
-                        Column(
-                            Modifier.width(SETTINGS_SIDEBAR_WIDTH_DP.dp).fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.surface)
-                                .padding(horizontal = 10.dp, vertical = 20.dp)
-                        ) {
-                            Box(Modifier.padding(horizontal = 2.dp).padding(bottom = 10.dp)) {
-                                SettingsSearchField(query, { query = it }, searchFocus, compact = true)
+                LaunchedEffect(Unit) { panelFocus.requestFocus() }
+                // Keep the editor at one stable composition site across fold/resize.
+                val insets = if (wide) Modifier else Modifier.systemBarsPadding()
+                Column(Modifier.fillMaxSize().then(insets).imePadding()) {
+                    if (!wide) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 16.dp, end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(tr("설정"), Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
+                            IconButton(::dismiss) {
+                                Icon(Icons.Outlined.Close, if (childPage == null) tr("뒤로") else tr("닫기"))
                             }
-                            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                                groups.forEachIndexed { gi, (group, tabs) ->
-                                    if (group.shownAsHeading) {
-                                        if (gi > 0) HorizontalDivider(
-                                            Modifier.padding(top = 4.dp, bottom = 4.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant
-                                        )
-                                        Text(
-                                            group.label.uppercase(),
-                                            Modifier.padding(
-                                                start = 10.dp, end = 10.dp,
-                                                top = if (gi == 0) 2.dp else 10.dp, bottom = 3.dp
-                                            ),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            letterSpacing = 0.7.sp
-                                        )
-                                    }
-                                    tabs.forEach { section ->
-                                        val selected = activeTab == section.tab && query.isBlank()
-                                        SidebarTabRow(section, selected) { openTab(section.tab) }
+                        }
+                        Box(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            SettingsSearchField(query, { query = it }, searchFocus, compact = false)
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            sections.forEach { section ->
+                                val selected = activeTab == section.tab && query.isBlank()
+                                MobileTabChip(section, selected) { openTab(section.tab) }
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        if (wide) {
+                            Column(
+                                Modifier.width(SETTINGS_SIDEBAR_WIDTH_DP.dp).fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .padding(horizontal = 10.dp, vertical = 20.dp)
+                            ) {
+                                Box(Modifier.padding(horizontal = 2.dp).padding(bottom = 10.dp)) {
+                                    SettingsSearchField(query, { query = it }, searchFocus, compact = true)
+                                }
+                                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                                    groups.forEachIndexed { gi, (group, tabs) ->
+                                        if (group.shownAsHeading) {
+                                            if (gi > 0) HorizontalDivider(
+                                                Modifier.padding(top = 4.dp, bottom = 4.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant
+                                            )
+                                            Text(
+                                                group.label.uppercase(),
+                                                Modifier.padding(
+                                                    start = 10.dp, end = 10.dp,
+                                                    top = if (gi == 0) 2.dp else 10.dp, bottom = 3.dp
+                                                ),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                letterSpacing = 0.7.sp
+                                            )
+                                        }
+                                        tabs.forEach { section ->
+                                            val selected = activeTab == section.tab && query.isBlank()
+                                            SidebarTabRow(section, selected) { openTab(section.tab) }
+                                        }
                                     }
                                 }
+                                HorizontalDivider(Modifier.padding(vertical = 6.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant)
+                                Row(
+                                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = ::dismiss)
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Outlined.Close, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(9.dp))
+                                    Text(tr("닫기"), style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
-                            HorizontalDivider(Modifier.padding(vertical = 6.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant)
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = back)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Outlined.Close, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(9.dp))
-                                Text(tr("닫기"), style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            // Searching covers the editor instead of disposing it. Its BackHandler
+                            // and unsaved draft are still present when choosing a result.
+                            if (childPage != null && childContent != null) {
+                                key(childPage, entryId) {
+                                    val cover = if (query.isBlank()) Modifier else Modifier.clearAndSetSemantics { }
+                                    Box(Modifier.fillMaxSize().then(cover)) { childContent() }
+                                }
+                            }
+                            BackHandler(query.isNotEmpty()) { query = "" }
+                            if (childPage == null || childContent == null || query.isNotBlank()) {
+                                val padding = if (wide) PaddingValues(SETTINGS_CONTENT_PADDING_DP.dp)
+                                    else PaddingValues(horizontal = SETTINGS_MOBILE_PADDING_DP.dp, vertical = 20.dp)
+                                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                                    Column(
+                                        Modifier.fillMaxSize()
+                                            .verticalScroll(if (query.isNotBlank()) resultsScroll else settingsScroll)
+                                            .padding(padding)
+                                    ) { body() }
+                                }
                             }
                         }
-                        VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Column(
-                            Modifier.weight(1f).fillMaxHeight()
-                                .verticalScroll(if (query.isNotBlank()) resultsScroll else settingsScroll)
-                                .padding(SETTINGS_CONTENT_PADDING_DP.dp)
-                        ) { body() }
                     }
-                }
-            }
-        } else {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                topBar = {
-                    TopAppBar(
-                        title = {
-                            Text(tr("설정"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold)
-                        },
-                        actions = {
-                            IconButton(back) { Icon(Icons.Outlined.Close, tr("뒤로")) }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                        )
-                    )
-                }
-            ) { padding ->
-                Column(Modifier.fillMaxSize().padding(padding)
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    Box(
-                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        SettingsSearchField(query, { query = it }, searchFocus, compact = false)
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        sections.forEach { section ->
-                            val selected = activeTab == section.tab && query.isBlank()
-                            MobileTabChip(section, selected) { openTab(section.tab) }
-                        }
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Column(
-                        Modifier.fillMaxSize()
-                            .verticalScroll(if (query.isNotBlank()) resultsScroll else settingsScroll)
-                            .padding(horizontal = SETTINGS_MOBILE_PADDING_DP.dp, vertical = 20.dp)
-                    ) { body() }
                 }
             }
         }
     }
+    LaunchedEffect(afterBack, childPage, entryId) {
+        val action = afterBack ?: return@LaunchedEffect
+        // Wait until the search BackHandler is disabled. Only a completed child
+        // Back (no dirty prompt, no nested editor) permits switching panels.
+        withFrameNanos { }
+        afterBack = null
+        if (childPage != null && mail.page == childPage && mail.initialSettingsEntry(childPage) == entryId) {
+            dispatcher?.onBackPressed()
+            if (mail.page == Page.SETTINGS) action()
+        }
+    }
+}
+
+@Composable
+private fun Modifier.settingsTabSelection(isSelected: Boolean): Modifier {
+    val reveal = remember { BringIntoViewRequester() }
+    LaunchedEffect(isSelected) {
+        if (isSelected) {
+            withFrameNanos { }
+            reveal.bringIntoView()
+        }
+    }
+    return bringIntoViewRequester(reveal).semantics { selected = isSelected }
 }
 
 @Composable
@@ -851,6 +919,7 @@ private fun SettingsSubHeading(label: String) {
 private fun MobileTabChip(section: SettingsTabSection, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
+        modifier = Modifier.settingsTabSelection(selected),
         shape = RoundedCornerShape(28.dp),
         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
         contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -883,7 +952,7 @@ private fun MobileTabChip(section: SettingsTabSection, selected: Boolean, onClic
 private fun SidebarTabRow(section: SettingsTabSection, selected: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        modifier = Modifier.settingsTabSelection(selected).fillMaxWidth().heightIn(min = 56.dp),
         shape = RoundedCornerShape(28.dp),
         color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
         contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer

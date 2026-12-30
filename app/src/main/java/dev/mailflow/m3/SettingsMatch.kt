@@ -85,41 +85,80 @@ internal fun settingsTabGroups(isAdmin: Boolean, isDemo: Boolean): List<Pair<Set
 internal fun settingsTabForAnchor(key: String): SettingsTabId = when (key) {
     "default-sender", "reply-default", "plaintext", "autosave", "auto-open-reply", "undo-send",
     "swipe-left", "swipe-right", "mark-read", "after-remove", "sync-interval", "folder-sync-interval" -> SettingsTabId.BEHAVIOR
-    "language", "theme", "wallpaper", "palette", "custom-color", "appearance-sync", "font-size", "time-format",
-    "dark-bodies", "row-list", "sender-favicons", "gravatar", "conversation", "layout",
-    "page-size", "scroll-mode", "message-previews", "sender-avatars" -> SettingsTabId.APPEARANCE
     "categorization", "gtd-settings", "settings-tags" -> SettingsTabId.CATEGORIES
-    "message-privacy", "session-days", "lock-pin", "auto-lock" -> SettingsTabId.SECURITY
     "open-browser", "device-mail-link" -> SettingsTabId.INTEGRATIONS
     "shortcuts" -> SettingsTabId.SHORTCUTS
     "app-info" -> SettingsTabId.ABOUT
-    else -> SettingsTabId.ACCOUNTS
+    else -> settingsSubTabForAnchor(key)?.parent ?: SettingsTabId.ACCOUNTS
 }
 
-internal fun settingsTabForEntry(id: String, destination: SettingsDestination): SettingsTabId {
-    if (destination is SettingsDestination.Anchor) return settingsTabForAnchor(destination.key)
-    return when {
-        id.startsWith("profile-password") || id.startsWith("profile-recovery") || id.startsWith("profile-2fa") ||
-            id.startsWith("profile-identities") || id.startsWith("profile-tokens") || id == "profile" -> SettingsTabId.SECURITY
-        id.startsWith("profile") || id.startsWith("accounts") || id == "oauth" -> SettingsTabId.ACCOUNTS
-        id.startsWith("notifications") || id == "notifications" -> SettingsTabId.NOTIFICATIONS
-        id.startsWith("folders") -> SettingsTabId.CLEANUP
-        id.startsWith("categories") -> SettingsTabId.CATEGORIES
-        id.startsWith("rules") -> SettingsTabId.RULES
-        id.startsWith("spam") -> SettingsTabId.ANTISPAM
-        id.startsWith("templates") || id.startsWith("plugins") -> SettingsTabId.PLUGINS
-        id == "webhooks-policy" -> SettingsTabId.WEBHOOKS
-        id == "admin-ai" -> SettingsTabId.PROVIDERS
-        id == "admin-oidc" -> SettingsTabId.SSO
-        id == "admin-oauth" -> SettingsTabId.MAIL_SIGN_IN
-        id == "admin-backup" -> SettingsTabId.BACKUP
-        id.startsWith("webhooks") -> SettingsTabId.NOTIFICATIONS
-        id.startsWith("ai") -> SettingsTabId.AI_ACTIONS
-        id.startsWith("admin") -> SettingsTabId.ADMIN
-        id == "diagnostics" || id == "diagnostics-report" || id == "app-info" -> SettingsTabId.ABOUT
-        id == "open-browser" || id == "device-mail-link" -> SettingsTabId.INTEGRATIONS
-        else -> SettingsTabId.ACCOUNTS
+internal enum class SettingsSubTab(val parent: SettingsTabId) {
+    THEME(SettingsTabId.APPEARANCE),
+    LAYOUT(SettingsTabId.APPEARANCE),
+    FONTS(SettingsTabId.APPEARANCE),
+    SECURITY(SettingsTabId.SECURITY),
+    PRIVACY(SettingsTabId.SECURITY)
+}
+
+internal fun settingsSubTabForAnchor(key: String): SettingsSubTab? = when (key) {
+    "language", "font-size", "time-format" -> SettingsSubTab.FONTS
+    "theme", "wallpaper", "palette", "custom-color", "appearance-sync", "dark-bodies" -> SettingsSubTab.THEME
+    "row-list", "sender-favicons", "gravatar", "conversation", "layout", "page-size",
+    "scroll-mode", "message-previews", "sender-avatars" -> SettingsSubTab.LAYOUT
+    "session-days", "lock-pin", "auto-lock" -> SettingsSubTab.SECURITY
+    "message-privacy" -> SettingsSubTab.PRIVACY
+    else -> null
+}
+
+internal fun settingsTabForEntry(id: String, destination: SettingsDestination): SettingsTabId = when (destination) {
+    is SettingsDestination.Anchor -> settingsTabForAnchor(destination.key)
+    is SettingsDestination.Page -> settingsChildTab(destination.page, id) ?: SettingsTabId.ACCOUNTS
+}
+
+// Tab clicks use the same permission-checked destinations as search. Tabs with
+// native controls (e.g. category enablement) start on their own controls.
+internal fun settingsTabEntry(tab: SettingsTabId): String? = when (tab) {
+    SettingsTabId.ACCOUNTS -> "accounts"
+    SettingsTabId.RULES -> "rules"
+    SettingsTabId.ANTISPAM -> "spam"
+    SettingsTabId.CLEANUP -> "folders-usage"
+    SettingsTabId.NOTIFICATIONS -> "notifications"
+    SettingsTabId.AI_ACTIONS -> "ai-actions"
+    SettingsTabId.INTEGRATIONS -> "plugins-todoist"
+    SettingsTabId.PLUGINS -> "plugins"
+    SettingsTabId.ADMIN -> "admin-users"
+    SettingsTabId.PROVIDERS -> "admin-ai"
+    SettingsTabId.SSO -> "admin-oidc"
+    SettingsTabId.MAIL_SIGN_IN -> "admin-oauth"
+    SettingsTabId.WEBHOOKS -> "webhooks-policy"
+    SettingsTabId.BACKUP -> "admin-backup"
+    SettingsTabId.APPEARANCE, SettingsTabId.BEHAVIOR, SettingsTabId.CATEGORIES,
+    SettingsTabId.SHORTCUTS, SettingsTabId.SECURITY, SettingsTabId.ABOUT -> null
+}
+
+// External entry points such as the user menu do not always carry a search id.
+internal fun settingsChildTab(page: Page, entry: String): SettingsTabId? = when (page) {
+    Page.ACCOUNTS, Page.OAUTH -> SettingsTabId.ACCOUNTS
+    Page.PROFILE -> if (entry == "profile-edit") SettingsTabId.ACCOUNTS else SettingsTabId.SECURITY
+    Page.ADMIN -> when (entry) {
+        "admin-ai" -> SettingsTabId.PROVIDERS
+        "admin-oidc" -> SettingsTabId.SSO
+        "admin-oauth" -> SettingsTabId.MAIL_SIGN_IN
+        "webhooks-policy" -> SettingsTabId.WEBHOOKS
+        "admin-backup" -> SettingsTabId.BACKUP
+        "admin-about" -> SettingsTabId.ABOUT
+        else -> SettingsTabId.ADMIN
     }
+    Page.DIAGNOSTICS -> SettingsTabId.ABOUT
+    Page.FOLDERS -> SettingsTabId.CLEANUP
+    Page.RULES -> SettingsTabId.RULES
+    Page.SPAM -> SettingsTabId.ANTISPAM
+    Page.CATEGORIES -> SettingsTabId.CATEGORIES
+    Page.WEBHOOKS, Page.NOTIFICATIONS -> SettingsTabId.NOTIFICATIONS
+    Page.PLUGINS -> if (entry == "plugins-todoist") SettingsTabId.INTEGRATIONS else SettingsTabId.PLUGINS
+    Page.TEMPLATES, Page.GTD -> SettingsTabId.PLUGINS
+    Page.AI -> SettingsTabId.AI_ACTIONS
+    Page.MAIL, Page.SETTINGS, Page.SCHEDULED, Page.CONTACTS -> null
 }
 
 internal fun settingsEntryBreadcrumb(entry: SettingsEntry): String =

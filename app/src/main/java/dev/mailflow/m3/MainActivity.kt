@@ -274,9 +274,8 @@ internal fun MailboxHost(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit
                                 mail.settingsPage(Page.ACCOUNTS)
                             } else back()
                         }
-                        if (child == null) SettingsScreen(mail, childBack, onLogout)
-                        else {
-                            WithSettingsEntry(mail, child) {
+                        SettingsScreen(mail, childBack, onLogout, childPage = child) {
+                            if (child != null) WithSettingsEntry(mail, child) {
                                 when (child) {
                                     Page.ACCOUNTS -> {
                                         val target = remember(mail) { mail.sidebarAccountTarget }
