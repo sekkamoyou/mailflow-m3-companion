@@ -181,6 +181,22 @@ class SendQueueTest {
         assertEquals(form, session.form)
     }
 
+    @Test fun scheduledTimeOnlyChangeBlocksSwitchIncludingSendNowAndInvalidOriginal() {
+        val at = java.time.Instant.parse("2026-10-26T07:00:00Z")
+        val seed = ComposeSeed("scheduled", json("sendAt" to at.toString()))
+        val session = ComposerSession(baseForm())
+        session.schedule(at)
+        assertNull(session.minimizeBlockMessage(seed))
+        session.schedule(at.plusSeconds(60))
+        assertFalse(session.dirty)
+        assertNotNull(composerSwitchBlockMessage(seed, session))
+        session.schedule(null)
+        assertNotNull(session.minimizeBlockMessage(seed))
+        session.schedule(at)
+        assertNull(session.minimizeBlockMessage(seed))
+        assertNotNull(session.minimizeBlockMessage(seed.copy(message = json("sendAt" to "broken"))))
+    }
+
     @Test fun minimizeAllowsPendingDeliveryButBlocksUnsavedFilesScheduledEditAndQueuedSend() {
         val base = baseForm()
         val withFiles = base.copy(files = listOf(MailFile("note.txt", "text/plain")))

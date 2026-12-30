@@ -8,6 +8,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.time.Instant
 
 // Composer send queue and session-scoped pending delivery: minimize is allowed while the server
 // holds a confirmed send, the session keeps its status/error/undo, and a settled send never
@@ -181,11 +182,18 @@ internal fun ComposerSession.unsavedFilesWarning(seed: ComposeSeed): String? {
     return null
 }
 
+internal fun scheduledTimeChanged(seed: ComposeSeed, session: ComposerSession): Boolean {
+    if (seed.mode != "scheduled") return false
+    val raw = seed.message?.str("sendAt") ?: return true
+    val original = runCatching { Instant.parse(raw) }.getOrNull() ?: return true
+    return session.sendAt != original
+}
+
 // Mirrors the web compose-switch guards: a scheduled edit with unsaved changes, a reopened draft
 // whose attachments are server parts, or local files not yet saved cannot switch away silently.
 internal fun composerSwitchBlockMessage(seed: ComposeSeed, session: ComposerSession): String? {
     val form = session.form
-    if (seed.mode == "scheduled" && form != session.saved) {
+    if (seed.mode == "scheduled" && (form != session.saved || scheduledTimeChanged(seed, session))) {
         return tr("예약 메일을 수정한 뒤에는 다른 화면으로 전환할 수 없습니다. 먼저 저장하거나 변경을 취소하세요.")
     }
     if (draftOverwriteBlocked(seed, form)) {

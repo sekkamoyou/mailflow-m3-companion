@@ -232,6 +232,12 @@ fun ComposerScreen(
     var fromMenu by remember { mutableStateOf(false) }
     var replyMenu by remember { mutableStateOf(false) }
     var scheduling by remember { mutableStateOf(false) }
+    var timesOnly by remember { mutableStateOf(false) }
+    var confirmImmediate by remember { mutableStateOf(false) }
+    fun openSchedule(times: Boolean = false) {
+        timesOnly = times
+        scheduling = true
+    }
     var prioritySheet by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     var formatFocus by remember { mutableIntStateOf(0) }
@@ -295,7 +301,7 @@ fun ComposerScreen(
         focusCopy = null
     }
     LaunchedEffect(state) { state.stopMinimizedDeliveryNotice(mail) }
-    val dialogOpen by rememberUpdatedState(discard || confirm != null || templateSelection != null || writing ||
+    val dialogOpen by rememberUpdatedState(discard || confirm != null || templateSelection != null || sourceState.value || writing ||
         scheduling || signatureEditor || quoteEditor || aiReplacement != null ||
         scheduledNotice != null || scheduledNoticeBusy || scheduledDraftConfirm || overflow || prioritySheet)
     val firstRecipient = recipientEmail(recipientParts(form.to).first()).orEmpty()
@@ -683,7 +689,7 @@ fun ComposerScreen(
         if (scheduledNoticeBusy || scheduledNotice != null) return
         if (!enabled || state.busy || state.autosaving) return
         if (scheduled != null) {
-            val timeChanged = state.sendAt != Instant.parse(scheduled.str("sendAt"))
+            val timeChanged = scheduledTimeChanged(source, state)
             if (state.dirty || timeChanged) {
                 discard = true
                 return
@@ -862,7 +868,7 @@ fun ComposerScreen(
     val emptyReply = source.mode.startsWith("reply") && form.text.isBlank() && form.files.isEmpty()
     fun requestSubmit(
         save: Boolean, closeAfter: Boolean = true, skipAttachWarning: Boolean = false,
-        skipScheduledReview: Boolean = false
+        skipScheduledReview: Boolean = false, immediate: Boolean = false
     ) {
         discard = false
         if (scheduled != null && (!holdReady || holdLost || editHold?.isHeld() != true)) {
@@ -898,6 +904,7 @@ fun ComposerScreen(
             (source.externallyShared || source.mailtoLink || state.mailtoBccConfirm || emptyReply ||
                 form.subject.isBlank() || attachmentReminderNeeded(form))) {
             confirmCloseAfter = if (save && scheduled != null) true else closeAfter
+            confirmImmediate = immediate && scheduled != null && !save
             confirm = save
         } else submit(save, closeAfter)
     }
@@ -1057,7 +1064,7 @@ fun ComposerScreen(
                 }
                 ComposerShortcut.SEND -> if (canSubmit) { requestSubmit(false); true } else false
                 ComposerShortcut.SCHEDULE -> if (canSubmit) {
-                    if (form.to.isBlank()) requestSubmit(false) else scheduling = true
+                    if (form.to.isBlank()) requestSubmit(false) else openSchedule()
                     true
                 } else false
                 null -> false
@@ -1233,6 +1240,35 @@ fun ComposerScreen(
                             if (showOverflow) {
                                 IconButton({ overflow = true }, enabled = enabled && !state.busy) {
                                     Icon(Icons.Outlined.MoreVert, tr("더보기"), tint = colors.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        // Keep a single picker across window changes so custom dates survive a fold.
+                        if (showClock || scheduling) {
+                            Box {
+                                if (showClock) {
+                                    IconButton({ openSchedule() }, enabled = canSendNow) {
+                                        Icon(
+                                            Icons.Outlined.Schedule, tr("전송 예약"),
+                                            tint = if (canSendNow) colors.primary else colors.onSurface.copy(alpha = 0.38f)
+                                        )
+                                    }
+                                }
+                                if (scheduling) {
+                                    val actions = if (scheduled != null && !timesOnly) ScheduleEditActions(
+                                        sendNow = {
+                                            scheduling = false
+                                            if (canSendNow) requestSubmit(save = false, immediate = true)
+                                        },
+                                        saveDraft = {
+                                            scheduling = false
+                                            if (canSave) requestSubmit(save = true)
+                                        }
+                                    ) else null
+                                    ComposeSchedulePicker({ scheduling = false }, anchored = windowed, editActions = actions) {
+                                        state.schedule(it)
+                                        scheduling = false
+                                    }
                                 }
                             }
                         }
@@ -1490,7 +1526,7 @@ fun ComposerScreen(
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(messageDate(sendAt.toString(), true), Modifier.weight(1f),
                             style = MaterialTheme.typography.labelLarge, color = colors.primary)
-                        IconButton({ scheduling = true }, enabled = enabled) { Icon(Icons.Outlined.Edit, tr("예약 시간 변경")) }
+                        IconButton({ openSchedule(times = true) }, enabled = enabled) { Icon(Icons.Outlined.Edit, tr("예약 시간 변경")) }
                         IconButton({ state.schedule(null) }, enabled = enabled) { Icon(Icons.Outlined.Close, tr("예약 시간 지우기")) }
                     }
                 }
@@ -1554,7 +1590,7 @@ fun ComposerScreen(
         }
         M3ComposeSheetAction(Icons.Outlined.Schedule, tr("전송 예약"), enabled = canSubmit && m3ComposeHasRecipients(form.to)) {
             overflow = false
-            scheduling = true
+            openSchedule()
         }
         M3ComposeSheetAction(Icons.Outlined.Description, tr("템플릿 삽입"), enabled = enabled && !state.autosaving) {
             overflow = false
@@ -1588,7 +1624,6 @@ fun ComposerScreen(
         prioritySheet = false
         state.edit(form.copy(priority = key))
     }
-    if (scheduling) SchedulePicker({ scheduling = false }) { state.schedule(it); scheduling = false }
     if (discard) AlertDialog(
         onDismissRequest = { discard = false },
         title = { Text(if (scheduled == null) tr("작성 중인 메일을 저장할까요?") else tr("예약 변경 사항을 저장할까요?")) },
@@ -1664,7 +1699,7 @@ fun ComposerScreen(
         },
         dismissButton = {
             Row {
-                if (!dueCloseDiscarded) TextButton({ dueClose = false; scheduling = true }) { Text(tr("새 시각 선택")) }
+                if (!dueCloseDiscarded) TextButton({ dueClose = false; openSchedule(times = true) }) { Text(tr("새 시각 선택")) }
                 TextButton({ dueClose = false; leave(keepPaused = true) }) { Text(tr("중지 유지")) }
             }
         }
@@ -1761,10 +1796,12 @@ fun ComposerScreen(
         dismissButton = { TextButton({ scheduledDraftConfirm = false }) { Text(tr("계속 작성")) } }
     )
     confirm?.let { save ->
+        // Choosing "send now" opens review only. Cancel keeps the previous scheduled instant.
+        val reviewedTime = state.sendAt.takeUnless { confirmImmediate }
         val reviewRecipients = !save && (source.externallyShared || source.mailtoLink || state.mailtoBccConfirm)
         AlertDialog(
             onDismissRequest = { confirm = null },
-            title = { Text(if (save) tr("임시 메일을 저장할까요?") else if (state.sendAt != null) tr("메일 전송을 예약할까요?") else tr("메일을 보낼까요?")) },
+            title = { Text(if (save) tr("임시 메일을 저장할까요?") else if (reviewedTime != null) tr("메일 전송을 예약할까요?") else tr("메일을 보낼까요?")) },
             text = { Text(listOfNotNull(
                 if (!save && source.externallyShared) tr("다른 앱에서 공유한 메일입니다. 수신자와 첨부파일을 확인하세요.") else null,
                 if (!save && (source.mailtoLink || state.mailtoBccConfirm)) tr("메일 링크로 채운 주소와 숨은참조를 확인하세요.") else null,
@@ -1773,8 +1810,8 @@ fun ComposerScreen(
                 if (reviewRecipients && form.bcc.isNotBlank()) tr("숨은참조  {1}", form.bcc) else null,
                 if (reviewRecipients && form.files.isNotEmpty()) tr("첨부파일  ") + form.files.joinToString { it.name } else null,
                 if (scheduled != null && save) tr("이 메일은 예약을 취소하고 임시보관함으로 이동합니다.") else null,
-                if (scheduled != null && !save && state.sendAt == null) tr("저장된 예약을 변경하고 지금 보냅니다.") else null,
-                if (!save && state.sendAt != null) messageDate(state.sendAt.toString(), true) else null,
+                if (scheduled != null && !save && reviewedTime == null) tr("저장된 예약을 변경하고 지금 보냅니다.") else null,
+                if (!save && reviewedTime != null) messageDate(reviewedTime.toString(), true) else null,
                 if (scheduled != null && needsSendConfirmation(scheduled)) scheduleWarning(scheduled) else null,
                 if (simplified) tr("지원하지 않는 서식이나 이미지는 단순화되거나 제외됩니다.") else null,
                 if (state.uncertainSave) tr("이전 저장 결과가 불확실합니다. 임시 메일 사본이 남을 수 있습니다.") else null,
@@ -1782,9 +1819,11 @@ fun ComposerScreen(
                 if (!save && emptyReply) tr("답장 내용이 비어 있습니다.") else null,
                 if (!save && attachmentReminderNeeded(form)) tr("본문에 첨부를 언급했지만 첨부된 파일이 없습니다.") else null
             ).joinToString("\n"), Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton({ submit(save, confirmCloseAfter, includeAttachments = !(save && scheduled != null)) },
-                enabled = if (save) canSave else canSubmit) {
-                Text(if (save) tr("임시 저장") else if (state.sendAt != null) tr("예약 전송") else tr("보내기"))
+            confirmButton = { TextButton({
+                if (confirmImmediate && scheduled != null && !save) state.schedule(null)
+                submit(save, confirmCloseAfter, includeAttachments = !(save && scheduled != null))
+            }, enabled = if (save) canSave else canSubmit) {
+                Text(if (save) tr("임시 저장") else if (reviewedTime != null) tr("예약 전송") else tr("보내기"))
             } },
             dismissButton = { TextButton({ confirm = null }) { Text(tr("취소")) } }
         )

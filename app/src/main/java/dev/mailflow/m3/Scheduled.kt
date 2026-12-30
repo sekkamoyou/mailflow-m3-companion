@@ -95,11 +95,25 @@ private fun scheduledFlatIndex(groups: ScheduledGroups, id: String, moreSent: Bo
 // against its own clock (routes/scheduled.js checkSendAt) and carries serverNow when it refuses.
 @Composable
 fun SchedulePicker(close: () -> Unit, title: String? = null, choose: (Instant) -> Unit) {
+    ComposeSchedulePicker(close, title, anchored = false, choose = choose)
+}
+
+internal class ScheduleEditActions(val sendNow: () -> Unit, val saveDraft: () -> Unit)
+
+@Composable
+internal fun ComposeSchedulePicker(
+    close: () -> Unit,
+    title: String? = null,
+    anchored: Boolean,
+    editActions: ScheduleEditActions? = null,
+    choose: (Instant) -> Unit
+) {
     val zone = remember { ZoneId.systemDefault() }
     val locale = AppLanguage.locale
     val now = remember { Instant.now() }
     val presets = remember(now, zone) { schedulePresets(now, zone) }
     var custom by remember { mutableStateOf(false) }
+    var showTimes by remember { mutableStateOf(editActions == null) }
     var dateDialog by remember { mutableStateOf(false) }
     val defaultCustom = remember(now, zone) { defaultCustomSchedule(now, zone) }
     val defaultLocal = remember(defaultCustom, zone) { defaultCustom.atZone(zone) }
@@ -155,13 +169,73 @@ fun SchedulePicker(close: () -> Unit, title: String? = null, choose: (Instant) -
         }
     }
 
-    if (useSheet) {
+    if (anchored) {
+        DropdownMenu(
+            expanded = true,
+            onDismissRequest = close,
+            modifier = Modifier.width(320.dp).onPreviewKeyEvent(::guardKeys)
+        ) {
+            if (editActions != null && !showTimes && !custom) {
+                DropdownMenuItem(text = { Text(tr("지금 보내기")) }, onClick = editActions.sendNow)
+                DropdownMenuItem(text = { Text(tr("예약 시간 변경")) }, onClick = { showTimes = true })
+                HorizontalDivider()
+                DropdownMenuItem(text = { Text(tr("임시 저장")) }, onClick = editActions.saveDraft)
+            } else if (!custom) {
+                if (editActions != null) {
+                    DropdownMenuItem(
+                        text = { Text(tr("뒤로")) },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, null) },
+                        onClick = { showTimes = false }
+                    )
+                }
+                Text(if (editActions == null) pickerTitle else tr("예약 시간 변경"),
+                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelLarge)
+                for (preset in presets) {
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(preset.label)
+                                Text(formatSendAt(preset.at, zone, locale, now),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        leadingIcon = { Icon(Icons.Outlined.Schedule, null) },
+                        onClick = { choose(preset.at) }
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(tr("날짜 및 시간 선택")) },
+                    leadingIcon = { Icon(Icons.Outlined.CalendarMonth, null) },
+                    onClick = { custom = true }
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text(tr("뒤로")) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, null) },
+                    onClick = { custom = false }
+                )
+                fields()
+                Button(
+                    onClick = { submit() },
+                    enabled = problem == null && chosen != null,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                ) { Text(title ?: tr("예약 전송")) }
+            }
+        }
+    } else if (useSheet || editActions != null) {
         M3SchedulePickerSheet(
-            title = pickerTitle,
+            title = if (editActions == null) pickerTitle else tr("예약 메일 수정"),
             onDismiss = close,
             modifier = Modifier.onPreviewKeyEvent(::guardKeys)
         ) {
             if (!custom) {
+                if (editActions != null) {
+                    M3ScheduleSheetRow(label = tr("지금 보내기"), onClick = editActions.sendNow)
+                    Text(tr("예약 시간 변경"), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.labelLarge)
+                }
                 for (preset in presets) {
                     M3ScheduleSheetRow(
                         label = preset.label,
@@ -175,6 +249,9 @@ fun SchedulePicker(close: () -> Unit, title: String? = null, choose: (Instant) -
                     icon = Icons.Outlined.CalendarMonth,
                     onClick = { custom = true }
                 )
+                if (editActions != null) {
+                    M3ScheduleSheetRow(label = tr("임시 저장"), onClick = editActions.saveDraft)
+                }
             } else {
                 M3ScheduleSheetRow(
                     label = tr("뒤로"),
