@@ -668,14 +668,21 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         val visible = (messages.map { it.id } + listOfNotNull(current?.id) +
             conversation.map { it.id } + inlineMessages.map { it.id } +
             windows.map { it.message.id }).filter { it.isNotBlank() }.distinct()
-        tagsJob = task(onError = { tags = emptyMap() }) {
+        tagsJob = task {
             val result = mutableMapOf<String, List<JSONObject>>()
             for (batch in visible.chunked(100)) {
                 val ids = batch.joinToString(",") { encode(it) }
-                val data = api.request("GET", "/tags/messages?ids=$ids") as JSONObject
-                batch.forEach { id -> data.optJSONArray(id)?.let { result[id] = it.objects() } }
+                try {
+                    val data = api.request("GET", "/tags/messages?ids=$ids") as JSONObject
+                    batch.forEach { id -> data.optJSONArray(id)?.let { result[id] = it.objects() } }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // A failed batch says nothing about its tags. A successful omission clears them.
+                    batch.forEach { id -> tags[id]?.let { result[id] = it } }
+                }
             }
-            tags = result
+            if (currentCoroutineContext().isActive) tags = result
         }
     }
 
