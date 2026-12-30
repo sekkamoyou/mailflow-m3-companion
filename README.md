@@ -2,7 +2,7 @@
 
 MailFlow M3 Companion is the native Android client for [MailFlow M3](https://github.com/sekkamoyou/mailflow-m3). Read, search, organize and compose mail on phones and tablets. The interface uses Kotlin, Jetpack Compose and Material 3 Expressive. Only the HTML body of a message uses Android System WebView.
 
-**Android 8.0+** · **0.5.0-alpha.5** · **AGPL-3.0**
+**Android 8.0+** · **0.5.0-alpha.6** · **AGPL-3.0**
 
 [Try the sample inbox](#try-it) · [Server setup](server/README.md) · [Build and test](#build-and-test) · [Release guide in Korean](RELEASE.md)
 
@@ -10,12 +10,12 @@ MailFlow M3 Companion is the native Android client for [MailFlow M3](https://git
 
 Choose either method to install the app or update it in place.
 
-- **GitHub Releases** — Download [MailFlow-M3-0.5.0-alpha.5.apk](https://github.com/sekkamoyou/mailflow-m3-companion/releases/download/v0.5.0-alpha.5/MailFlow-M3-0.5.0-alpha.5.apk) and open it on your device. The [release page](https://github.com/sekkamoyou/mailflow-m3-companion/releases/tag/v0.5.0-alpha.5) also includes the source archive and SHA-256 checksums.
+- **GitHub Releases** — Download [MailFlow-M3-0.5.0-alpha.6.apk](https://github.com/sekkamoyou/mailflow-m3-companion/releases/download/v0.5.0-alpha.6/MailFlow-M3-0.5.0-alpha.6.apk) and open it on your device. The [release page](https://github.com/sekkamoyou/mailflow-m3-companion/releases/tag/v0.5.0-alpha.6) also includes the source archive and SHA-256 checksums.
 - **Obtainium** — Add `https://github.com/sekkamoyou/mailflow-m3-companion` as the source, enable **Include prereleases** and refresh the app list. If you already track the app, refresh its entry and tap **Update**.
 
-Look for **MailFlow M3** in the launcher. The package ID is `dev.mailflow.m3`. You can install this APK over 0.5.0-alpha.2 to keep your settings and local data. If you previously installed a debug build under this ID, save unsynced drafts and local files before uninstalling it. Uninstalling removes local app data.
+Look for **MailFlow M3** in the launcher. The package ID is `dev.mailflow.m3`. You can install this APK over 0.5.0-alpha.5 to keep your settings and local data. If you previously installed a debug build under this ID, save unsynced drafts and local files before uninstalling it. Uninstalling removes local app data.
 
-To check the signing certificate, run `apksigner verify --print-certs MailFlow-M3-0.5.0-alpha.5.apk` and compare the signer’s SHA-256 digest with the release certificate below.
+To check the signing certificate, run `apksigner verify --print-certs MailFlow-M3-0.5.0-alpha.6.apk` and compare the signer’s SHA-256 digest with the release certificate below.
 
 ```text
 26cf88a3301d8453096e01865ad86d5801b2bbbd1d6bab0f5befd64f2a2ccbd1
@@ -26,6 +26,13 @@ To check the signing certificate, run `apksigner verify --print-certs MailFlow-M
 You can explore the sample inbox offline. For live mail, enter the HTTPS address of your existing MailFlow M3 server. Browser sign-in, browser-based account linking and missed-alert recovery require the main project’s `dev/companion` branch or the [equivalent server patch](server/README.md). Both clients share one backend and database.
 
 This is an alpha. Start with a test mailbox. Complex HTML may look different from webmail, PDF text selection and password entry require Android 15 or newer, and real-time delivery depends on the server and the chosen notification provider.
+
+## Changes in 0.5.0-alpha.6
+
+- **Mailbox stability.** Refreshing an unchanged list keeps rows in place. Closing settings or the composer returns to the same scroll position. Range selection survives scrolling.
+- **Message actions.** Read, star and archive from a row menu apply to that row or conversation. The combined inbox uses the message's account to decide whether to show category actions. Renaming or reordering favorites preserves disabled accounts' entries.
+- **Settings and navigation.** Settings open over the mailbox. Search and tabs share the same panel, and the mobile profile expands inside the drawer.
+- **Composing.** On displays at least 840 × 560 dp, the composer opens in a floating window at the bottom right. Templates open over the draft. Changing layout keeps the editor and scheduled edit hold active.
 
 ## Changes in 0.5.0-alpha.5
 
