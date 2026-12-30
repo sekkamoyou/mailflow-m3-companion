@@ -219,7 +219,7 @@ internal fun MailWorkspace(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Un
                         }, leadingIcon = { Icon(Icons.Outlined.Edit, tr("계속 작성"), Modifier.size(18.dp)) })
                     }
                 }
-                Box(Modifier.weight(1f)) { MailScreen(mail, onLock, onLogout) }
+                Box(Modifier.weight(1f)) { RowMenuHost(mail) { MailScreen(mail, onLock, onLogout) } }
             }
             if (minimizedWindows.isNotEmpty()) {
                 Row(

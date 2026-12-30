@@ -8,9 +8,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -23,18 +20,18 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -44,6 +41,8 @@ import org.json.JSONObject
 
 @Stable
 internal class RowPointer {
+    var coordinates: LayoutCoordinates? = null
+    var press: Offset? = null
     var mouse by mutableStateOf(false)
     var shift = false
     var ctrl = false
@@ -65,6 +64,7 @@ internal fun Modifier.rowPointerInput(pointer: RowPointer, onSecondary: () -> Un
                 if (pointer.mouse != mouse) pointer.mouse = mouse
                 if (event.type == PointerEventType.Move) pointer.moved = true
                 if (event.type == PointerEventType.Press) {
+                    pointer.press = change.position
                     pointer.shift = event.keyboardModifiers.isShiftPressed
                     pointer.ctrl = event.keyboardModifiers.isCtrlPressed
                     pointer.meta = event.keyboardModifiers.isMetaPressed
@@ -193,7 +193,7 @@ private fun rowHeaderAddresses(value: Any?): String {
     }.filter { it.isNotBlank() }.joinToString(", ")
 }
 
-private fun rowHeaderIdentity(name: String, email: String): String = when {
+internal fun rowHeaderIdentity(name: String, email: String): String = when {
     name.isBlank() -> email
     email.isBlank() -> name
     else -> "$name <$email>"
@@ -332,42 +332,43 @@ internal fun RowHeadersDialog(mail: Mailbox, row: JSONObject, close: () -> Unit)
 
 // ── Per-row action menu (MA-001, CO-047/048, UI-030, RD-038/040) ─────────────
 
+private val rowSubmenus = setOf("find", "move", "copy", "snooze", "resnooze", "category", "tags", "gtd", "headers")
+
 private data class RowActionItem(
     val key: String,
     val label: String,
     val icon: ImageVector,
     val danger: Boolean = false,
-    val action: () -> Unit,
+    val action: (() -> Unit)? = null,
 )
 
 @Composable
 internal fun RowActionMenuItems(
     mail: Mailbox,
     row: JSONObject,
-    targets: List<JSONObject>,
+    targets: (String) -> List<JSONObject>,
     inlineCard: Boolean,
-    showSelect: Boolean,
-    onDialog: (String, List<JSONObject>) -> Unit,
+    mobile: Boolean,
+    onNavigate: (String) -> Unit,
     onPrint: () -> Unit,
     onSaveEml: () -> Unit,
-    onOpen: () -> Unit,
     onDismiss: () -> Unit,
-    onDone: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val first = targets.firstOrNull() ?: row
-    val single = targets.size == 1
-    val address = row.str("reply_from_email").ifBlank { row.str("from_email") }.trim()
-    val subject = row.str("reply_subject").ifBlank { row.str("subject") }.trim()
-    val draft = mail.isDraft(row)
-    val anyUnread = rowUnread(row, mail.threaded)
-    val anyUnstar = rowStarToggle(row)
-    val oneAccount = targets.all { it.str("account_id") == first.str("account_id") }
-    val spam = mail.selectionSpam(targets)
-    val spamPaths = mail.spamPaths(first.str("account_id"))
-    val account = first.str("account_id")
-    LaunchedEffect(account) {
-        if (!mail.api.demo && mail.spamPaths(account) == null) mail.getFolders(account)
+    val address = row.str("from_email").trim()
+    val subject = row.str("subject").trim()
+    val unread = rowUnread(row, mail.threaded)
+    val addStar = rowStarToggle(row)
+    val account = row.str("account_id")
+    val bulk = targets("move")
+    val oneAccount = bulk.all { it.str("account_id") == account }
+    val spam = mail.selectionSpam(bulk)
+    val spamPaths = mail.spamPaths(account)
+    val gtd = mail.rowGtdEnabled(row)
+    val showSelect = !inlineCard
+    val accounts = bulk.map { it.str("account_id") }.distinct()
+    LaunchedEffect(accounts) {
+        if (!mail.api.demo) accounts.filter { it.isNotBlank() && mail.spamPaths(it) == null }.forEach(mail::getFolders)
     }
     fun copyText(label: String, value: String) {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
@@ -381,18 +382,20 @@ internal fun RowActionMenuItems(
     }
 
     group {
-        add(RowActionItem("open", tr("열기"), Icons.Outlined.Mail) { onOpen() })
-        add(RowActionItem("detach", tr("새 창에서 열기"), Icons.AutoMirrored.Outlined.OpenInNew) { mail.detachRow(row) })
-        add(RowActionItem("read", if (anyUnread) tr("읽음으로 표시") else tr("안 읽음으로 표시"),
-            if (anyUnread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread) {
-            mail.flag(listOf(row), "read", anyUnread, preserveSelection = true)
+        add(RowActionItem("open", tr("열기"), Icons.Outlined.Mail) {
+            if (inlineCard) mail.openInlineRow(row) else mail.openRow(row)
         })
-        add(RowActionItem("star", if (anyUnstar) tr("별표 추가") else tr("별표 삭제"),
-            if (anyUnstar) Icons.Outlined.StarOutline else Icons.Filled.Star) {
-            mail.flag(listOf(row), "star", anyUnstar, preserveSelection = true)
+        if (!mobile) add(RowActionItem("detach", tr("새 창에서 열기"), Icons.AutoMirrored.Outlined.OpenInNew) { mail.detachRow(row) })
+        add(RowActionItem("read", if (unread) tr("읽음으로 표시") else tr("안 읽음으로 표시"),
+            if (unread) Icons.Outlined.MarkEmailRead else Icons.Outlined.MarkEmailUnread) {
+            mail.flag(targets("read"), "read", unread, preserveSelection = true)
         })
-        if (single && onDone != null) {
-            add(RowActionItem("gtdDone", tr("완료로 표시"), Icons.Outlined.Check, action = onDone))
+        add(RowActionItem("star", if (addStar) tr("별표 추가") else tr("별표 삭제"),
+            if (addStar) Icons.Outlined.StarOutline else Icons.Filled.Star) {
+            mail.flag(targets("star"), "star", addStar, preserveSelection = true)
+        })
+        if (!inlineCard && gtd && !mail.rowSelectionActive() && !mail.mutating) {
+            add(RowActionItem("gtdDone", tr("완료로 표시"), Icons.Outlined.Check) { mail.completeRowGtd(row) })
         }
         if (showSelect) add(RowActionItem("select", tr("선택"), Icons.Outlined.SelectAll) {
             mail.selectOnlyRow(row)
@@ -416,78 +419,59 @@ internal fun RowActionMenuItems(
         add(RowActionItem("forwardAsAttachment", tr("첨부 파일로 전달"), Icons.Outlined.AttachEmail) {
             mail.composeForwardAsAttachment(row)
         })
-        if (!draft) add(RowActionItem("archive", tr("보관"), Icons.Outlined.Archive) {
-            mail.change(listOf(row), "archive")
-        })
-        if (oneAccount) add(RowActionItem("move", tr("이동"), Icons.AutoMirrored.Outlined.DriveFileMove) {
-            onDialog("move", targets)
+        if (oneAccount) add(RowActionItem("move", tr("이동"), Icons.AutoMirrored.Outlined.DriveFileMove))
+        if (!mail.isDraft(row)) add(RowActionItem("archive", tr("보관"), Icons.Outlined.Archive) {
+            mail.change(targets("archive"), "archive")
         })
         if (row.snoozed) {
-            add(RowActionItem("resnooze", tr("다시 알림 변경"), Icons.Outlined.Schedule) {
-                onDialog("resnooze", listOf(row))
-            })
+            add(RowActionItem("resnooze", tr("다시 알림 변경"), Icons.Outlined.Schedule))
             add(RowActionItem("unsnooze", tr("다시 알림 취소"), Icons.Outlined.AlarmOff) {
                 mail.change(listOf(row), "unsnooze")
             })
-        } else add(RowActionItem("snooze", tr("다시 알림"), Icons.Outlined.Schedule) {
-            onDialog("snooze", listOf(row))
-        })
-        add(RowActionItem("delete", tr("삭제"), Icons.Outlined.Delete, danger = true) {
-            onDialog("delete", targets)
-        })
+        } else add(RowActionItem("snooze", tr("다시 알림"), Icons.Outlined.Schedule))
     }
     group {
-        add(RowActionItem("tags", tr("태그 관리"), Icons.AutoMirrored.Outlined.Label) {
-            onDialog("tags", listOf(row))
-        })
+        add(RowActionItem("tags", tr("태그 관리"), Icons.AutoMirrored.Outlined.Label))
         if (row.str("thread_id").isNotBlank()) {
-            add(RowActionItem("thread", tr("대화 작업"), Icons.Outlined.Forum) { onDialog("thread", listOf(row)) })
+            add(RowActionItem("thread", tr("대화 작업"), Icons.Outlined.Forum))
         }
         if (spam.action == "ham" && spam.enabled) {
-            add(RowActionItem("ham", tr("스팸 해제"), Icons.Outlined.Report) { onDialog("ham", targets) })
+            add(RowActionItem("ham", tr("스팸 해제"), Icons.Outlined.Report))
         } else if (!spamPaths.isNullOrEmpty() && spam.action == "spam" && spam.enabled) {
-            add(RowActionItem("spam", tr("스팸 신고"), Icons.Outlined.Report) { onDialog("spam", targets) })
+            add(RowActionItem("spam", tr("스팸 신고"), Icons.Outlined.Report))
         }
-        if (mail.categorizedFor(row.str("account_id"))) {
-            add(RowActionItem("category", tr("분류 변경"), Icons.Outlined.Category) { onDialog("category", listOf(row)) })
-            add(RowActionItem("sender", tr("이 발신자 자동 분류"), Icons.Outlined.FilterAlt) { onDialog("sender", listOf(row)) })
+        if (mail.categorizedFor(account)) {
+            add(RowActionItem("category", tr("분류 변경"), Icons.Outlined.Category))
         }
         if (address.matches(directoryAddress) && !isOwnMail(row, mail.accounts, mail.folders)) {
-            add(RowActionItem("block", tr("발신자 차단"), Icons.Outlined.Block) { onDialog("block", listOf(row)) })
+            add(RowActionItem("block", tr("발신자 차단"), Icons.Outlined.Block))
         }
         if (address.isNotBlank()) {
             add(RowActionItem("rule", tr("발신자 기준 규칙 만들기"), Icons.AutoMirrored.Outlined.Rule) {
+                GtdRulePrefill.remember(address, row.str("from_name"))
                 mail.ruleSender = address
                 mail.page = Page.RULES
             })
         }
         if (canShowUnsubscribeNotice(row, mail.unsubscribedLocally)) {
-            add(RowActionItem("unsubscribe", tr("구독 취소"), Icons.Outlined.Unsubscribe) { onDialog("unsubscribe", listOf(row)) })
+            add(RowActionItem("unsubscribe", tr("구독 취소"), Icons.Outlined.Unsubscribe))
         }
         if (!mail.api.demo) {
-            add(RowActionItem("explain", tr("스팸 판정 정보"), Icons.Outlined.Policy) { onDialog("explain", listOf(row)) })
+            add(RowActionItem("explain", tr("스팸 판정 정보"), Icons.Outlined.Policy))
         }
     }
     group {
-        add(RowActionItem("headers", tr("메일 헤더"), Icons.Outlined.Info) { onDialog("headers", listOf(row)) })
+        add(RowActionItem("headers", tr("메일 헤더"), Icons.Outlined.Info))
         add(RowActionItem("saveEml", tr("원본 저장 (.eml)"), Icons.Outlined.Download) { onSaveEml() })
         add(RowActionItem("print", tr("인쇄 및 PDF 저장"), Icons.Outlined.Print) { onPrint() })
     }
     group {
         if (subject.isNotBlank()) {
-            add(RowActionItem("findSubject", tr("같은 제목의 메일 찾기"), Icons.Outlined.Search) {
-                mail.endRowSelection()
-                mail.navigate(relatedMail(row.str("account_id"), "subject", subject))
-            })
             add(RowActionItem("copySubject", tr("제목 복사"), Icons.Outlined.ContentCopy) {
                 copyText(tr("제목"), subject)
             })
         }
         if (address.isNotBlank()) {
-            add(RowActionItem("findSender", tr("이 사람이 보낸 메일 찾기"), Icons.Outlined.PersonSearch) {
-                mail.endRowSelection()
-                mail.navigate(relatedMail(row.str("account_id"), "from", address))
-            })
             add(RowActionItem("copySender", tr("보낸 사람 주소 복사"), Icons.Outlined.ContentCopy) {
                 copyText(tr("보낸 사람"), address)
             })
@@ -498,22 +482,36 @@ internal fun RowActionMenuItems(
                 copyText("MailFlow", messageLink(api.origin, row))
             })
         }
-        add(RowActionItem("copyFolder", tr("폴더에 복사"), Icons.Outlined.ContentCopy) {
-            onDialog("copy", listOf(row))
-        })
+        add(RowActionItem("copyFolder", tr("폴더에 복사"), Icons.Outlined.ContentCopy))
+    }
+    group {
+        add(RowActionItem("delete", tr("삭제"), Icons.Outlined.Delete, danger = true))
     }
     groups.forEachIndexed { index, items ->
         items.forEach { item ->
+            val submenu = item.key in rowSubmenus
             DropdownMenuItem(
+                modifier = Modifier.onPreviewKeyEvent { event ->
+                    if (submenu && event.key == Key.DirectionRight) {
+                        if (event.type == KeyEventType.KeyUp) onNavigate(item.key)
+                        true
+                    } else false
+                },
                 text = {
                     Text(item.label, color = if (item.danger) MaterialTheme.colorScheme.error else LocalContentColor.current)
                 },
                 leadingIcon = {
                     Icon(item.icon, null, tint = if (item.danger) MaterialTheme.colorScheme.error else LocalContentColor.current)
                 },
+                trailingIcon = if (submenu) {
+                    { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null) }
+                } else null,
                 onClick = {
-                    onDismiss()
-                    item.action()
+                    if (item.action == null) onNavigate(item.key)
+                    else {
+                        onDismiss()
+                        item.action()
+                    }
                 }
             )
         }
@@ -521,102 +519,15 @@ internal fun RowActionMenuItems(
     }
 }
 
-// ── Reader conversation card with per-message tools (RD-038 hook) ───────────
+internal fun Mailbox.rowGtdEnabled(row: JSONObject): Boolean =
+    pluginActive("gtd") && accounts.any { it.id == row.str("account_id") && it.gtdActive }
 
-@Composable
-internal fun ConversationMessageCard(
-    mail: Mailbox,
-    row: JSONObject,
-    modifier: Modifier = Modifier,
-    body: JSONObject? = null,
-    expanded: Boolean = true,
-    onToggle: (() -> Unit)? = null,
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var menuOpen by remember { mutableStateOf(false) }
-    var dialog by remember { mutableStateOf("") }
-    var dialogRows by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var headersRow by remember { mutableStateOf<JSONObject?>(null) }
-    val (_, saveEml) = attachmentSaveAction(mail.api, emptyList())
-    val colors = MaterialTheme.colorScheme
-    val selected = mail.current?.id == row.id
-    fun openDialog(key: String, rows: List<JSONObject>) {
-        if (key == "headers") headersRow = rows.firstOrNull()
-        else { dialogRows = rows; dialog = key }
+internal fun Mailbox.completeRowGtd(row: JSONObject) {
+    if (rowSelectionActive() || mutating || GtdInboxDone.contains(row.id) || !rowGtdEnabled(row)) return
+    val next = if (current?.id == row.id)
+        nextRowAfterRemoval(messages, row.id, setOf(row.id), prefs.str("afterRemove")) else null
+    scope.launch {
+        val outcome = gtdCompleteInboxRow(this@completeRowGtd, row, next)
+        show(if (outcome.ok) outcome.notices.joinToString("\n") else outcome.error)
     }
-    fun printRow() {
-        scope.launch {
-            try {
-                val content = body ?: (mail.api.request("GET", "/mail/messages/${encode(row.id)}/body") as JSONObject)
-                printMail(context, row, content, mail.api)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                mail.show(e.userMessage())
-            }
-        }
-    }
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = if (selected) colors.secondaryContainer else colors.surfaceContainerLow,
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Row(
-                Modifier.fillMaxWidth().clickable { onToggle?.invoke() ?: mail.openInlineRow(row) }.padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(row.sender, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleSmall, fontWeight = if (row.read) FontWeight.Medium else FontWeight.Bold)
-                Text(messageDate(row.str("date"), clock = mail.prefs.str("timeFormat")),
-                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            }
-            if (expanded) {
-                Text(row.subject, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (mail.prefs.optBoolean("showMessagePreviews", true)) {
-                    val snippet = mail.rowSnippet(row)
-                    if (snippet.isNotBlank()) Text(snippet, style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton({ mail.composeReplyFromList(row, false) }) {
-                        Icon(Icons.AutoMirrored.Outlined.Reply, tr("답장"))
-                    }
-                    IconButton({ mail.composeReplyFromList(row, true) }) {
-                        Icon(Icons.AutoMirrored.Outlined.ReplyAll, tr("전체 답장"))
-                    }
-                    IconButton({ mail.composeForwardFromRow(row) }) {
-                        Icon(Icons.AutoMirrored.Outlined.Forward, tr("전달"))
-                    }
-                    IconButton({ mail.flag(listOf(row), "read", !row.read) }) {
-                        Icon(if (row.read) Icons.Outlined.MarkEmailUnread else Icons.Outlined.MarkEmailRead,
-                            if (row.read) tr("안 읽음으로 표시") else tr("읽음으로 표시"))
-                    }
-                    IconButton({ mail.flag(listOf(row), "star", rowStarToggle(row)) }) {
-                        Icon(if (rowStarred(row)) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                            if (rowStarred(row)) tr("별표 삭제") else tr("별표 추가"),
-                            tint = if (rowStarred(row)) colors.primary else colors.onSurfaceVariant)
-                    }
-                    Box {
-                        IconButton({ menuOpen = true }) { Icon(Icons.Outlined.MoreVert, tr("메일 메뉴")) }
-                        DropdownMenu(menuOpen, { menuOpen = false }) {
-                            RowActionMenuItems(mail, row, listOf(row), inlineCard = true, showSelect = false,
-                                onDialog = ::openDialog, onPrint = ::printRow,
-                                onSaveEml = {
-                                    val name = row.str("subject").ifBlank { tr("(제목 없음)") }.take(72)
-                                    saveEml("/mail/messages/${encode(row.id)}/raw.eml", "$name.eml")
-                                },
-                                onOpen = { mail.openInlineRow(row) }, onDismiss = { menuOpen = false })
-                        }
-                    }
-                }
-                SpamAutoBadge(row)
-            }
-        }
-    }
-    if (dialog.isNotBlank() && dialogRows.isNotEmpty()) {
-        MailActionDialog(mail, dialogRows, dialog) { dialog = ""; dialogRows = emptyList() }
-    }
-    headersRow?.let { RowHeadersDialog(mail, it) { headersRow = null } }
 }

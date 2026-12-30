@@ -36,7 +36,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +90,8 @@ internal fun rowsMatchRowPaddingEnd(layout: String): Int = when (mailLayout(layo
 
 internal fun rowsMatchRowPaddingStart(showAvatar: Boolean): Int = if (showAvatar) 24 else 40
 
-internal fun rowsMatchMenuVisible(mobile: Boolean, selectionMode: Boolean): Boolean = mobile && !selectionMode
+internal fun rowsMatchMenuVisible(mobile: Boolean, selectionMode: Boolean, touch: Boolean = false): Boolean =
+    !selectionMode && (mobile || touch)
 
 internal const val ROWS_MATCH_INLINE_TARGET = 40
 internal const val ROWS_MATCH_AVATAR_SIZE = 48
@@ -289,13 +289,9 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     val right = swipePrefs.right
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     // A restored, already-dismissed row must never repeat a server action.
     val swipe = remember(row.id) { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled) { it * .42f } }
-    var dialog by remember { mutableStateOf("") }
-    var dialogRows by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var headersRow by remember { mutableStateOf<JSONObject?>(null) }
-    var menuOpen by remember { mutableStateOf(false) }
+    val menu = rememberRowMenu(mail)
     val pointer = remember { RowPointer() }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -311,7 +307,6 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
     val gtdActiveHere = gtdStates.isNotEmpty() && mail.pluginActive("gtd") &&
         mail.accounts.any { it.id == row.str("account_id") && it.gtdActive }
     val focusRequester = remember { FocusRequester() }
-    val saveAction = attachmentSaveAction(mail.api, emptyList())
     val rowPadding = rowsMatchRowPaddingY(layoutKey).dp
     val startPadding = rowsMatchRowPaddingStart(showAvatar).dp
     val endPadding = rowsMatchRowPaddingEnd(layoutKey).dp
@@ -348,26 +343,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
         if (withHaptic) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         mail.toggleRowSelection(row)
     }
-    fun openDialog(key: String, rows: List<JSONObject>) {
-        if (key == "headers") headersRow = rows.firstOrNull()
-        else {
-            dialogRows = rows
-            dialog = key
-        }
-    }
-    fun printRow(target: JSONObject) {
-        scope.launch {
-            try {
-                val content = if (mail.current?.id == target.id && mail.body != null) mail.body!!
-                else mail.api.request("GET", "/mail/messages/${encode(target.id)}/body") as JSONObject
-                printMail(context, target, content, mail.api)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                mail.show(e.userMessage())
-            }
-        }
-    }
+    fun openMenu(action: String = "") = menu.open(row, pointer.anchor(), inline = false, action = action)
     fun rowClick() {
         when {
             selecting -> if (pointer.shift) mail.toggleRowSelection(row, range = true) else mail.toggleRowSelection(row)
@@ -375,18 +351,9 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
             else -> mail.openRow(row)
         }
     }
-    fun completeGtd() {
-        if (selecting || mail.mutating || GtdInboxDone.contains(row.id)) return
-        val next = if (mail.current?.id == row.id)
-            nextRowAfterRemoval(mail.messages, row.id, setOf(row.id), mail.prefs.str("afterRemove")) else null
-        // Optimistic removal disposes this row before the request finishes.
-        mail.scope.launch {
-            val outcome = gtdCompleteInboxRow(mail, row, next)
-            mail.show(if (outcome.ok) outcome.notices.joinToString("\n") else outcome.error)
-        }
-    }
-
-    val onDone = if (gtdDoneAvailable && !selecting && !mail.mutating) ::completeGtd else null
+    val onDone: (() -> Unit)? = if (gtdDoneAvailable && !selecting && !mail.mutating) {
+        { mail.completeRowGtd(row) }
+    } else null
 
     LaunchedEffect(mail.current?.id) {
         val currentId = mail.current?.id
@@ -420,8 +387,6 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
         if (!mail.rowSelectionActive() && mail.current?.id != row.id) prefetchRowPreviewOnce(mail, row)
     }
     DisposableEffect(row.id, gtdHover) { onDispose { gtdHover?.leave(row) } }
-
-    val targets = rowMenuTargets(row, mail.messages, mail.selection, "move")
 
     Box(modifier.fillMaxWidth()) {
         SwipeToDismissBox(
@@ -464,7 +429,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                     "archive" -> mail.change(listOf(row), "archive")
                     "markRead" -> mail.flag(listOf(row), "read", unread)
                     "star" -> mail.flag(listOf(row), "star", rowStarToggle(row))
-                    "delete", "snooze" -> openDialog(action, listOf(row))
+                    "delete", "snooze" -> openMenu(action)
                     "reply", "replyAll" -> mail.composeReplyFromList(row, action == "replyAll")
                 }
             }
@@ -478,13 +443,13 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth()
                         .hoverable(interaction)
-                        .rowPointerInput(pointer) { menuOpen = true }
+                        .rowMenuInput(pointer) { openMenu() }
                         .focusRequester(focusRequester)
                         .combinedClickable(
                             onClick = ::rowClick,
                             onClickLabel = tr("메일 열기"),
                             onDoubleClick = if (desktopPointer) ({ if (!selecting) mail.detachRow(row) }) else null,
-                            onLongClick = { if (pointer.mouse && !selecting) menuOpen = true else toggleSelect(true) },
+                            onLongClick = { if (pointer.mouse && !selecting) openMenu() else toggleSelect(true) },
                             onLongClickLabel = tr("메일 선택")
                         )
                         .semantics { this.selected = selected; if (unread) stateDescription = tr("안 읽음") }
@@ -562,8 +527,8 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                                                 style = timeStyle, color = colors.onSurfaceVariant, maxLines = 1)
                                         }
                                     }
-                                    if (rowsMatchMenuVisible(mobile, selecting)) RowInlineTarget(
-                                        onClick = { menuOpen = true }, label = tr("메일 메뉴")
+                                    if (rowsMatchMenuVisible(mobile, selecting, configuration.touchscreen == Configuration.TOUCHSCREEN_FINGER)) RowInlineTarget(
+                                        onClick = { openMenu() }, label = tr("메일 메뉴")
                                     ) { Icon(Icons.Outlined.MoreHoriz, null, Modifier.size(24.dp), tint = colors.onSurfaceVariant) }
                                 }
                             }
@@ -626,7 +591,7 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                                                 color = colors.primary)
                                         }
                                     }
-                                    if (autoSpam) SpamAutoBadge(row, onClick = { openDialog("explain", listOf(row)) })
+                                    if (autoSpam) SpamAutoBadge(row, onClick = { openMenu("explain") })
                                 }
                             }
                         }
@@ -639,33 +604,15 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
                             "markRead" -> mail.flag(listOf(row), "read", unread)
                             "star" -> mail.flag(listOf(row), "star", rowStarToggle(row))
                             "archive" -> mail.change(listOf(row), "archive")
-                            "snooze" -> openDialog(if (row.snoozed) "resnooze" else "snooze", listOf(row))
-                            "delete" -> openDialog("delete", listOf(row))
-                            "move" -> openDialog("move", listOf(row))
+                            "snooze" -> openMenu(if (row.snoozed) "resnooze" else "snooze")
+                            "delete" -> openMenu("delete")
+                            "move" -> openMenu("move")
                         }
                     }, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 4.dp))
                 }
             }
         }
-        DropdownMenu(menuOpen, { menuOpen = false }) {
-            RowActionMenuItems(
-                mail = mail, row = row, targets = targets, inlineCard = false, showSelect = true, onDone = onDone,
-                onDialog = ::openDialog, onPrint = { printRow(row) },
-                onSaveEml = {
-                    val name = row.str("subject").ifBlank { tr("(제목 없음)") }.take(72)
-                    saveAction.second("/mail/messages/${encode(row.id)}/raw.eml", "$name.eml")
-                },
-                onOpen = { mail.openRow(row) }, onDismiss = { menuOpen = false }
-            )
-        }
     }
-    if (dialog.isNotBlank() && dialogRows.isNotEmpty()) {
-        MailActionDialog(mail, dialogRows, dialog) {
-            dialog = ""
-            dialogRows = emptyList()
-        }
-    }
-    headersRow?.let { RowHeadersDialog(mail, it) { headersRow = null } }
 }
 
 @Composable
@@ -678,12 +625,8 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
     val starred = rowStarred(row)
     val showPreviews = mail.prefs.optBoolean("showMessagePreviews", true)
     val snippet = mail.rowSnippet(row)
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var dialog by remember { mutableStateOf("") }
-    var dialogRows by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var headersRow by remember { mutableStateOf<JSONObject?>(null) }
-    var menuOpen by remember { mutableStateOf(false) }
+    val selecting = mail.rowSelectionActive()
+    val menu = rememberRowMenu(mail)
     val pointer = remember { RowPointer() }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
@@ -691,27 +634,9 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
     val desktopPointer = pointer.mouse || configuration.touchscreen == Configuration.TOUCHSCREEN_NOTOUCH
     val gtdHover = LocalGtdHover.current
     val gtdStates = mail.gtdIndex.labels[row.id].orEmpty()
-    val saveAction = attachmentSaveAction(mail.api, emptyList())
 
-    fun openDialog(key: String, rows: List<JSONObject>) {
-        if (key == "headers") headersRow = rows.firstOrNull()
-        else {
-            dialogRows = rows
-            dialog = key
-        }
-    }
-    fun printRow() {
-        scope.launch {
-            try {
-                val content = if (mail.current?.id == row.id && mail.body != null) mail.body!!
-                else mail.api.request("GET", "/mail/messages/${encode(row.id)}/body") as JSONObject
-                printMail(context, row, content, mail.api)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                mail.show(e.userMessage())
-            }
-        }
+    fun openMenu(action: String = "") {
+        if (!selecting) menu.open(row, pointer.anchor(), inline = true, action = action)
     }
     LaunchedEffect(hovered, gtdHover, gtdStates) {
         if (hovered) gtdHover?.enter(row, gtdStates) else gtdHover?.leave(row)
@@ -722,13 +647,13 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
         Surface(
             modifier = Modifier.fillMaxWidth()
                 .hoverable(interaction)
-                .rowPointerInput(pointer) { menuOpen = true }
+                .rowMenuInput(pointer, enabled = !selecting) { openMenu() }
                 .clip(MaterialTheme.shapes.medium)
                 .combinedClickable(
-                    onClick = { if (!mail.rowSelectionActive()) mail.openInlineRow(row) },
+                    onClick = { if (!selecting) mail.openInlineRow(row) },
                     onClickLabel = tr("메일 열기"),
-                    onDoubleClick = if (desktopPointer) ({ if (!mail.rowSelectionActive()) mail.detachRow(row) }) else null,
-                    onLongClick = { menuOpen = true },
+                    onDoubleClick = if (desktopPointer) ({ if (!selecting) mail.detachRow(row) }) else null,
+                    onLongClick = if (!selecting) ({ openMenu() }) else null,
                     onLongClickLabel = tr("메일 메뉴")
                 )
                 .semantics { if (unread) stateDescription = tr("안 읽음") },
@@ -746,13 +671,13 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
                         fontWeight = if (row.read) FontWeight.Medium else FontWeight.Bold)
                     Text(messageDate(row.str("date"), clock = mail.prefs.str("timeFormat")),
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                    IconToggleButton(starred, { mail.flag(listOf(row), "star", rowStarToggle(row)) },
+                    IconToggleButton(starred, { mail.flag(listOf(row), "star", rowStarToggle(row)) }, enabled = !selecting,
                         modifier = Modifier.size(36.dp)) {
                         Icon(if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
                             if (starred) tr("별표 삭제") else tr("별표 추가"), Modifier.size(18.dp),
                             tint = if (starred) colors.primary else colors.onSurfaceVariant)
                     }
-                    IconButton({ menuOpen = true }, modifier = Modifier.size(36.dp)) {
+                    if (!selecting) IconButton({ openMenu() }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Outlined.MoreHoriz, tr("메일 메뉴"), Modifier.size(18.dp),
                             tint = colors.onSurfaceVariant)
                     }
@@ -760,7 +685,7 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(row.subject, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    SpamAutoBadge(row, onClick = { openDialog("explain", listOf(row)) })
+                    SpamAutoBadge(row, onClick = { openMenu("explain") })
                 }
                 if (gtdStates.isNotEmpty() && mail.pluginActive("gtd") &&
                     mail.accounts.any { it.id == row.str("account_id") && it.gtdActive && it.optBoolean("enabled", true) }) {
@@ -781,23 +706,5 @@ internal fun InlineMessage(mail: Mailbox, row: JSONObject, modifier: Modifier = 
                 }
             }
         }
-        DropdownMenu(menuOpen, { menuOpen = false }) {
-            RowActionMenuItems(
-                mail = mail, row = row, targets = listOf(row), inlineCard = true, showSelect = false,
-                onDialog = ::openDialog, onPrint = { printRow() },
-                onSaveEml = {
-                    val name = row.str("subject").ifBlank { tr("(제목 없음)") }.take(72)
-                    saveAction.second("/mail/messages/${encode(row.id)}/raw.eml", "$name.eml")
-                },
-                onOpen = { mail.openInlineRow(row) }, onDismiss = { menuOpen = false }
-            )
-        }
     }
-    if (dialog.isNotBlank() && dialogRows.isNotEmpty()) {
-        MailActionDialog(mail, dialogRows, dialog) {
-            dialog = ""
-            dialogRows = emptyList()
-        }
-    }
-    headersRow?.let { RowHeadersDialog(mail, it) { headersRow = null } }
 }
