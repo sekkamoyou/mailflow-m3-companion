@@ -329,6 +329,35 @@ internal fun ShellMatchRail(
 }
 
 @Composable
+private fun SidebarRailDestination(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    badge: String = "",
+    content: @Composable () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(56.dp, 48.dp).clip(RoundedCornerShape(24.dp))
+            .background(if (active) colors.secondaryContainer else Color.Transparent)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = label; selected = active },
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+        if (badge.isNotEmpty()) {
+            Surface(
+                Modifier.align(Alignment.TopEnd),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.primary, contentColor = colors.onPrimary
+            ) {
+                Text(badge, Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun ShellMatchCollapsedSidebar(
     mail: Mailbox,
     page: Page,
@@ -337,6 +366,8 @@ internal fun ShellMatchCollapsedSidebar(
     onContacts: () -> Unit,
     onSettings: () -> Unit,
     onProfile: () -> Unit,
+    onLock: () -> Unit,
+    onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -347,18 +378,76 @@ internal fun ShellMatchCollapsedSidebar(
         Spacer(Modifier.height(4.dp))
         ShellMatchFab(false, tr("메일 쓰기"), onCompose)
         Spacer(Modifier.height(8.dp))
-        Column(Modifier.width(56.dp)) {
+        Column(Modifier.width(56.dp).weight(1f).verticalScroll(rememberScrollState())) {
             ShellMatchRailItem(tr("메일"), Icons.Outlined.Mail, page == Page.MAIL, onClick = onMail)
             ShellMatchRailItem(tr("연락처"), Icons.Outlined.Contacts, page == Page.CONTACTS, onClick = onContacts)
             ShellMatchRailItem(tr("설정"), Icons.Outlined.Settings, page == Page.SETTINGS, onClick = onSettings)
+
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            val accounts = mail.accounts.filter { it.optBoolean("enabled", true) }
+            val query = mail.query
+            if (unifiedInboxVisible(accounts.size)) {
+                val view = unifiedInboxSelectedView(query)
+                val unread = unifiedInboxBadge(view, mail.counts.optInt("total"))
+                val stale = !mail.counts.optBoolean("complete", true)
+                SidebarRailDestination(
+                    unifiedInboxTitle(view), unifiedInboxActive(query, page),
+                    onClick = { mail.navigate(unifiedInboxQuery(view)) },
+                    badge = if (unread > 0) (if (stale) "~" else "") + unifiedInboxBadgeText(unread) else ""
+                ) { Icon(unifiedInboxIcon(view), null) }
+            }
+            val snoozed = query.account.isEmpty() && query.folder == "Snoozed"
+            if (mail.counts.optInt("snoozed") > 0 || snoozed) {
+                SidebarRailDestination(
+                    folderName("Snoozed"), page == Page.MAIL && snoozed,
+                    onClick = { mail.navigate(MailQuery(folder = "Snoozed")) }
+                ) { Icon(Icons.Outlined.Schedule, null) }
+            }
+            val scheduled = scheduledSidebarCounts(mail)
+            val pending = scheduled?.pending ?: 0
+            val attention = scheduled?.attention ?: 0
+            if (pending > 0 || attention > 0 || page == Page.SCHEDULED || (mail.api.demo && scheduled == null)) {
+                SidebarRailDestination(
+                    tr("예약 메일함"), page == Page.SCHEDULED,
+                    onClick = { mail.page = Page.SCHEDULED },
+                    badge = if (pending > 0) unifiedInboxBadgeText(pending) else ""
+                ) {
+                    Box {
+                        Icon(Icons.AutoMirrored.Outlined.ScheduleSend, null)
+                        if (attention > 0) Box(Modifier.align(Alignment.TopStart).size(8.dp)
+                            .background(colors.error, CircleShape)
+                            .semantics { contentDescription = scheduledAttentionLabel(attention) })
+                    }
+                }
+            }
+            accounts.forEach { account ->
+                val name = account.str("name").ifBlank { account.str("email_address") }
+                SidebarRailDestination(
+                    account.str("email_address").ifBlank { name },
+                    page == Page.MAIL && query.account == account.id,
+                    onClick = {
+                        mail.getFolders(account.id)
+                        mail.navigate(MailQuery(account.id))
+                    },
+                    badge = inboxAccountUnreadBadge(mail.counts, account.id)?.text.orEmpty()
+                ) {
+                    Box(Modifier.size(30.dp).background(shellAccountColor(account.str("color")) ?: colors.primary, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Text(initial(name), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
         }
-        Spacer(Modifier.weight(1f))
-        Box(
-            Modifier.padding(bottom = 20.dp).size(48.dp)
-                .clip(CircleShape).clickable(onClickLabel = tr("계정 전환"), onClick = onProfile),
-            contentAlignment = Alignment.Center
-        ) {
-            ShellMatchProfileAvatar(mail, 26.dp)
+        var menu by remember(mail) { mutableStateOf(false) }
+        Box(Modifier.padding(bottom = 20.dp)) {
+            Box(
+                Modifier.size(48.dp).clip(CircleShape).clickable { menu = true }
+                    .semantics { contentDescription = tr("계정 전환") },
+                contentAlignment = Alignment.Center
+            ) { ShellMatchProfileAvatar(mail, 26.dp) }
+            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                InboxUserMenu(mail, onProfile, onLock, onLogout) { menu = false }
+            }
         }
     }
 }

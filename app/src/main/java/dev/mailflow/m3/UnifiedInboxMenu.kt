@@ -78,7 +78,7 @@ internal fun unifiedAccountOpen(
     return queryAccount == accountId || singleActiveAccount
 }
 
-private fun unifiedInboxIcon(view: String): ImageVector = when (view) {
+internal fun unifiedInboxIcon(view: String): ImageVector = when (view) {
     "role:sent" -> Icons.AutoMirrored.Outlined.Send
     "role:drafts" -> Icons.Outlined.Edit
     "role:archive" -> Icons.Outlined.Archive
@@ -94,7 +94,8 @@ internal fun UnifiedInboxNavItem(
     isSelected: Boolean,
     unread: Int,
     onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    stale: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     var menuOpen by remember(view) { mutableStateOf(false) }
@@ -131,10 +132,10 @@ internal fun UnifiedInboxNavItem(
                         shape = RoundedCornerShape(8.dp),
                         color = colors.primary,
                         contentColor = colors.onPrimary,
-                        modifier = Modifier.semantics { contentDescription = tr("안 읽음 {1}", badge) }
+                        modifier = Modifier.semantics { contentDescription = if (stale) tr("오래된 안 읽음 {1}", badge) else tr("안 읽음 {1}", badge) }
                     ) {
                         Text(
-                            unifiedInboxBadgeText(badge),
+                            (if (stale) "~" else "") + unifiedInboxBadgeText(badge),
                             Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold

@@ -244,7 +244,8 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                                     onMail = { mail.page = Page.MAIL; mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) },
                                     onContacts = { mail.page = Page.CONTACTS },
                                     onSettings = { mail.page = Page.SETTINGS },
-                                    onProfile = { switching = true }
+                                    onProfile = { switching = true },
+                                    onLock = onLock, onLogout = onLogout
                                 )
                             } else {
                                 val bounded = leftWidth.coerceIn(280f, maxPane)

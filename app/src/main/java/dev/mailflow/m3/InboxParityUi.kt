@@ -1187,24 +1187,6 @@ internal fun InboxSidebarContent(
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
         }
-        @Composable fun item(
-            label: String, icon: ImageVector, active: Boolean = false, count: Int = 0,
-            badgeText: String = "", badgeDescription: String = "", action: () -> Unit
-        ) {
-            NavigationDrawerItem(
-                label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                selected = active && mail.page == Page.MAIL,
-                icon = { Icon(icon, null) },
-                badge = {
-                    val shown = badgeText.ifBlank { if (count > 0) count.toString() else "" }
-                    if (shown.isNotBlank()) Text(
-                        shown,
-                        Modifier.semantics { if (badgeDescription.isNotBlank()) contentDescription = badgeDescription }
-                    )
-                },
-                onClick = { close(); action() }
-            )
-        }
         if (pinned) {
             ShellMatchNavItem(tr("메일"), Icons.Outlined.Mail, mail.page == Page.MAIL) { mail.navigate(MailQuery()) }
             Spacer(Modifier.height(2.dp))
@@ -1218,6 +1200,7 @@ internal fun InboxSidebarContent(
             view = unifiedInboxSelectedView(view),
             isSelected = unifiedInboxActive(view, mail.page),
             unread = mail.counts.optInt("total"),
+            stale = !mail.counts.optBoolean("complete", true),
             onSelect = { target ->
                 close()
                 mail.navigate(unifiedInboxQuery(target))
@@ -1225,10 +1208,12 @@ internal fun InboxSidebarContent(
         )
         val snoozed = mail.counts.optInt("snoozed")
         if (snoozed > 0 || (view.account.isEmpty() && view.folder == "Snoozed")) {
-            item(folderName("Snoozed"), Icons.Outlined.Schedule,
-                view.account.isEmpty() && view.folder == "Snoozed", snoozed) {
-                mail.navigate(MailQuery(folder = "Snoozed"))
-            }
+            NavigationDrawerItem(
+                label = { Text(folderName("Snoozed"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                selected = view.account.isEmpty() && view.folder == "Snoozed" && mail.page == Page.MAIL,
+                icon = { Icon(Icons.Outlined.Schedule, null) },
+                onClick = { close(); mail.navigate(MailQuery(folder = "Snoozed")) }
+            )
         }
         val scheduled = scheduledSidebarCounts(mail)
         val pendingScheduled = scheduled?.pending ?: 0
@@ -1251,12 +1236,7 @@ internal fun InboxSidebarContent(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (attentionScheduled > 0) {
-                            Badge(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            ) {
-                                Text(if (attentionScheduled > 99) "99+" else attentionScheduled.toString())
-                            }
+                            Badge(containerColor = MaterialTheme.colorScheme.error)
                         }
                         if (pendingScheduled > 0) {
                             Text(if (pendingScheduled > 99) "99+" else pendingScheduled.toString(),
