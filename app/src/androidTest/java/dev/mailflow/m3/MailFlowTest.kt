@@ -100,6 +100,7 @@ class MailFlowTest {
             action("보기 옵션")
             ui.onNode(hasText("설정") and hasAnyAncestor(isDialog())).performScrollTo().performClick()
             ui.onNode(hasText("화면 및 모양") and hasClickAction()).performScrollTo().performClick()
+            ui.onNode(hasText("레이아웃") and hasClickAction()).performScrollTo().performClick()
             text("대화형 보기").performScrollTo().performClick()
             ui.onNode(hasText(label) and hasAnyAncestor(isDialog())).performClick()
             action("뒤로")

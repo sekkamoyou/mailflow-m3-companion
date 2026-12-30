@@ -244,6 +244,17 @@ private fun ShortcutHelpDialog(mail: Mailbox, close: () -> Unit) {
 
 @Composable
 internal fun ShortcutSettingsDialog(mail: Mailbox, close: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = close,
+        icon = { Icon(Icons.Outlined.Keyboard, null) },
+        title = { Text(tr("단축키 설정")) },
+        text = { ShortcutSettingsContent(mail) },
+        confirmButton = { TextButton(close) { Text(tr("닫기")) } }
+    )
+}
+
+@Composable
+internal fun ShortcutSettingsContent(mail: Mailbox) {
     var search by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<MailCommand?>(null) }
     val overrides = mail.prefs.optJSONObject("shortcuts")
@@ -251,7 +262,6 @@ internal fun ShortcutSettingsDialog(mail: Mailbox, close: () -> Unit) {
     val chosen = editing
     if (chosen != null) {
         ShortcutRecorderDialog(mail, chosen, overrides) { editing = null }
-        return
     }
     val query = search.trim()
     val visible = commands.filter {
@@ -262,71 +272,63 @@ internal fun ShortcutSettingsDialog(mail: Mailbox, close: () -> Unit) {
     fun saveOverride(name: String, value: Any?) {
         mail.savePrefs(json("shortcuts" to updatedShortcutOverrides(overrides, name, value)))
     }
-    AlertDialog(
-        onDismissRequest = close,
-        icon = { Icon(Icons.Outlined.Keyboard, null) },
-        title = { Text(tr("단축키 설정")) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("키 바인딩을 클릭하여 단축키를 다시 지정하세요. 입력을 취소하려면 Esc 키를 누르세요."),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                conflicts.forEach { conflict ->
-                    Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.tertiaryContainer) {
-                        Text(
-                            tr("{1} 키는 이미 {2}에 할당되어 재할당되었습니다.", conflict.key, shortcutCommandLabel(conflict.winner)),
-                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(tr("키 바인딩을 클릭하여 단축키를 다시 지정하세요. 입력을 취소하려면 Esc 키를 누르세요."),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        conflicts.forEach { conflict ->
+            Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.tertiaryContainer) {
+                Text(
+                    tr("{1} 키는 이미 {2}에 할당되어 재할당되었습니다.", conflict.key, shortcutCommandLabel(conflict.winner)),
+                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+            }
+        }
+        OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true,
+            label = { Text(tr("작업 또는 단축키 검색")) })
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton({ mail.savePrefs(json("shortcuts" to JSONObject())) },
+                enabled = !mail.updatingPrefs && overrides != null && overrides.length() > 0) {
+                Text(tr("모두 기본값으로 재설정"))
+            }
+        }
+        LazyColumn(Modifier.heightIn(max = 380.dp)) {
+            groups.forEach { (group, list) ->
+                item(key = "group:$group") {
+                    Text(group, Modifier.padding(top = 8.dp, bottom = 2.dp),
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 }
-                OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(tr("작업 또는 단축키 검색")) })
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton({ mail.savePrefs(json("shortcuts" to JSONObject())) },
-                        enabled = !mail.updatingPrefs && overrides != null && overrides.length() > 0) {
-                        Text(tr("모두 기본값으로 재설정"))
-                    }
-                }
-                LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                    groups.forEach { (group, list) ->
-                        item(key = "group:$group") {
-                            Text(group, Modifier.padding(top = 8.dp, bottom = 2.dp),
-                                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                items(list, key = { it.name }) { command ->
+                    val isOverridden = overrides?.has(command.name) == true
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { editing = command }
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(command.label, style = MaterialTheme.typography.bodyMedium)
+                            if (command.description.isNotBlank()) Text(command.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        items(list, key = { it.name }) { command ->
-                            val isOverridden = overrides?.has(command.name) == true
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { editing = command }
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(command.label, style = MaterialTheme.typography.bodyMedium)
-                                    if (command.description.isNotBlank()) Text(command.description,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                ShortcutKeyBadge(command.binding(overrides))
-                                if (isOverridden) IconButton({
-                                    saveOverride(command.name, null)
-                                }, enabled = !mail.updatingPrefs) {
-                                    Icon(Icons.AutoMirrored.Outlined.Undo, tr("기본값으로 재설정"), Modifier.size(18.dp))
-                                }
-                                if (command.binding(overrides).isNotBlank()) IconButton({
-                                    saveOverride(command.name, JSONObject.NULL)
-                                }, enabled = !mail.updatingPrefs) {
-                                    Icon(Icons.Outlined.Close, tr("단축키 삭제"), Modifier.size(18.dp))
-                                }
-                            }
+                        ShortcutKeyBadge(command.binding(overrides))
+                        if (isOverridden) IconButton({
+                            saveOverride(command.name, null)
+                        }, enabled = !mail.updatingPrefs) {
+                            Icon(Icons.AutoMirrored.Outlined.Undo, tr("기본값으로 재설정"), Modifier.size(18.dp))
+                        }
+                        if (command.binding(overrides).isNotBlank()) IconButton({
+                            saveOverride(command.name, JSONObject.NULL)
+                        }, enabled = !mail.updatingPrefs) {
+                            Icon(Icons.Outlined.Close, tr("단축키 삭제"), Modifier.size(18.dp))
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(close) { Text(tr("닫기")) } }
-    )
+        }
+    }
 }
 
 @Composable

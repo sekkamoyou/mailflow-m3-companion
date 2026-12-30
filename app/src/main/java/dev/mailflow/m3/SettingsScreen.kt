@@ -142,11 +142,9 @@ private fun SettingsPanel(
         if (childPage == null) action() else afterBack = action
     }
     fun dismiss() = navigate(back)
-    var shortcuts by remember { mutableStateOf(false) }
     fun jump(entry: SettingsEntry) {
         navigate {
             if (entry.availableTo(mail.user, mail.api.demo)) {
-                if (entry.tab == SettingsTabId.SHORTCUTS) { shortcuts = true; return@navigate }
                 chosenTab = entry.tab
                 highlight = (entry.destination as? SettingsDestination.Anchor)?.key
                 subTab = highlight?.let(::settingsSubTabForAnchor)
@@ -154,9 +152,7 @@ private fun SettingsPanel(
             }
         }
     }
-    if (shortcuts) ShortcutSettingsDialog(mail) { shortcuts = false }
     fun openTab(tab: SettingsTabId) {
-        if (tab == SettingsTabId.SHORTCUTS) { shortcuts = true; return }
         val id = settingsTabEntry(tab)
         val direct = index.firstOrNull { it.id == id }
         if (direct != null) jump(direct) else navigate {
@@ -213,6 +209,14 @@ private fun SettingsPanel(
                     if (section.tab != SettingsTabId.ABOUT) {
                         SettingsTabHeading(section)
                     }
+                    val options = remember(section.tab) { SettingsSubTab.entries.filter { it.parent == section.tab } }
+                    val selectedOption = subTab?.takeIf { it in options } ?: options.firstOrNull()
+                    if (selectedOption != null) {
+                        SettingsSubTabs(options, selectedOption) {
+                            subTab = it
+                            highlight = null
+                        }
+                    }
                     when (section.tab) {
                         SettingsTabId.ACCOUNTS -> {
                             PreferenceGroup {
@@ -257,8 +261,7 @@ private fun SettingsPanel(
                             GoTo(mail, Page.FOLDERS, tr("폴더 관리 및 정리"), Icons.Outlined.Folder)
                         }
                         SettingsTabId.APPEARANCE -> {
-                            SettingsSubHeading(tr("테마"))
-                            PreferenceGroup {
+                            if (selectedOption == SettingsSubTab.THEME) PreferenceGroup {
                                 Anchored("appearance-sync", requesters, highlight == "appearance-sync") {
                                     Column {
                                         SettingSwitch(tr("모바일 화면 설정 분리"), appearance.separate, appearanceEnabled,
@@ -362,8 +365,7 @@ private fun SettingsPanel(
                                     customize = false
                                 }
                             }
-                            SettingsSubHeading(tr("레이아웃"))
-                            PreferenceGroup {
+                            if (selectedOption == SettingsSubTab.LAYOUT) PreferenceGroup {
                                 Anchored("conversation", requesters, highlight == "conversation") {
                                     PreferenceMenu(tr("대화형 보기"), mail.conversationMode,
                                         mapOf("off" to tr("개별 메일"), "list" to tr("목록에서 펼치기"),
@@ -419,8 +421,7 @@ private fun SettingsPanel(
                                         pageSizeOptions(), enabled) { mail.savePrefs(json("pageSize" to it)) }
                                 }
                             }
-                            SettingsSubHeading(tr("언어 및 글꼴"))
-                            PreferenceGroup {
+                            if (selectedOption == SettingsSubTab.FONTS) PreferenceGroup {
                                 Anchored("language", requesters, highlight == "language") {
                                     LanguagePicker(mail, enabled)
                                 }
@@ -562,8 +563,7 @@ private fun SettingsPanel(
                             GoTo(mail, Page.WEBHOOKS, tr("알림 웹훅"), Icons.Outlined.Webhook)
                         }
                         SettingsTabId.SECURITY -> {
-                            SettingsSubHeading(tr("보안"))
-                            PreferenceGroup {
+                            if (selectedOption == SettingsSubTab.SECURITY) PreferenceGroup {
                                 if (!mail.api.demo) {
                                     GoTo(mail, Page.PROFILE, tr("프로필과 보안"), Icons.Outlined.Shield)
                                     Anchored("session-days", requesters, highlight == "session-days") {
@@ -599,8 +599,7 @@ private fun SettingsPanel(
                                     }
                                 }
                             }
-                            SettingsSubHeading(tr("개인정보 보호"))
-                            PreferenceGroup {
+                            if (selectedOption == SettingsSubTab.PRIVACY) PreferenceGroup {
                                 Anchored("message-privacy", requesters, highlight == "message-privacy") {
                                     MessageContentPrivacy(mail)
                                 }
@@ -639,7 +638,7 @@ private fun SettingsPanel(
                             }
                             GoTo(mail, Page.ADMIN, tr("관리자 설정"), Icons.Outlined.AdminPanelSettings)
                         }
-                        SettingsTabId.SHORTCUTS -> Unit
+                        SettingsTabId.SHORTCUTS -> ShortcutSettingsContent(mail)
                         SettingsTabId.PROVIDERS, SettingsTabId.WEBHOOKS, SettingsTabId.MAIL_SIGN_IN,
                         SettingsTabId.SSO, SettingsTabId.BACKUP -> {
                             val item = index.firstOrNull { it.id == settingsTabEntry(section.tab) }
@@ -908,6 +907,50 @@ private fun SettingsTabHeading(section: SettingsTabSection) {
                     RoundedCornerShape(4.dp)).padding(horizontal = 4.dp, vertical = 1.dp))
         }
     }
+}
+
+@Composable
+private fun SettingsSubTabs(options: List<SettingsSubTab>, active: SettingsSubTab, choose: (SettingsSubTab) -> Unit) {
+    val focus = remember(options) { options.map { FocusRequester() } }
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()) {
+        options.forEachIndexed { i, item ->
+            val label = when (item) {
+                SettingsSubTab.THEME -> tr("테마")
+                SettingsSubTab.LAYOUT -> tr("레이아웃")
+                SettingsSubTab.FONTS -> tr("언어 및 글꼴")
+                SettingsSubTab.SECURITY -> tr("보안")
+                SettingsSubTab.PRIVACY -> tr("개인정보 보호")
+            }
+            val selected = active == item
+            val color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(
+                Modifier.settingsTabSelection(selected).focusRequester(focus[i])
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        val next = when (event.key) {
+                            Key.DirectionLeft -> (i + options.lastIndex) % options.size
+                            Key.DirectionRight -> (i + 1) % options.size
+                            Key.MoveHome -> 0
+                            Key.MoveEnd -> options.lastIndex
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        choose(options[next])
+                        focus[next].requestFocus()
+                        true
+                    }
+                    .selectable(selected, role = Role.Tab, onClick = { choose(item) })
+                    .width(IntrinsicSize.Max)
+            ) {
+                Box(Modifier.heightIn(min = 46.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                    Text(label, color = color, style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                }
+                HorizontalDivider(thickness = 2.dp,
+                    color = if (selected) color else MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
 }
 
 @Composable
