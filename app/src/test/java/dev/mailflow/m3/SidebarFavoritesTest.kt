@@ -28,4 +28,20 @@ class SidebarFavoritesTest {
         assertEquals("Bills", added.last().str("path"))
         assertEquals(all, sidebarToggleFavorite(added, "b", "Bills", false))
     }
+
+    @Test fun favoriteAndTreeDropTargetsDoNotOverwriteEachOther() {
+        val drag = InboxDragController()
+        drag.register("a", "Sent", Rect(0f, 0f, 100f, 48f), favorite = true)
+        drag.register("a", "Sent", Rect(0f, 60f, 100f, 108f))
+        drag.start(listOf(a), Offset(4f, 4f))
+        assertTrue(drag.hovered!!.favorite)
+        drag.move(Offset(4f, 80f))
+        assertFalse(drag.hovered!!.favorite)
+        drag.unregister("a", "Sent")
+        assertNull(drag.hovered)
+        drag.move(Offset(4f, 4f))
+        assertTrue(drag.hovered!!.favorite)
+        drag.unregister("a", "Sent", favorite = true)
+        assertNull(drag.hovered)
+    }
 }

@@ -67,7 +67,9 @@ import kotlin.math.roundToInt
 
 // ── Drag state shared by the fixed folder pane and message list ─────────────
 
-internal data class InboxDropTarget(val accountId: String, val path: String, val rect: Rect)
+internal data class InboxDropTarget(
+    val accountId: String, val path: String, val rect: Rect, val favorite: Boolean = false
+)
 
 @Stable
 internal class InboxDragController {
@@ -77,7 +79,7 @@ internal class InboxDragController {
         private set
     var active by mutableStateOf(false)
         private set
-    private val targets = mutableStateMapOf<String, InboxDropTarget>()
+    private val targets = mutableStateMapOf<Triple<String, String, Boolean>, InboxDropTarget>()
 
     val hovered: InboxDropTarget?
         get() = if (!active || pointer == Offset.Unspecified) null
@@ -94,14 +96,13 @@ internal class InboxDragController {
         if (active) pointer = position
     }
 
-    fun register(accountId: String, path: String, rect: Rect) {
-        val key = "$accountId\n$path"
-        val old = targets[key]
-        if (old == null || old.rect != rect) targets[key] = InboxDropTarget(accountId, path, rect)
+    fun register(accountId: String, path: String, rect: Rect, favorite: Boolean = false) {
+        val key = Triple(accountId, path, favorite)
+        if (targets[key]?.rect != rect) targets[key] = InboxDropTarget(accountId, path, rect, favorite)
     }
 
-    fun unregister(accountId: String, path: String) {
-        targets.remove("$accountId\n$path")
+    fun unregister(accountId: String, path: String, favorite: Boolean = false) {
+        targets.remove(Triple(accountId, path, favorite))
     }
 
     fun end() {
@@ -430,7 +431,7 @@ private fun InboxFolderRowItem(
     onNavigate: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val hovered = controller?.hovered?.let { it.accountId == accountId && it.path == row.path } == true
+    val hovered = controller?.hovered?.let { !it.favorite && it.accountId == accountId && it.path == row.path } == true
     val endDrag by rememberUpdatedState(onDragEnd)
     val latestDelimiter by rememberUpdatedState(delimiter)
     val dropHere = drag.dropTarget?.takeIf { it.first == row.path }
@@ -884,11 +885,18 @@ internal fun InboxFavoriteRows(
     favorites: List<JSONObject>,
     activeAccounts: List<JSONObject>,
     view: MailQuery,
-    close: () -> Unit
+    close: () -> Unit,
+    controller: InboxDragController? = null
 ) {
     if (favorites.isEmpty()) return
     val colors = MaterialTheme.colorScheme
     val keys = favorites.map(::inboxFavoriteKey)
+    val owners = favorites.map { it.str("accountId") }.distinct()
+    LaunchedEffect(mail, owners) {
+        for (owner in owners) {
+            if (owner !in mail.folders && !mail.isExpanded(owner)) mail.getFolders(owner)
+        }
+    }
     val drag = remember(mail) { InboxFavoriteDragState() }
     var renamingKey by rememberSaveable { mutableStateOf<String?>(null) }
     var renameValue by rememberSaveable { mutableStateOf("") }
@@ -914,139 +922,181 @@ internal fun InboxFavoriteRows(
         if (target == from) return
         mail.editSidebarFavorites { sidebarMoveFavorite(it, keys, key, target) }
     }
-    favorites.forEach { favorite ->
-        val key = inboxFavoriteKey(favorite)
+    for (favorite in favorites) {
         val accountId = favorite.str("accountId")
-        val path = favorite.str("path")
-        val owner = activeAccounts.find { it.id == accountId }
-        val folderRow = mail.folders[accountId].orEmpty().firstOrNull { it.str("path") == path }
-        val title = favorite.str("label").ifBlank { inboxFolderDisplayName(folderRow, owner, path) }
-        val badge = folderRow?.let { inboxFolderBadgeFor(it, owner) }
-        val selected = view.account == accountId && view.folder == path
-        val renaming = renamingKey == key
-        val showHandle = favorites.size >= 2
-        val index = keys.indexOf(key)
-        val handleCoordinates = remember(key) { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
-        val rowHeightPx = with(LocalDensity.current) { 48.dp.toPx() }
-        Column(Modifier.fillMaxWidth().onGloballyPositioned { drag.bounds[key] = it.boundsInRoot() }) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(if (selected) colors.secondaryContainer else Color.Transparent)
-                    .then(if (renaming) Modifier else Modifier.clickable {
-                        close()
-                        mail.navigate(MailQuery(accountId, path))
-                    })
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (showHandle && !renaming) {
-                    Box(
-                        Modifier.size(48.dp).pointerInput(key) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                var dragging = false
-                                var accumulated = 0f
-                                var lastY = down.position.y
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) {
-                                        if (dragging) {
-                                            change.consume()
-                                            val dragged = drag.dragKey
-                                            if (dragged != null) {
-                                                val index = drag.insertionIndex(keys, dragged, rowHeightPx)
-                                                mail.editSidebarFavorites { sidebarMoveFavorite(it, keys, dragged, index) }
+        val owner = activeAccounts.find { it.id == accountId } ?: continue
+        key(inboxFavoriteKey(favorite)) {
+            val key = inboxFavoriteKey(favorite)
+            val path = favorite.str("path")
+            val folderRow = mail.folders[accountId].orEmpty().firstOrNull { it.str("path") == path }
+            val title = favorite.str("label").ifBlank { inboxFolderDisplayName(folderRow, owner, path) }
+            val badge = folderRow?.let { inboxFolderBadgeFor(it, owner) }
+            val selected = view.account == accountId && view.folder == path
+            val renaming = renamingKey == key
+            val showHandle = favorites.size >= 2
+            val index = keys.indexOf(key)
+            val handleCoordinates = remember(key) { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+            val rowHeightPx = with(LocalDensity.current) { 48.dp.toPx() }
+            var menuAnchor by remember { mutableStateOf<IntOffset?>(null) }
+            val pointer = remember { RowPointer() }
+            val hovered = controller?.hovered?.let { it.favorite && it.accountId == accountId && it.path == path } == true
+            val dropController = controller?.takeIf { folderRow != null && !renaming }
+            DisposableEffect(dropController) {
+                onDispose {
+                    drag.bounds.remove(key)
+                    dropController?.unregister(accountId, path, favorite = true)
+                }
+            }
+            fun rename() {
+                renamingKey = key
+                renameValue = favorite.str("label").ifBlank { title }
+            }
+            Column(Modifier.fillMaxWidth().onGloballyPositioned {
+                val rect = it.boundsInRoot()
+                drag.bounds[key] = rect
+                dropController?.register(accountId, path, rect, favorite = true)
+            }) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(when {
+                            hovered -> colors.primaryContainer
+                            selected -> colors.secondaryContainer
+                            else -> Color.Transparent
+                        })
+                        .then(if (renaming) Modifier else Modifier
+                            .rowMenuInput(pointer) { menuAnchor = pointer.anchor() }
+                            .combinedClickable(
+                                onClick = { close(); mail.navigate(MailQuery(accountId, path)) },
+                                onLongClick = { menuAnchor = pointer.anchor() },
+                                onLongClickLabel = tr("{1} 폴더 옵션", title)
+                            ))
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showHandle && !renaming) {
+                        Box(
+                            Modifier.size(48.dp).pointerInput(key, keys) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    var dragging = false
+                                    var accumulated = 0f
+                                    var lastY = down.position.y
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            if (dragging) {
+                                                change.consume()
+                                                val dragged = drag.dragKey
+                                                if (dragged != null) {
+                                                    val index = drag.insertionIndex(keys, dragged, rowHeightPx)
+                                                    mail.editSidebarFavorites { sidebarMoveFavorite(it, keys, dragged, index) }
+                                                }
+                                                drag.clear()
                                             }
-                                            drag.clear()
+                                            break
                                         }
-                                        break
-                                    }
-                                    val dy = change.position.y - lastY
-                                    lastY = change.position.y
-                                    if (!dragging) {
-                                        accumulated += dy
-                                        if (kotlin.math.abs(accumulated) >= viewConfiguration.touchSlop) {
-                                            dragging = true
-                                            val rootY = handleCoordinates[0]?.localToRoot(down.position)?.y
-                                                ?: drag.bounds[key]?.center?.y ?: 0f
-                                            drag.start(key, rootY)
-                                            drag.move(accumulated)
+                                        val dy = change.position.y - lastY
+                                        lastY = change.position.y
+                                        if (!dragging) {
+                                            accumulated += dy
+                                            if (kotlin.math.abs(accumulated) >= viewConfiguration.touchSlop) {
+                                                dragging = true
+                                                val rootY = handleCoordinates[0]?.localToRoot(down.position)?.y
+                                                    ?: drag.bounds[key]?.center?.y ?: 0f
+                                                drag.start(key, rootY)
+                                                drag.move(accumulated)
+                                                change.consume()
+                                            }
+                                        } else {
+                                            drag.move(dy)
                                             change.consume()
                                         }
-                                    } else {
-                                        drag.move(dy)
-                                        change.consume()
                                     }
                                 }
-                            }
-                        }.onGloballyPositioned { handleCoordinates[0] = it }.semantics {
-                            contentDescription = tr("{1} 즐겨찾기 순서 변경", title)
-                            customActions = buildList {
-                                if (index > 0) add(CustomAccessibilityAction(tr("위로 이동")) {
-                                    moveFavorite(key, -1)
-                                    true
-                                })
-                                if (index >= 0 && index < favorites.lastIndex) add(CustomAccessibilityAction(tr("아래로 이동")) {
-                                    moveFavorite(key, 1)
-                                    true
-                                })
-                            }
-                        },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Outlined.DragIndicator, null, Modifier.size(16.dp),
-                            tint = colors.onSurfaceVariant.copy(alpha = .6f))
-                    }
-                } else if (showHandle) {
-                    Spacer(Modifier.width(48.dp))
-                }
-                Icon(Icons.Outlined.BookmarkBorder, null, Modifier.size(20.dp),
-                    tint = if (selected) colors.primary else colors.onSurfaceVariant)
-                Spacer(Modifier.width(8.dp))
-                if (renaming) {
-                    OutlinedTextField(
-                        value = renameValue,
-                        onValueChange = { renameValue = it },
-                        modifier = Modifier.weight(1f).focusRequester(renameFocus),
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium,
-                        placeholder = { Text(tr("즐겨찾기 이름")) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { saveLabel(favorite) })
-                    )
-                    IconButton({ saveLabel(favorite) }, Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Check, tr("저장"), Modifier.size(18.dp))
-                    }
-                    IconButton({ renamingKey = null }, Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Close, tr("취소"), Modifier.size(18.dp))
-                    }
-                } else {
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = if (selected) colors.onSecondaryContainer else colors.onSurface)
-                    if (badge != null && badge.text.isNotBlank()) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = Color.Transparent,
-                            contentColor = colors.onSurfaceVariant,
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                            modifier = Modifier.semantics {
-                                contentDescription = badge.description.ifBlank { badge.text }
-                            }
+                            }.onGloballyPositioned { handleCoordinates[0] = it }.semantics {
+                                contentDescription = tr("{1} 즐겨찾기 순서 변경", title)
+                                customActions = buildList {
+                                    if (index > 0) add(CustomAccessibilityAction(tr("위로 이동")) {
+                                        moveFavorite(key, -1)
+                                        true
+                                    })
+                                    if (index >= 0 && index < favorites.lastIndex) add(CustomAccessibilityAction(tr("아래로 이동")) {
+                                        moveFavorite(key, 1)
+                                        true
+                                    })
+                                }
+                            },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(badge.text, Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
-                                style = MaterialTheme.typography.labelSmall)
+                            Icon(Icons.Outlined.DragIndicator, null, Modifier.size(16.dp),
+                                tint = colors.onSurfaceVariant.copy(alpha = .6f))
                         }
-                        Spacer(Modifier.width(4.dp))
+                    } else if (showHandle) {
+                        Spacer(Modifier.width(48.dp))
                     }
-                    IconButton({
-                        renamingKey = key
-                        renameValue = favorite.str("label").ifBlank { title }
-                    }, Modifier.size(32.dp)) {
-                        Icon(Icons.Outlined.Edit, tr("{1} 즐겨찾기 이름 변경", title), Modifier.size(16.dp))
+                    Icon(Icons.Outlined.BookmarkBorder, null, Modifier.size(20.dp),
+                        tint = if (selected) colors.primary else colors.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    if (renaming) {
+                        OutlinedTextField(
+                            value = renameValue,
+                            onValueChange = { renameValue = it },
+                            modifier = Modifier.weight(1f).focusRequester(renameFocus).sidebarTyping(mail),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            placeholder = { Text(tr("즐겨찾기 이름")) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { saveLabel(favorite) })
+                        )
+                        IconButton({ saveLabel(favorite) }, Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.Check, tr("저장"), Modifier.size(18.dp))
+                        }
+                        IconButton({ renamingKey = null }, Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.Close, tr("취소"), Modifier.size(18.dp))
+                        }
+                    } else {
+                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = if (selected) colors.onSecondaryContainer else colors.onSurface)
+                        if (badge != null && badge.text.isNotBlank()) {
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = Color.Transparent,
+                                contentColor = colors.onSurfaceVariant,
+                                border = BorderStroke(1.dp, colors.outlineVariant),
+                                modifier = Modifier.semantics {
+                                    contentDescription = badge.description.ifBlank { badge.text }
+                                }
+                            ) {
+                                Text(badge.text, Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                    style = MaterialTheme.typography.labelSmall)
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        IconButton(::rename, Modifier.size(32.dp), enabled = !mail.updatingPrefs) {
+                            Icon(Icons.Outlined.Edit, tr("{1} 즐겨찾기 이름 변경", title), Modifier.size(16.dp))
+                        }
+                    }
+                }
+                if (folderRow != null) {
+                    InboxFolderContextMenu(
+                        mail, owner, folderRow, path, title, menuAnchor,
+                        onDismiss = { menuAnchor = null }, onFavoriteRename = ::rename
+                    )
+                } else {
+                    // A missing folder can still be removed, but is never a target of a server action.
+                    SidebarContextPopup(menuAnchor, onDismiss = { menuAnchor = null }) {
+                        DropdownMenuItem(
+                            text = { Text(tr("즐겨찾기 해제")) },
+                            enabled = !mail.updatingPrefs,
+                            onClick = {
+                                menuAnchor = null
+                                mail.editSidebarFavorites { sidebarToggleFavorite(it, accountId, path, false) }
+                            }
+                        )
                     }
                 }
             }
@@ -1192,7 +1242,7 @@ internal fun InboxSidebarContent(
                 mail.page = Page.SCHEDULED
             }
         )
-        InboxFavoriteRows(mail, favoriteFolders(mail), activeAccounts, view, close)
+        InboxFavoriteRows(mail, favoriteFolders(mail), activeAccounts, view, close, controller)
         activeAccounts.forEach { account ->
             key(account.id) { InboxAccountSection(mail, account, controller, close) }
         }
