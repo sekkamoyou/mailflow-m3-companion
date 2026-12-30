@@ -945,7 +945,6 @@ fun ComposerScreen(
     }
     val selection = templateSelection
     if (selection != null) {
-        // Disposing the body TextField collapses the selection when focus leaves it.
         // Use the exact range captured when opening the library.
         TemplatesLibrary(
             api = api,
@@ -965,7 +964,6 @@ fun ComposerScreen(
             selection = selection,
             plainText = mail?.prefs?.optBoolean("plaintextEmail") == true
         )
-        return
     }
     fun applyAi(text: String) {
         cursor.record(form.document)

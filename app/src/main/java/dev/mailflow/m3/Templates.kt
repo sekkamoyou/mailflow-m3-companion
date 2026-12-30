@@ -21,6 +21,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -249,98 +251,110 @@ internal fun TemplatesLibrary(
     }
     LaunchedEffect(api) { task { reload() } }
     val current = edit
-    BackHandler { close() }
-    Scaffold(
-        topBar = {
-            TopAppBar(title = { Text(if (current == null) tr("템플릿") else if (current.id.isEmpty()) tr("새 템플릿") else tr("템플릿 수정")) },
-                navigationIcon = { BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("뒤로"), !busy) { close() } },
-                actions = {
-                    if (current != null) TextButton({
-                        task {
-                            val html = current.content.toHtml()
-                            require(html.length <= 1024 * 1024) { tr("템플릿은 1MB까지 저장할 수 있습니다.") }
-                            val data = json("name" to current.name.trim(), "subject" to current.subject, "body" to html)
-                            val saved = when {
-                                demo != null -> data.put("id", current.id.ifBlank { UUID.randomUUID().toString() })
-                                current.id.isEmpty() -> api.request("POST", "/templates", data) as JSONObject
-                                else -> api.request("PUT", "/templates/${encode(current.id)}", data) as JSONObject
-                            }
-                            items = listOf(saved) + items.filterNot { it.id == saved.id }
-                            demo?.apply { clear(); addAll(items) }
-                            begin(null)
-                        }
-                    }, enabled = !busy && current.name.isNotBlank()) { Text(tr("저장")) }
-                })
-        },
-        floatingActionButton = {
-            if (current == null && !disabled && !busy) ExtendedFloatingActionButton(
-                onClick = { begin(Snippet()) }, icon = { Icon(Icons.Outlined.Add, tr("새 템플릿")) }, text = { Text(tr("새 템플릿")) })
-        }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-            when {
-                disabled -> StatusPanel(Icons.Outlined.Description, tr("템플릿 플러그인이 꺼져 있습니다."),
-                    tr("플러그인을 켜면 자주 쓰는 문구를 저장하고 메일에 삽입할 수 있습니다."), tr("사용 설정")) {
-                    task { api.request("PATCH", "/plugins/templates", json("activated" to true)); disabled = false; reload() }
-                }
-                current != null -> {
-                    fun insertValue(value: String) {
-                        val item = edit ?: return
-                        if (subjectFocused) edit = item.copy(subject = (item.subject + value).take(2000))
-                        else {
-                            cursor.record(item.content)
-                            edit = item.copy(content = cursor.insert(item.content, MailDocument(value)))
-                        }
-                    }
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedTextField(current.name, { edit = current.copy(name = it.take(200)) }, Modifier.fillMaxWidth(),
-                            enabled = !busy, label = { Text(tr("이름")) }, singleLine = true)
-                        OutlinedTextField(current.subject, { edit = current.copy(subject = it.take(2000)) },
-                            Modifier.fillMaxWidth().onFocusChanged { subjectFocused = it.isFocused },
-                            enabled = !busy, label = { Text(tr("제목")) }, singleLine = true)
-                        TemplateVariableActions(!busy) { insertValue(it) }
-                        if (current.content.needsReview)
-                            Text(tr("지원하지 않는 서식이나 이미지는 단순화되거나 제외됩니다."), color = MaterialTheme.colorScheme.error)
-                        RichField(current.content, cursor, !busy) { edit = current.copy(content = it) }
-                    }
-                    FormattingBar(current.content, cursor, !busy,
-                        { edit = current.copy(content = it) },
-                        maxGifBytes = TEMPLATE_GIF_BYTES,
-                        sourceActions = { insert -> TemplateVariableActions(!busy) { insert(it) } })
-                }
-                else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
-                    if (form != null) item {
-                        val scoped = templateFromForm(form, selection)
-                        TextButton({ begin(scoped) },
-                            Modifier.padding(horizontal = 8.dp), enabled = !busy) {
-                            Text(if (selection != null && selection.min != selection.max) tr("선택 구간으로 템플릿 만들기")
-                            else tr("현재 메일로 템플릿 만들기"))
-                        }
-                    }
-                    if (items.isEmpty() && !busy && error.isEmpty()) item {
-                        StatusPanel(Icons.Outlined.Description, tr("저장한 템플릿이 없습니다"), tr("제목과 자주 쓰는 문구를 함께 저장하세요."))
-                    }
-                    items(items, key = { it.id }) { row ->
-                        ListItem(
-                            content = { Text(row.str("name")) },
-                            supportingContent = { Text(row.str("subject"), maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                            leadingContent = { Icon(Icons.Outlined.Description, null) },
-                            enabled = !busy,
-                            onClick = { select(row, insert != null) },
-                            trailingContent = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    BarIcon(Icons.Outlined.Edit, tr("템플릿 수정"), !busy) { select(row, false) }
-                                    BarIcon(Icons.Outlined.Delete, tr("템플릿 삭제"), !busy) { deleting = row }
+    val library: @Composable () -> Unit = {
+        BackHandler { close() }
+        Scaffold(
+            topBar = {
+                TopAppBar(title = { Text(if (current == null) tr("템플릿") else if (current.id.isEmpty()) tr("새 템플릿") else tr("템플릿 수정")) },
+                    navigationIcon = { BarIcon(Icons.AutoMirrored.Outlined.ArrowBack, tr("뒤로"), !busy) { close() } },
+                    actions = {
+                        if (current != null) TextButton({
+                            task {
+                                val html = current.content.toHtml()
+                                require(html.length <= 1024 * 1024) { tr("템플릿은 1MB까지 저장할 수 있습니다.") }
+                                val data = json("name" to current.name.trim(), "subject" to current.subject, "body" to html)
+                                val saved = when {
+                                    demo != null -> data.put("id", current.id.ifBlank { UUID.randomUUID().toString() })
+                                    current.id.isEmpty() -> api.request("POST", "/templates", data) as JSONObject
+                                    else -> api.request("PUT", "/templates/${encode(current.id)}", data) as JSONObject
                                 }
-                            })
+                                items = listOf(saved) + items.filterNot { it.id == saved.id }
+                                demo?.apply { clear(); addAll(items) }
+                                begin(null)
+                            }
+                        }, enabled = !busy && current.name.isNotBlank()) { Text(tr("저장")) }
+                    })
+            },
+            floatingActionButton = {
+                if (current == null && !disabled && !busy) ExtendedFloatingActionButton(
+                    onClick = { begin(Snippet()) }, icon = { Icon(Icons.Outlined.Add, tr("새 템플릿")) }, text = { Text(tr("새 템플릿")) })
+            }
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+                when {
+                    disabled -> StatusPanel(Icons.Outlined.Description, tr("템플릿 플러그인이 꺼져 있습니다."),
+                        tr("플러그인을 켜면 자주 쓰는 문구를 저장하고 메일에 삽입할 수 있습니다."), tr("사용 설정")) {
+                        task { api.request("PATCH", "/plugins/templates", json("activated" to true)); disabled = false; reload() }
+                    }
+                    current != null -> {
+                        fun insertValue(value: String) {
+                            val item = edit ?: return
+                            if (subjectFocused) edit = item.copy(subject = (item.subject + value).take(2000))
+                            else {
+                                cursor.record(item.content)
+                                edit = item.copy(content = cursor.insert(item.content, MailDocument(value)))
+                            }
+                        }
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            OutlinedTextField(current.name, { edit = current.copy(name = it.take(200)) }, Modifier.fillMaxWidth(),
+                                enabled = !busy, label = { Text(tr("이름")) }, singleLine = true)
+                            OutlinedTextField(current.subject, { edit = current.copy(subject = it.take(2000)) },
+                                Modifier.fillMaxWidth().onFocusChanged { subjectFocused = it.isFocused },
+                                enabled = !busy, label = { Text(tr("제목")) }, singleLine = true)
+                            TemplateVariableActions(!busy) { insertValue(it) }
+                            if (current.content.needsReview)
+                                Text(tr("지원하지 않는 서식이나 이미지는 단순화되거나 제외됩니다."), color = MaterialTheme.colorScheme.error)
+                            RichField(current.content, cursor, !busy) { edit = current.copy(content = it) }
+                        }
+                        FormattingBar(current.content, cursor, !busy,
+                            { edit = current.copy(content = it) },
+                            maxGifBytes = TEMPLATE_GIF_BYTES,
+                            sourceActions = { insert -> TemplateVariableActions(!busy) { insert(it) } })
+                    }
+                    else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+                        if (form != null) item {
+                            val scoped = templateFromForm(form, selection)
+                            TextButton({ begin(scoped) },
+                                Modifier.padding(horizontal = 8.dp), enabled = !busy) {
+                                Text(if (selection != null && selection.min != selection.max) tr("선택 구간으로 템플릿 만들기")
+                                else tr("현재 메일로 템플릿 만들기"))
+                            }
+                        }
+                        if (items.isEmpty() && !busy && error.isEmpty()) item {
+                            StatusPanel(Icons.Outlined.Description, tr("저장한 템플릿이 없습니다"), tr("제목과 자주 쓰는 문구를 함께 저장하세요."))
+                        }
+                        items(items, key = { it.id }) { row ->
+                            ListItem(
+                                content = { Text(row.str("name")) },
+                                supportingContent = { Text(row.str("subject"), maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                                leadingContent = { Icon(Icons.Outlined.Description, null) },
+                                enabled = !busy,
+                                onClick = { select(row, insert != null) },
+                                trailingContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        BarIcon(Icons.Outlined.Edit, tr("템플릿 수정"), !busy) { select(row, false) }
+                                        BarIcon(Icons.Outlined.Delete, tr("템플릿 삭제"), !busy) { deleting = row }
+                                    }
+                                })
+                        }
                     }
                 }
             }
         }
     }
+    if (insert != null) {
+        // Route every exit through close(), including clicks outside a dirty template editor.
+        Dialog(onDismissRequest = ::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.padding(16.dp).widthIn(max = 760.dp).fillMaxSize(),
+                shape = MaterialTheme.shapes.medium,
+                content = library
+            )
+        }
+    } else library()
     val remove = deleting
     if (remove != null || discard) {
         val dismiss = { deleting = null; discard = false }

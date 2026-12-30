@@ -147,7 +147,9 @@ class ComposerEditorTest {
         ui.onNodeWithContentDescription("추가 서식 도구").performClick()
         ui.onNodeWithContentDescription("템플릿 삽입").performSemanticsAction(SemanticsActions.OnClick)
         ui.waitUntil(10000) { ui.onAllNodesWithText("일정 확인").fetchSemanticsNodes().isNotEmpty() }
-        ui.onNodeWithText("일정 확인").performClick()
+        ui.onNodeWithText("Original subject").assertExists()
+        ui.onNodeWithText("Hello").assertExists()
+        ui.onNode(hasText("일정 확인") and hasAnyAncestor(isDialog())).performClick()
         ui.waitUntil(10000) { ui.onAllNodesWithText("안녕하세요.", substring = true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText("Original subject").assertExists()
         ui.onNodeWithText("Hello", substring = true).assertDoesNotExist()
