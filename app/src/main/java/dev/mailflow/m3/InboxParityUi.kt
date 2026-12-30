@@ -313,7 +313,9 @@ internal fun InboxBusinessNoticeOverlay(mail: Mailbox) {
 // ── Account error dialog (IN-009) ───────────────────────────────────────────
 
 @Composable
-internal fun InboxAccountErrorDialog(mail: Mailbox, account: JSONObject, close: () -> Unit) {
+internal fun InboxAccountErrorDialog(
+    mail: Mailbox, account: JSONObject, closeDrawer: () -> Unit, close: () -> Unit
+) {
     val alert = inboxAccountAlert(account) ?: return
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -340,14 +342,19 @@ internal fun InboxAccountErrorDialog(mail: Mailbox, account: JSONObject, close: 
             ) {
                 if ("signIn" in alert.actions) TextButton({
                     close()
-                    mail.page = Page.OAUTH
+                    closeDrawer()
+                    mail.sidebarAccountTarget = account.id to true
+                    mail.page = Page.ACCOUNTS
                 }, enabled = !busy) { Text(tr("로그인 다시 연결")) }
                 if ("edit" in alert.actions) TextButton({
                     close()
+                    closeDrawer()
+                    mail.sidebarAccountTarget = account.id to false
                     mail.page = Page.ACCOUNTS
                 }, enabled = !busy) { Text(tr("계정 설정")) }
-                if ("admin" in alert.actions) TextButton({
+                if ("admin" in alert.actions && mail.user.optBoolean("isAdmin")) TextButton({
                     close()
+                    closeDrawer()
                     mail.page = Page.ADMIN
                 }, enabled = !busy) { Text(tr("관리자 설정")) }
                 if ("retry" in alert.actions) TextButton({
@@ -670,8 +677,10 @@ internal fun InboxAccountSection(
     val open = mail.isExpanded(id)
     val alert = inboxAccountAlert(account)
     val unread = inboxAccountUnreadBadge(mail.counts, id)
+    val pointer = remember(id) { RowPointer() }
     var showAlert by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
+    val buttonPointer = remember(id) { RowPointer() }
+    var menuAnchor by remember(id) { mutableStateOf<IntOffset?>(null) }
     var creating by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -704,7 +713,14 @@ internal fun InboxAccountSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                Modifier.weight(1f).clickable(enabled = !mail.updatingPrefs) { openInbox() }
+                Modifier.weight(1f)
+                    .rowMenuInput(pointer, !busy) { menuAnchor = pointer.anchor() }
+                    .combinedClickable(
+                        enabled = !mail.updatingPrefs && !busy,
+                        onLongClickLabel = tr("{1} 계정 메뉴", account.str("name")),
+                        onLongClick = { menuAnchor = pointer.anchor() },
+                        onClick = ::openInbox
+                    )
                     .padding(vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -759,21 +775,27 @@ internal fun InboxAccountSection(
             }
             Box {
                 IconButton(
-                    onClick = { menu = true },
-                    modifier = Modifier.size(32.dp).semantics {
-                        contentDescription = tr("{1} 계정 메뉴", account.str("name"))
-                    },
+                    onClick = { menuAnchor = buttonPointer.anchor() },
+                    modifier = Modifier.size(32.dp)
+                        .rowMenuInput(buttonPointer, !busy) { menuAnchor = buttonPointer.anchor() }
+                        .semantics { contentDescription = tr("{1} 계정 메뉴", account.str("name")) },
                     enabled = !busy
                 ) {
                     Icon(Icons.Outlined.MoreVert, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                 }
-                DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                    @Composable fun item(label: String, enabled: Boolean = !busy, action: () -> Unit) {
-                        DropdownMenuItem(text = { Text(label) }, enabled = enabled,
-                            onClick = { menu = false; action() })
+                SidebarContextPopup(menuAnchor, onDismiss = { menuAnchor = null }) {
+                    Text(account.str("name"), Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleSmall)
+                    Text(account.str("email_address"), Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    @Composable fun item(label: String, icon: ImageVector, enabled: Boolean = !busy, action: () -> Unit) {
+                        DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) },
+                            enabled = enabled, onClick = { menuAnchor = null; action() })
                     }
-                    item(tr("새 폴더")) { creating = true }
-                    item(tr("모두 읽음으로 표시")) {
+                    item(tr("새 폴더"), Icons.Outlined.Folder, enabled = !busy && !mail.updatingPrefs) {
+                        if (!open) mail.toggleAccount(id)
+                        creating = true
+                    }
+                    item(tr("모두 읽음으로 표시"), Icons.Outlined.TaskAlt) {
                         runAction {
                             mail.api.request("POST", "/mail/mark-all-read",
                                 json("accountId" to id, "folder" to "INBOX"))
@@ -781,13 +803,13 @@ internal fun InboxAccountSection(
                         }
                     }
                     if (!mail.api.demo) {
-                        item(tr("지금 동기화")) {
+                        item(tr("지금 동기화"), Icons.Outlined.Sync) {
                             runAction {
                                 mail.api.request("POST", "/mail/sync", json("accountId" to id))
                                 tr("동기화를 시작했습니다.")
                             }
                         }
-                        item(tr("폴더 목록 동기화")) {
+                        item(tr("폴더 목록 동기화"), Icons.Outlined.Folder) {
                             runAction {
                                 mail.api.request("POST", "/mail/sync-folders", json("accountId" to id))
                                 tr("폴더 목록을 동기화합니다.")
@@ -797,14 +819,14 @@ internal fun InboxAccountSection(
                     val index = mail.accounts.indexOfFirst { it.id == id }
                     if (index >= 0 && mail.accounts.size > 1) {
                         HorizontalDivider()
-                        item(tr("위로 이동"), enabled = !busy && index > 0) {
+                        item(tr("위로 이동"), Icons.Outlined.ExpandLess, enabled = !busy && index > 0) {
                             runAction {
                                 mail.api.request("PATCH", "/accounts/order",
                                     reorderAccounts(mail.accounts, index, index - 1))
                                 tr("계정 순서를 변경했습니다.")
                             }
                         }
-                        item(tr("아래로 이동"), enabled = !busy && index < mail.accounts.lastIndex) {
+                        item(tr("아래로 이동"), Icons.Outlined.ExpandMore, enabled = !busy && index < mail.accounts.lastIndex) {
                             runAction {
                                 mail.api.request("PATCH", "/accounts/order",
                                     reorderAccounts(mail.accounts, index, index + 1))
@@ -813,9 +835,15 @@ internal fun InboxAccountSection(
                         }
                     }
                     HorizontalDivider()
-                    item(tr("계정 설정")) { close(); mail.page = Page.ACCOUNTS }
-                    if (!mail.api.demo) item(tr("다시 연결")) {
-                        runAction { inboxReconnectAccount(mail, id) }
+                    item(tr("계정 설정"), Icons.Outlined.Settings) { close(); mail.page = Page.ACCOUNTS }
+                    if (!mail.api.demo) {
+                        if (alert?.actions?.contains("signIn") == true) item(tr("다시 로그인"), Icons.AutoMirrored.Outlined.Login) {
+                            close()
+                            mail.sidebarAccountTarget = id to true
+                            mail.page = Page.ACCOUNTS
+                        } else item(tr("다시 연결"), Icons.Outlined.Sync) {
+                            runAction { inboxReconnectAccount(mail, id) }
+                        }
                     }
                 }
             }
@@ -836,7 +864,7 @@ internal fun InboxAccountSection(
         }
     }
     if (showAlert && alert != null) {
-        InboxAccountErrorDialog(mail, account) { showAlert = false }
+        InboxAccountErrorDialog(mail, account, close) { showAlert = false }
     }
 }
 

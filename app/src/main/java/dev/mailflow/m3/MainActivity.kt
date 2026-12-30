@@ -273,14 +273,19 @@ private fun MailApp(mail: Mailbox, model: MailViewModel) {
             } else WithSettingsEntry(mail, page) {
                 when (page) {
                     Page.CONTACTS -> ContactsScreen(mail.api, back) { mail.compose(to = it) }
-                    Page.ACCOUNTS -> AccountsScreen(
+                    Page.ACCOUNTS -> {
+                        val target = remember(mail) { mail.sidebarAccountTarget }
+                        SideEffect { mail.sidebarAccountTarget = null }
+                        AccountsScreen(
                         mail.api, mail.accounts, back, mail::load,
+                        sidebarTarget = target,
                         onOpenIntegrations = if (mail.user.optBoolean("isAdmin")) ({
                             adminStartOAuth = true
                             adminReturnAccounts = true
                             mail.page = Page.ADMIN
                         }) else null
                     ) { mail.page = Page.OAUTH }
+                    }
                     Page.OAUTH -> OAuthAccounts(mail, back)
                     Page.SETTINGS -> SettingsScreen(mail, back, model::logout)
                     Page.SCHEDULED -> ScheduledScreen(mail, back)

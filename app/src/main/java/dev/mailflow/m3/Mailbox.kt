@@ -48,7 +48,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     var unsubscribedLocally by mutableStateOf(emptySet<String>())
         private set
     private var settingsChild: Page? = null
-    private var settingsEntryId = ""
+    private var settingsEntryId by mutableStateOf("")
+    internal var sidebarAccountTarget: Pair<String, Boolean>? = null
     internal var lastSettingsTab = SettingsTabId.ACCOUNTS
     var ruleSender by mutableStateOf("")
     internal var keyHandler: ((android.view.KeyEvent) -> Boolean)? = null

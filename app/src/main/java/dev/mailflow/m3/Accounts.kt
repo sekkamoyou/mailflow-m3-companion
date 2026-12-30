@@ -40,7 +40,8 @@ private data class AddSignIn(val provider: String, val mode: String? = null)
 
 @Composable
 fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit, onChanged: () -> Unit,
-                   onOpenIntegrations: (() -> Unit)? = null, onOAuth: (() -> Unit)? = null) {
+                   onOpenIntegrations: (() -> Unit)? = null, sidebarTarget: Pair<String, Boolean>? = null,
+                   onOAuth: (() -> Unit)? = null) {
     var editing by retain(api) { mutableStateOf<JSONObject?>(null) }
     var aliases by retain(api) { mutableStateOf<JSONObject?>(null) }
     var mapping by retain(api) { mutableStateOf<JSONObject?>(null) }
@@ -72,6 +73,16 @@ fun AccountsScreen(api: MailApi, accounts: List<JSONObject>, onBack: () -> Unit,
         val target = AccountEditorTarget.fromEntry(entry) ?: return
         editorTarget = target
         editing = account
+    }
+
+    var sidebarConsumed by rememberSaveable(sidebarTarget) { mutableStateOf(false) }
+    LaunchedEffect(sidebarTarget, accounts, caps) {
+        val (id, reauthenticate) = sidebarTarget ?: return@LaunchedEffect
+        if (sidebarConsumed) return@LaunchedEffect
+        val account = accounts.firstOrNull { it.id == id } ?: return@LaunchedEffect
+        if (reauthenticate && !api.demo && caps == null) return@LaunchedEffect
+        sidebarConsumed = true
+        if (reauthenticate) repair = account else editing = account
     }
 
     LaunchedEffect(pendingEntry) {
