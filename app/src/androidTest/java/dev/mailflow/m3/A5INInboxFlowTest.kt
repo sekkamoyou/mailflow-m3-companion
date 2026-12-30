@@ -73,7 +73,7 @@ class A5INInboxFlowTest {
         assertTrue(api.calls.any { it.path.startsWith("/mail/messages?") && "accountId=other" in it.path })
     }
 
-    @Test fun accountMenuCreateDialogWaitsForNameAndMarksOnlyInboxRead() {
+    @Test fun accountMenuInlineCreateWaitsForNameAndMarksOnlyInboxRead() {
         val inner = UnifiedInboxApi(global = false)
         val api = RecordingInboxApi(inner)
         mount(api, inner.sample.user) { inner.prepare() }
@@ -82,16 +82,17 @@ class A5INInboxFlowTest {
         ui.waitUntil(5000) { ui.onAllNodesWithText("보조").fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription(tr("{1} 계정 메뉴", "보조")).performClick()
         ui.onNode(hasText(tr("새 폴더")) and hasAnyAncestor(isPopup())).performClick()
-        ui.waitUntil(5000) {
-            ui.onAllNodes(hasText(tr("새 폴더")) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty()
-        }
-        val confirm = ui.onNode(hasText(tr("확인")) and hasAnyAncestor(isDialog()))
+        ui.waitUntil(5000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(isDialog()).assertDoesNotExist()
+        ui.onNodeWithText(tr("새 폴더")).performScrollTo().assertIsDisplayed()
+        val confirm = ui.onNodeWithText(tr("확인"))
         confirm.assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("Work")
+        confirm.assertIsEnabled()
         assertFalse(api.calls.any { it.path == "/mail/folders" })
-        ui.onNode(hasText(tr("취소")) and hasAnyAncestor(isDialog())).performClick()
-        ui.waitUntil(5000) {
-            ui.onAllNodes(hasText(tr("새 폴더")) and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isEmpty()
-        }
+        ui.onNodeWithText(tr("취소")).performScrollTo().performClick()
+        ui.waitUntil(5000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+        assertFalse(api.calls.any { it.path == "/mail/folders" })
 
         ui.onNodeWithContentDescription(tr("{1} 계정 메뉴", "보조")).performClick()
         ui.onNode(hasText(tr("모두 읽음으로 표시")) and hasAnyAncestor(isPopup())).performClick()
@@ -134,7 +135,7 @@ class A5INInboxFlowTest {
             }.isSuccess
         }
         ui.onNodeWithContentDescription(tr("{1} 계정 메뉴", "스튜디오")).performClick()
-        ui.onNode(hasText(tr("아래로 이동")) and hasAnyAncestor(isPopup())).performClick()
+        ui.onNode(hasText(tr("아래로 이동")) and hasAnyAncestor(isPopup())).performScrollTo().performClick()
         ui.waitUntil(5000) { api.writes.isNotEmpty() && mail.accounts.firstOrNull()?.id == "other" }
         val ids = api.writes.single().getJSONArray("ids")
         assertEquals(listOf("other", "studio"), (0 until ids.length()).map { ids.getString(it) })
@@ -217,7 +218,7 @@ class A5INInboxFlowTest {
         }
         ui.waitUntil(10000) { mail.folders["other"]?.isNotEmpty() == true }
         ui.onNodeWithContentDescription("탐색 메뉴").performClick()
-        fun popupItem(label: String) = ui.onNode(hasText(label) and hasAnyAncestor(isPopup()))
+        fun popupItem(label: String) = ui.onNode(hasText(label) and hasAnyAncestor(isPopup())).performScrollTo()
         fun openMenu(path: String) {
             val row = ui.onNodeWithContentDescription(tr("{1} 폴더 옵션", path))
             row.performScrollTo()
@@ -257,16 +258,13 @@ class A5INInboxFlowTest {
         }
         openMenu("프로젝트")
         popupItem(tr("즐겨찾기 이름 변경")).performClick()
+        ui.waitUntil(5000) { ui.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(isDialog()).assertDoesNotExist()
+        ui.onNode(hasSetTextAction()).performTextReplacement("작업")
         ui.waitUntil(5000) {
-            ui.onAllNodes(hasSetTextAction() and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty()
+            runCatching { ui.onNodeWithText(tr("확인")).assertIsEnabled() }.isSuccess
         }
-        ui.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextReplacement("작업")
-        ui.waitUntil(5000) {
-            runCatching {
-                ui.onNode(hasText(tr("확인")) and hasAnyAncestor(isDialog())).assertIsEnabled()
-            }.isSuccess
-        }
-        ui.onNode(hasText(tr("확인")) and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText(tr("확인")).performScrollTo().performClick()
         ui.waitUntil(5000) {
             mail.prefs.optJSONArray("favoriteFolders")?.let { list ->
                 (0 until list.length()).any {

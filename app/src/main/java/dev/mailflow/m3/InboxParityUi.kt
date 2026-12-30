@@ -434,7 +434,7 @@ private fun InboxFolderRowItem(
     val endDrag by rememberUpdatedState(onDragEnd)
     val latestDelimiter by rememberUpdatedState(delimiter)
     val dropHere = drag.dropTarget?.takeIf { it.first == row.path }
-    var menuOpen by remember(row.path) { mutableStateOf(false) }
+    var menuAnchor by remember(row.path) { mutableStateOf<IntOffset?>(null) }
     val pointer = remember(row.path) { RowPointer() }
     DisposableEffect(controller, accountId, row.path) {
         onDispose { controller?.unregister(accountId, row.path) }
@@ -464,11 +464,11 @@ private fun InboxFolderRowItem(
                     },
                     MaterialTheme.shapes.small
                 )
-                .rowPointerInput(pointer) { menuOpen = true }
+                .rowMenuInput(pointer) { menuAnchor = pointer.anchor() }
                 .combinedClickable(
                     onClick = onNavigate,
                     onClickLabel = tr("폴더로 이동"),
-                    onLongClick = { menuOpen = true },
+                    onLongClick = { menuAnchor = pointer.anchor() },
                     onLongClickLabel = tr("{1} 폴더 옵션", row.path)
                 )
                 .semantics { contentDescription = tr("{1} 폴더 옵션", row.path) }
@@ -543,11 +543,12 @@ private fun InboxFolderRowItem(
                 }
             }
         }
+        }
         InboxFolderContextMenu(
             mail = mail, account = account, folder = folder, path = row.path, title = row.title,
-            expanded = menuOpen, onDismiss = { menuOpen = false }
+            anchor = menuAnchor, onDismiss = { menuAnchor = null },
+            modifier = Modifier.padding(start = (row.level * 16).dp)
         )
-        }
         if (dropHere?.second == true) {
             HorizontalDivider(Modifier.padding(start = (row.level * 16 + 24).dp), color = colors.primary, thickness = 2.dp)
         }
@@ -629,24 +630,16 @@ internal fun InboxFolderTree(
 }
 
 @Composable
-private fun InboxCreateFolderDialog(mail: Mailbox, accountId: String, close: () -> Unit) {
+private fun InboxCreateFolderField(mail: Mailbox, accountId: String, close: () -> Unit) {
     var name by remember(accountId) { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
-    AlertDialog(
-        onDismissRequest = { if (!busy) close() },
-        title = { Text(tr("새 폴더")) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DirectoryField(tr("폴더 이름"), name, !busy) { name = it }
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-            }
-        },
-        confirmButton = {
-            TextButton({
-                if (busy) return@TextButton
+    SidebarFolderField(
+        mail, tr("새 폴더"), name, { name = it }, busy, error, !busy && name.isNotBlank(),
+        onCancel = close,
+        onConfirm = {
+            if (!busy && name.isNotBlank()) {
                 busy = true
                 error = ""
                 scope.launch {
@@ -663,9 +656,8 @@ private fun InboxCreateFolderDialog(mail: Mailbox, accountId: String, close: () 
                         busy = false
                     }
                 }
-            }, enabled = !busy && name.isNotBlank()) { Text(tr("확인")) }
-        },
-        dismissButton = { TextButton(close, enabled = !busy) { Text(tr("취소")) } }
+            }
+        }
     )
 }
 
@@ -837,6 +829,7 @@ internal fun InboxAccountSection(
             }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (creating) InboxCreateFolderField(mail, id) { creating = false }
         if (open) {
             InboxFolderTree(mail, account, controller, close, Modifier.padding(start = 4.dp))
         }
@@ -844,7 +837,6 @@ internal fun InboxAccountSection(
     if (showAlert && alert != null) {
         InboxAccountErrorDialog(mail, account) { showAlert = false }
     }
-    if (creating) InboxCreateFolderDialog(mail, id) { creating = false }
 }
 
 // ── Sidebar favorites with drag order and inline rename (IN-030/031) ────────

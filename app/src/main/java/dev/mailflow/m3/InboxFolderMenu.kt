@@ -4,10 +4,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -28,6 +33,19 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Composable
+internal fun SidebarContextPopup(
+    anchor: IntOffset?, onDismiss: () -> Unit, content: @Composable () -> Unit
+) {
+    if (anchor == null) return
+    // Sidebar.jsx anchors to the press point at every width.
+    RowMenuPanel(anchor, mobile = false, onBack = onDismiss) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)) {
+            content()
+        }
+    }
+}
+
 // Sidebar folder context menu (web Sidebar.jsx buildFolderMenuItems): every action keeps the
 // accountId and folder path it was opened for, even if the current view or account changes.
 // Destructive or bulk server changes require an explicit confirmation dialog.
@@ -38,9 +56,10 @@ internal fun InboxFolderContextMenu(
     folder: JSONObject,
     path: String,
     title: String,
-    expanded: Boolean,
+    anchor: IntOffset?,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onFavoriteRename: (() -> Unit)? = null
 ) {
     val id = account.id
     val scope = rememberCoroutineScope()
@@ -53,12 +72,8 @@ internal fun InboxFolderContextMenu(
     var dialog by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
     var original by remember { mutableStateOf("") }
-    var favoriteTarget by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-
-    fun saveFavorites(next: List<JSONObject>) =
-        mail.savePrefs(json("favoriteFolders" to JSONArray(next)))
 
     fun saveHidden(next: List<String>) {
         val all = mail.prefs.optJSONObject("hiddenFolders") ?: JSONObject()
@@ -95,11 +110,17 @@ internal fun InboxFolderContextMenu(
     }
 
     Box(modifier) {
-        DropdownMenu(expanded = expanded, onDismissRequest = { if (!busy) onDismiss() }) {
-            @Composable fun option(label: String, enabled: Boolean = true, danger: Boolean = false, action: () -> Unit) {
+        SidebarContextPopup(anchor, onDismiss = onDismiss) {
+            Text(title, Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleSmall)
+            Text(account.str("email_address"), Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider()
+            @Composable fun option(label: String, icon: ImageVector, enabled: Boolean = true, danger: Boolean = false, action: () -> Unit) {
                 DropdownMenuItem(
                     text = {
                         Text(label, color = if (danger) MaterialTheme.colorScheme.error else LocalContentColor.current)
+                    },
+                    leadingIcon = {
+                        Icon(icon, null, tint = if (danger) MaterialTheme.colorScheme.error else LocalContentColor.current)
                     },
                     enabled = enabled && !busy,
                     onClick = {
@@ -108,8 +129,8 @@ internal fun InboxFolderContextMenu(
                     }
                 )
             }
-            option(tr("모두 읽음으로 표시")) { openDialog("read", "") }
-            if (!mail.api.demo) option(tr("동기화")) {
+            option(tr("모두 읽음으로 표시"), Icons.Outlined.TaskAlt) { openDialog("read", "") }
+            if (!mail.api.demo) option(tr("동기화"), Icons.Outlined.Sync) {
                 busy = true
                 scope.launch {
                     try {
@@ -125,37 +146,34 @@ internal fun InboxFolderContextMenu(
                 }
             }
             HorizontalDivider()
-            if (favorite == null) option(tr("즐겨찾기 추가")) {
-                val latest = mail.prefs.optJSONArray("favoriteFolders")?.objects().orEmpty()
-                if (latest.none { it.str("accountId") == id && it.str("path") == path }) {
-                    saveFavorites(latest + json("accountId" to id, "path" to path))
-                }
+            if (favorite == null) option(tr("즐겨찾기 추가"), Icons.Outlined.StarOutline, enabled = !mail.updatingPrefs) {
+                mail.editSidebarFavorites { sidebarToggleFavorite(it, id, path, true) }
             } else {
-                option(tr("즐겨찾기 해제")) {
-                    val latest = mail.prefs.optJSONArray("favoriteFolders")?.objects().orEmpty()
-                    saveFavorites(latest.filterNot { it.str("accountId") == id && it.str("path") == path })
+                option(tr("즐겨찾기 해제"), Icons.Outlined.Star, enabled = !mail.updatingPrefs) {
+                    mail.editSidebarFavorites { sidebarToggleFavorite(it, id, path, false) }
                 }
-                option(tr("즐겨찾기 이름 변경")) {
-                    favoriteTarget = favorite
-                    openDialog("label", favorite.str("label").ifBlank { title })
+                option(tr("즐겨찾기 이름 변경"), Icons.Outlined.Edit, enabled = !mail.updatingPrefs) {
+                    if (onFavoriteRename != null) onFavoriteRename()
+                    else openDialog("label", favorite.str("label").ifBlank { title })
                 }
             }
             HorizontalDivider()
-            option(tr("폴더 이름 변경"), enabled = !isProtected) {
+            option(tr("폴더 이름 변경"), Icons.Outlined.Edit, enabled = !isProtected) {
                 val initial = folder.str("name").ifBlank {
                     path.substringAfterLast(delimiter).ifBlank { path }
                 }
                 openDialog("rename", initial)
             }
-            option(tr("하위 폴더 만들기")) { openDialog("child", "") }
+            option(tr("하위 폴더 만들기"), Icons.Outlined.Folder) { openDialog("child", "") }
             HorizontalDivider()
-            option(if (hidden) tr("폴더 표시") else tr("폴더 숨기기")) {
+            option(if (hidden) tr("폴더 표시") else tr("폴더 숨기기"),
+                if (hidden) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff) {
                 val latest = inboxPrefPaths(mail.prefs, "hiddenFolders", id)
                 saveHidden(if (hidden) latest - path else (latest + path).distinct())
             }
             HorizontalDivider()
-            option(tr("폴더 비우기"), danger = true) { openDialog("empty", "") }
-            option(tr("폴더 삭제"), enabled = !isProtected, danger = true) { openDialog("delete", "") }
+            option(tr("폴더 비우기"), Icons.Outlined.Delete, danger = true) { openDialog("empty", "") }
+            option(tr("폴더 삭제"), Icons.Outlined.Delete, enabled = !isProtected, danger = true) { openDialog("delete", "") }
         }
 
         if (dialog.isNotEmpty()) {
@@ -173,7 +191,74 @@ internal fun InboxFolderContextMenu(
                 "label" -> input.trim() != original
                 else -> input.isNotBlank() && input.trim() != original
             }
-            AlertDialog(
+            fun submit() {
+                if (busy || !confirmEnabled) return
+                when (dialog) {
+                    "read" -> execute {
+                        mail.api.request("POST", "/mail/mark-all-read", json("accountId" to id, "folder" to path))
+                        tr("{1} 완료", tr("모두 읽음으로 표시")) to {}
+                    }
+                    "label" -> {
+                        val key = inboxFavoriteKey(json("accountId" to id, "path" to path))
+                        mail.editSidebarFavorites { all ->
+                            all.map { if (inboxFavoriteKey(it) == key) inboxFavoriteWithLabel(it, input) else it }
+                        }
+                        dialog = ""
+                        error = ""
+                    }
+                    "rename" -> {
+                        val oldPath = path
+                        val newName = input.trim()
+                        execute {
+                            val result = mail.api.request(
+                                "POST", "/mail/folders/rename",
+                                json("accountId" to id, "oldPath" to oldPath, "newName" to newName)
+                            ) as JSONObject
+                            val target = result.str("newPath")
+                            val patch = renamedFolderPrefs(mail.prefs, id, oldPath, target, delimiter)
+                            if (patch.length() > 0) mail.savePrefs(patch)
+                            val current = mail.query.folder
+                            if (mail.query.account == id &&
+                                (current == oldPath || current.startsWith(oldPath + delimiter))) {
+                                mail.navigate(MailQuery(id, target + current.removePrefix(oldPath)))
+                            }
+                            tr("{1} 완료", tr("폴더 이름 변경")) to {}
+                        }
+                    }
+                    "child" -> {
+                        val name = input.trim()
+                        execute {
+                            mail.api.request(
+                                "POST", "/mail/folders",
+                                json("accountId" to id, "name" to name, "parentPath" to path)
+                            )
+                            tr("{1} 완료", tr("하위 폴더 만들기")) to {}
+                        }
+                    }
+                    "empty" -> execute {
+                        mail.api.request("POST", "/mail/folders/empty", json("accountId" to id, "path" to path))
+                        tr("폴더 비우기를 요청했습니다.") to {}
+                    }
+                    "delete" -> execute {
+                        mail.api.request("POST", "/mail/folders/delete", json("accountId" to id, "path" to path))
+                        val patch = renamedFolderPrefs(mail.prefs, id, path, null, delimiter)
+                        if (patch.length() > 0) mail.savePrefs(patch)
+                        val current = mail.query.folder
+                        if (mail.query.account == id &&
+                            (current == path || current.startsWith(path + delimiter))) {
+                            mail.navigate(MailQuery(id, "INBOX"))
+                        }
+                        tr("{1} 완료", tr("폴더 삭제")) to {}
+                    }
+                }
+            }
+            if (dialog == "rename" || dialog == "child" || dialog == "label") {
+                SidebarFolderField(
+                    mail, dialogTitle, input, { input = it }, busy, error,
+                    confirmEnabled && !mail.updatingPrefs,
+                    onCancel = { dialog = ""; error = "" }, onConfirm = ::submit
+                )
+            } else AlertDialog(
                 onDismissRequest = { if (!busy) { dialog = ""; error = "" } },
                 title = { Text(dialogTitle) },
                 text = {
@@ -185,9 +270,6 @@ internal fun InboxFolderContextMenu(
                         if (path.isNotBlank()) Text(path, style = MaterialTheme.typography.titleMedium)
                         when (dialog) {
                             "read" -> Text(tr("이 폴더의 모든 메일을 읽음으로 표시할까요?"))
-                            "label" -> DirectoryField(tr("즐겨찾기 이름"), input, !busy) { input = it }
-                            "rename" -> DirectoryField(tr("폴더 이름"), input, !busy) { input = it }
-                            "child" -> DirectoryField(tr("폴더 이름"), input, !busy) { input = it }
                             "empty", "delete" -> Text(
                                 tr(
                                     "메일 서버에서도 {1} 영구 삭제됩니다. 되돌릴 수 없습니다.",
@@ -201,71 +283,7 @@ internal fun InboxFolderContextMenu(
                     }
                 },
                 confirmButton = {
-                    TextButton({
-                        when (dialog) {
-                            "read" -> execute {
-                                mail.api.request("POST", "/mail/mark-all-read", json("accountId" to id, "folder" to path))
-                                tr("{1} 완료", tr("모두 읽음으로 표시")) to {}
-                            }
-                            "label" -> {
-                                val base = favoriteTarget
-                                if (base != null) {
-                                    val key = inboxFavoriteKey(base)
-                                    val latest = mail.prefs.optJSONArray("favoriteFolders")?.objects().orEmpty()
-                                    val next = latest.map {
-                                        if (inboxFavoriteKey(it) == key) inboxFavoriteWithLabel(it, input) else it
-                                    }
-                                    if (next.any { inboxFavoriteKey(it) == key }) saveFavorites(next)
-                                }
-                                dialog = ""
-                                error = ""
-                            }
-                            "rename" -> {
-                                val oldPath = path
-                                val newName = input.trim()
-                                execute {
-                                    val result = mail.api.request(
-                                        "POST", "/mail/folders/rename",
-                                        json("accountId" to id, "oldPath" to oldPath, "newName" to newName)
-                                    ) as JSONObject
-                                    val target = result.str("newPath")
-                                    val patch = renamedFolderPrefs(mail.prefs, id, oldPath, target, delimiter)
-                                    if (patch.length() > 0) mail.savePrefs(patch)
-                                    val current = mail.query.folder
-                                    if (mail.query.account == id &&
-                                        (current == oldPath || current.startsWith(oldPath + delimiter))) {
-                                        mail.navigate(MailQuery(id, target + current.removePrefix(oldPath)))
-                                    }
-                                    tr("{1} 완료", tr("폴더 이름 변경")) to {}
-                                }
-                            }
-                            "child" -> {
-                                val name = input.trim()
-                                execute {
-                                    mail.api.request(
-                                        "POST", "/mail/folders",
-                                        json("accountId" to id, "name" to name, "parentPath" to path)
-                                    )
-                                    tr("{1} 완료", tr("하위 폴더 만들기")) to {}
-                                }
-                            }
-                            "empty" -> execute {
-                                mail.api.request("POST", "/mail/folders/empty", json("accountId" to id, "path" to path))
-                                tr("폴더 비우기를 요청했습니다.") to {}
-                            }
-                            "delete" -> execute {
-                                mail.api.request("POST", "/mail/folders/delete", json("accountId" to id, "path" to path))
-                                val patch = renamedFolderPrefs(mail.prefs, id, path, null, delimiter)
-                                if (patch.length() > 0) mail.savePrefs(patch)
-                                val current = mail.query.folder
-                                if (mail.query.account == id &&
-                                    (current == path || current.startsWith(path + delimiter))) {
-                                    mail.navigate(MailQuery(id, "INBOX"))
-                                }
-                                tr("{1} 완료", tr("폴더 삭제")) to {}
-                            }
-                        }
-                    }, enabled = confirmEnabled) {
+                    TextButton(onClick = ::submit, enabled = confirmEnabled) {
                         Text(
                             if (danger) tr("영구 삭제") else tr("확인"),
                             color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
