@@ -8,7 +8,9 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.HoverInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,6 +30,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -146,6 +150,33 @@ internal fun GtdRowItem(
     }
 }
 
+/** Draw over the list so a background load cannot move its rows or change the viewport. */
+@Composable
+internal fun GtdRefreshOverlay(
+    loading: Boolean,
+    error: String,
+    onRetry: () -> Unit,
+    onDismiss: (() -> Unit)?
+) {
+    if (loading) {
+        LinearProgressIndicator(Modifier.fillMaxWidth())
+    } else if (error.isNotBlank()) {
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shadowElevation = 2.dp) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(error, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error)
+                TextButton(onRetry) { Text(tr("다시 시도")) }
+                if (onDismiss != null) IconButton(onDismiss) {
+                    Icon(Icons.Outlined.Close, tr("닫기"))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun GtdDesktopPanel(
     mail: Mailbox,
@@ -161,9 +192,9 @@ internal fun GtdDesktopPanel(
     val store = remember { context.getSharedPreferences("gtd-panel", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     var collapsed by remember(mail) { mutableStateOf(gtdCollapsedParse(store.getString("collapsed", null))) }
-    var sections by remember(mail) { mutableStateOf<JSONObject?>(null) }
-    var loading by remember(mail) { mutableStateOf(false) }
-    var error by remember(mail) { mutableStateOf("") }
+    var sections by remember(mail, accountScope) { mutableStateOf<JSONObject?>(null) }
+    var loading by remember(mail, accountScope) { mutableStateOf(false) }
+    var error by remember(mail, accountScope) { mutableStateOf("") }
     var generation by remember(mail) { mutableIntStateOf(0) }
     var expanded by remember(mail) { mutableStateOf(emptySet<String>()) }
     var opening by remember(mail) { mutableStateOf("") }
@@ -182,7 +213,7 @@ internal fun GtdDesktopPanel(
         store.edit { putString("collapsed", parsed.toString()) }
     }
 
-    LaunchedEffect(accountScope, accountsKey, mail.gtdRevision, GtdOpenTracker.revision, generation, plugin) {
+    LaunchedEffect(mail, accountScope, accountsKey, mail.gtdRevision, GtdOpenTracker.revision, generation, plugin) {
         if (!plugin || !gtdActiveForContext(mail.accounts, accountScope)) {
             sections = null
             return@LaunchedEffect
@@ -190,13 +221,16 @@ internal fun GtdDesktopPanel(
         loading = true
         error = ""
         try {
-            sections = gtdLoadSections(mail.api, accountScope, 50)
+            val fresh = gtdLoadSections(mail.api, accountScope, 50)
+            ensureActive()
+            sections = fresh
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ensureActive()
             error = e.userMessage()
         } finally {
-            loading = false
+            if (isActive) loading = false
         }
     }
 
@@ -278,90 +312,86 @@ internal fun GtdDesktopPanel(
                 }
             }
             HorizontalDivider()
-            if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (error.isNotBlank()) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Text(error, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error)
-                    TextButton({ generation++ }) { Text(tr("다시 시도")) }
-                }
-            }
-            when {
-                sections == null -> Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    if (!loading && error.isBlank()) {
-                        Text(tr("이 목록에 메일이 없습니다."), Modifier.padding(20.dp),
-                            style = MaterialTheme.typography.bodyMedium,
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when {
+                    sections == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (!loading && error.isBlank()) {
+                            Text(tr("이 목록에 메일이 없습니다."), Modifier.padding(20.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    allClear -> Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        GtdPet(mail, Modifier, 104.dp)
+                        Text(tr("모두 처리됨"), Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
+                        Text(tr("처리할 항목이 없습니다."), Modifier.padding(top = 6.dp),
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                }
-                allClear -> Column(
-                    Modifier.fillMaxWidth().weight(1f).padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    GtdPet(mail, Modifier, 104.dp)
-                    Text(tr("모두 처리됨"), Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
-                    Text(tr("처리할 항목이 없습니다."), Modifier.padding(top = 6.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                else -> Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                    display.forEach { section ->
-                        val folded = collapsed.optBoolean(section.key)
-                        val state = gtdSectionState(section.key)
-                        val stateColor = gtdIndicatorColors(state, false).first
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clickable { toggleSection(section.key) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                .semantics { contentDescription = tr("{1} 전환", section.label) },
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                if (folded) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
-                                null,
-                                Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                section.label.uppercase(),
-                                Modifier.weight(1f).padding(start = 6.dp),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = stateColor
-                            )
-                        }
-                        if (!folded) {
-                            val isExpanded = section.key in expanded
-                            val preview = gtdPreview(section, isExpanded)
-                            preview.rows.forEach { row ->
-                                key(row.message.id) {
-                                    GtdRowItem(
-                                        row = row,
-                                        selected = GtdOpenTracker.selected(row.message, mail.current),
-                                        variant = "sidebar",
-                                        enabled = opening != row.message.id,
-                                        onClick = { openRow(row) },
-                                        onMenu = { selected = row }
-                                    )
-                                }
+                    else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                        display.forEach { section ->
+                            val folded = collapsed.optBoolean(section.key)
+                            val state = gtdSectionState(section.key)
+                            val stateColor = gtdIndicatorColors(state, false).first
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { toggleSection(section.key) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .semantics { contentDescription = tr("{1} 전환", section.label) },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    if (folded) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
+                                    null,
+                                    Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    section.label.uppercase(),
+                                    Modifier.weight(1f).padding(start = 6.dp),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = stateColor
+                                )
                             }
-                            if (preview.expandable) {
-                                TextButton(
-                                    onClick = {
-                                        expanded = if (isExpanded) expanded - section.key else expanded + section.key
-                                    },
-                                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Text(gtdPreviewToggleLabel(section, isExpanded),
-                                        style = MaterialTheme.typography.labelMedium)
+                            if (!folded) {
+                                val isExpanded = section.key in expanded
+                                val preview = gtdPreview(section, isExpanded)
+                                preview.rows.forEach { row ->
+                                    key(row.message.id) {
+                                        GtdRowItem(
+                                            row = row,
+                                            selected = GtdOpenTracker.selected(row.message, mail.current),
+                                            variant = "sidebar",
+                                            enabled = opening != row.message.id,
+                                            onClick = { openRow(row) },
+                                            onMenu = { selected = row }
+                                        )
+                                    }
                                 }
+                                if (preview.expandable) {
+                                    TextButton(
+                                        onClick = {
+                                            expanded = if (isExpanded) expanded - section.key else expanded + section.key
+                                        },
+                                        modifier = Modifier.fillMaxWidth().padding(start = 16.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(gtdPreviewToggleLabel(section, isExpanded),
+                                            style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                HorizontalDivider()
                             }
-                            HorizontalDivider()
                         }
                     }
                 }
+                GtdRefreshOverlay(loading, error, onRetry = { generation++ },
+                    onDismiss = if (loaded) ({ error = "" }) else null)
             }
         }
     }
@@ -408,7 +438,8 @@ internal fun GtdTabListPane(
     sections: JSONObject?,
     accountScope: String,
     onSelect: (String?) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val display = remember(sections) { gtdDisplaySections(sections) }
     val section = display.firstOrNull { it.key == activeTab }
@@ -435,7 +466,7 @@ internal fun GtdTabListPane(
         }
         return
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state = listState) {
         items(section.rows, key = { it.message.id }) { row ->
             GtdRowItem(
                 row = row,

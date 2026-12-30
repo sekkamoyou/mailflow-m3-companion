@@ -4,9 +4,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -672,8 +675,15 @@ internal suspend fun gtdCompleteInboxRow(
         mail.refresh()
         mail.gtdIndex.reload(mail)
         GtdOpenTracker.revision++
-        mail.scope.launch {
-            try { delay(1200) } finally { GtdInboxDone.clear(row.id) }
+        mail.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                // Keep the existing optimistic interval, but never uncover a stale
+                // row just because a slow (or superseding) inbox refresh is pending.
+                delay(1200)
+                snapshotFlow { mail.loading }.first { !it }
+            } finally {
+                GtdInboxDone.clear(row.id)
+            }
         }
         val notices = gtdDoneNotices(result).ifEmpty { listOf(tr("완료했습니다.")) }
         GtdDoneOutcome(true, notices)

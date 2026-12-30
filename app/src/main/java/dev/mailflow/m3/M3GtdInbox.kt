@@ -1,12 +1,12 @@
 package dev.mailflow.m3
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.json.JSONObject
 
 // Inbox GTD pill strip and tab list, matching MessageList.jsx / GtdTabList.jsx.
@@ -52,6 +52,10 @@ internal fun gtdInboxRequestKey(
 ): String = listOf(scope, accountsKey, revision.toString(), openRevision.toString(), generation.toString()).joinToString("|")
 
 internal class InboxGtdState internal constructor(internal val mail: Mailbox) {
+    // The reader replaces the list on a single pane. Its position belongs to the
+    // selected tab, whose lifetime spans both panes of that transition.
+    var listState = LazyListState()
+        private set
     var selected by mutableStateOf<String?>(null)
         private set
     var sections by mutableStateOf<JSONObject?>(null)
@@ -82,6 +86,7 @@ internal class InboxGtdState internal constructor(internal val mail: Mailbox) {
         }
 
     fun select(key: String) {
+        if (key != selected) listState = LazyListState()
         selected = if (selected == key) null else key
     }
 
@@ -116,29 +121,36 @@ internal fun rememberInboxGtd(mail: Mailbox): InboxGtdState {
     ) {
         if (!context.visible) {
             state.clear()
+            state.loading = false
             return@LaunchedEffect
         }
         val key = gtdInboxRequestKey(context.scope, accountsKey, mail.gtdRevision,
             GtdOpenTracker.revision, state.generation)
-        if (key == state.requestKey && state.sections != null) return@LaunchedEffect
+        if (key == state.requestKey && state.sections != null) {
+            state.loading = false
+            return@LaunchedEffect
+        }
         if (state.loadedScope != context.scope) {
             state.loadedScope = context.scope
             state.sections = null
             state.requestKey = ""
             state.error = ""
         }
-        state.requestKey = key
         state.loading = true
         state.error = ""
         try {
-            state.sections = gtdLoadSections(mail.api, context.scope, 50)
+            val sections = gtdLoadSections(mail.api, context.scope, 50)
+            ensureActive()
+            state.sections = sections
+            state.requestKey = key
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ensureActive()
             state.error = e.userMessage()
             state.requestKey = ""
         } finally {
-            state.loading = false
+            if (isActive) state.loading = false
         }
     }
     return state
@@ -149,22 +161,7 @@ internal fun InboxGtdContent(state: InboxGtdState, modifier: Modifier = Modifier
     if (!state.active) return
     val mail = state.mail
     val tab = state.selected ?: return
-    Column(modifier.fillMaxSize()) {
-        if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (state.error.isNotBlank()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    state.error,
-                    Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-                TextButton({ state.reload() }) { Text(tr("다시 시도")) }
-            }
-        }
+    Box(modifier.fillMaxSize()) {
         if (state.sections != null) {
             GtdTabListPane(
                 mail = mail,
@@ -172,10 +169,11 @@ internal fun InboxGtdContent(state: InboxGtdState, modifier: Modifier = Modifier
                 sections = state.sections,
                 accountScope = state.accountScope,
                 onSelect = { chosen -> if (chosen == null) state.clear() else state.select(chosen) },
-                onRefresh = { state.reload() }
+                onRefresh = { state.reload() },
+                listState = state.listState
             )
-        } else if (!state.loading && state.error.isBlank()) {
-            Box(Modifier.fillMaxWidth().weight(1f))
         }
+        GtdRefreshOverlay(state.loading, state.error, state::reload,
+            onDismiss = if (state.sections != null) ({ state.error = "" }) else null)
     }
 }

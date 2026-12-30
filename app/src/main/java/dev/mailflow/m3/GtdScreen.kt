@@ -23,6 +23,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -45,22 +47,31 @@ fun GtdScreen(mail: Mailbox, back: () -> Unit) {
     val accountsKey = accounts.joinToString("|") {
         it.id + ":" + it.optJSONObject("gtd_folders")?.toString().orEmpty()
     }
-    LaunchedEffect(account, active, accountsKey, mail.gtdRevision, GtdOpenTracker.revision, generation) {
-        if (!active || accounts.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(mail, account, active, accountsKey, mail.gtdRevision, GtdOpenTracker.revision, generation) {
+        if (!active || accounts.isEmpty()) {
+            sections = null
+            refreshing = false
+            error = ""
+            return@LaunchedEffect
+        }
         if (account.isNotEmpty() && accounts.none { it.id == account }) {
+            sections = null
             account = ""
             return@LaunchedEffect
         }
         refreshing = true
         error = ""
         try {
-            sections = gtdLoadSections(mail.api, account, 50)
+            val fresh = gtdLoadSections(mail.api, account, 50)
+            ensureActive()
+            sections = fresh
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ensureActive()
             error = e.userMessage()
         } finally {
-            refreshing = false
+            if (isActive) refreshing = false
         }
     }
 
@@ -80,66 +91,68 @@ fun GtdScreen(mail: Mailbox, back: () -> Unit) {
             }
         }
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            ToolProgress(task)
-            if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (error.isNotEmpty()) Text(error, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
-            when {
-                !active -> Box(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                ) {
-                    StatusPanel(Icons.Outlined.TaskAlt, tr("GTD 플러그인"), tr("메일을 할 일, 대기 중, 참조 및 언젠가로 분류할 수 있습니다."),
-                        tr("플러그인 켜기")) {
-                        task.run {
-                            mail.api.request("PATCH", "/plugins/gtd", json("activated" to true))
-                            mail.load()
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            Column(Modifier.fillMaxSize()) {
+                ToolProgress(task)
+                when {
+                    !active -> Box(
+                        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    ) {
+                        StatusPanel(Icons.Outlined.TaskAlt, tr("GTD 플러그인"), tr("메일을 할 일, 대기 중, 참조 및 언젠가로 분류할 수 있습니다."),
+                            tr("플러그인 켜기")) {
+                            task.run {
+                                mail.api.request("PATCH", "/plugins/gtd", json("activated" to true))
+                                mail.load()
+                            }
                         }
                     }
-                }
-                accounts.isEmpty() -> Box(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                ) {
-                    StatusPanel(Icons.Outlined.Mail, tr("이메일 계정에서 GTD를 켜세요"),
-                        tr("업무 정리 전용 폴더에 메일의 사본을 저장합니다."), tr("계정 설정")) { settings = true }
-                }
-                else -> {
-                    Column(Modifier.fillMaxWidth()) {
-                        ToolChoice(tr("이메일 계정"), account,
-                            mapOf("" to tr("통합 받은편지함")) + accounts.associate { it.id to it.str("email_address") }) {
-                            sections = null
-                            account = it
-                            generation++
-                        }
-                        GtdTabStrip(mail, data, section, account) { chosen ->
-                            if (chosen == null) openInbox() else section = chosen
-                        }
-                        if (currentSection != null && currentSection.total > currentSection.rows.size) {
-                            Text(tr("최근 대화 {1}개를 표시합니다.", currentSection.rows.size), Modifier.padding(16.dp),
-                                style = MaterialTheme.typography.labelMedium)
-                        }
+                    accounts.isEmpty() -> Box(
+                        Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
+                    ) {
+                        StatusPanel(Icons.Outlined.Mail, tr("이메일 계정에서 GTD를 켜세요"),
+                            tr("업무 정리 전용 폴더에 메일의 사본을 저장합니다."), tr("계정 설정")) { settings = true }
                     }
-                    val rows = currentSection?.rows.orEmpty()
-                    when {
-                        rows.isEmpty() && !refreshing && data != null && error.isEmpty() -> Column(
-                            Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(32.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            GtdPet(mail, Modifier, 88.dp)
-                            Text(tr("이 목록에 메일이 없습니다."), Modifier.padding(top = 12.dp),
-                                style = MaterialTheme.typography.titleMedium)
-                            ToolInfo(tr("메일을 열고 메일 도구에서 GTD를 선택하세요."))
+                    else -> {
+                        Column(Modifier.fillMaxWidth()) {
+                            ToolChoice(tr("이메일 계정"), account,
+                                mapOf("" to tr("통합 받은편지함")) + accounts.associate { it.id to it.str("email_address") }) {
+                                sections = null
+                                account = it
+                                generation++
+                            }
+                            GtdTabStrip(mail, data, section, account) { chosen ->
+                                if (chosen == null) openInbox() else section = chosen
+                            }
+                            if (currentSection != null && currentSection.total > currentSection.rows.size) {
+                                Text(tr("최근 대화 {1}개를 표시합니다.", currentSection.rows.size), Modifier.padding(16.dp),
+                                    style = MaterialTheme.typography.labelMedium)
+                            }
                         }
-                        data != null && rows.isNotEmpty() -> Box(Modifier.fillMaxWidth().weight(1f)) {
-                            GtdTabListPane(
-                                mail = mail, activeTab = section, sections = data, accountScope = account,
-                                onSelect = { chosen -> if (chosen == null) openInbox() else section = chosen },
-                                onRefresh = { generation++ }
-                            )
+                        val rows = currentSection?.rows.orEmpty()
+                        when {
+                            rows.isEmpty() && data != null -> Column(
+                                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                GtdPet(mail, Modifier, 88.dp)
+                                Text(tr("이 목록에 메일이 없습니다."), Modifier.padding(top = 12.dp),
+                                    style = MaterialTheme.typography.titleMedium)
+                                ToolInfo(tr("메일을 열고 메일 도구에서 GTD를 선택하세요."))
+                            }
+                            data != null && rows.isNotEmpty() -> Box(Modifier.fillMaxWidth().weight(1f)) {
+                                GtdTabListPane(
+                                    mail = mail, activeTab = section, sections = data, accountScope = account,
+                                    onSelect = { chosen -> if (chosen == null) openInbox() else section = chosen },
+                                    onRefresh = { generation++ }
+                                )
+                            }
+                            else -> Spacer(Modifier.weight(1f))
                         }
-                        else -> Spacer(Modifier.weight(1f))
                     }
                 }
             }
+            GtdRefreshOverlay(refreshing, error, onRetry = { generation++ },
+                onDismiss = if (data != null) ({ error = "" }) else null)
         }
     }
 }
