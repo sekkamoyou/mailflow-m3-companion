@@ -701,18 +701,10 @@ private fun MailDrawer(
     mail: Mailbox, lock: () -> Unit, logout: () -> Unit, switch: () -> Unit,
     visible: Boolean, close: () -> Unit
 ) {
-    var menu by remember { mutableStateOf(false) }
     ModalDrawerSheet(
         modifier = Modifier.width(280.dp).then(if (visible) Modifier else Modifier.clearAndSetSemantics {}),
         drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
-        InboxSidebarContent(mail, close, modifier = Modifier.fillMaxWidth().weight(1f))
-        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            HorizontalDivider()
-            ShellMatchProfileRow(mail, onClick = { menu = true }, modifier = Modifier.padding(top = 8.dp))
-            DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                InboxUserMenu(mail, switch, lock, logout) { menu = false; close() }
-            }
-        }
+        InboxDrawerBody(mail, visible, switch, lock, logout, close)
     }
 }

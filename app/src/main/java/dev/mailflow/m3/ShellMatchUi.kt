@@ -3,6 +3,18 @@
 package dev.mailflow.m3
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.outlined.ScheduleSend
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -269,7 +281,9 @@ internal fun ShellMatchProfileAvatar(mail: Mailbox, size: Dp = 26.dp) {
 }
 
 @Composable
-internal fun ShellMatchProfileRow(mail: Mailbox, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ShellMatchProfileRow(
+    mail: Mailbox, onClick: () -> Unit, modifier: Modifier = Modifier, expanded: Boolean = false
+) {
     val colors = MaterialTheme.colorScheme
     val name = mail.user.str("displayName").ifBlank { mail.user.str("username") }
     Row(
@@ -284,7 +298,7 @@ internal fun ShellMatchProfileRow(mail: Mailbox, onClick: () -> Unit, modifier: 
         Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
             fontWeight = FontWeight.Medium, color = colors.onSurface,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Icon(Icons.Outlined.ExpandMore, tr("계정 전환"), Modifier.size(24.dp),
+        Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, tr("계정 전환"), Modifier.size(24.dp),
             tint = colors.onSurfaceVariant)
     }
 }

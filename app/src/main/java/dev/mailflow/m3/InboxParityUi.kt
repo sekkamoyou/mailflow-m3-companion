@@ -1062,6 +1062,30 @@ internal fun InboxFavoriteRows(
     }
 }
 
+@Composable
+internal fun InboxDrawerBody(
+    mail: Mailbox, visible: Boolean, switch: () -> Unit, lock: () -> Unit, logout: () -> Unit, close: () -> Unit
+) {
+    var expanded by remember(mail, visible) { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(visible && expanded) { expanded = false }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val menuHeight = maxHeight * .6f
+        Column(Modifier.fillMaxSize()) {
+            InboxSidebarContent(mail, close, modifier = Modifier.fillMaxWidth().weight(1f))
+            HorizontalDivider()
+            ShellMatchProfileRow(
+                mail, onClick = { expanded = !expanded }, expanded = expanded,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            )
+            if (expanded) {
+                Column(Modifier.fillMaxWidth().heightIn(max = menuHeight).verticalScroll(rememberScrollState())) {
+                    InboxUserMenu(mail, switch, lock, logout) { expanded = false; close() }
+                }
+            }
+        }
+    }
+}
+
 // ── Sidebar content shared by the drawer and fixed left pane ────────────────
 
 @Composable
@@ -1073,9 +1097,6 @@ internal fun InboxSidebarContent(
     controller: InboxDragController? = null
 ) {
     val view = mail.query
-    val context = LocalContext.current
-    val searchAllState = rememberInboxSearchAllFolders()
-    val searchAll = searchAllState.value
     Column(modifier.verticalScroll(rememberScrollState())
         .padding(horizontal = 12.dp, vertical = if (pinned) 0.dp else 8.dp)) {
         if (!pinned) {
@@ -1182,24 +1203,6 @@ internal fun InboxSidebarContent(
         InboxFavoriteRows(mail, favoriteFolders(mail), activeAccounts, view, close)
         activeAccounts.forEach { account ->
             key(account.id) { InboxAccountSection(mail, account, controller, close) }
-        }
-        if (pinned) return@Column
-        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Outlined.Folder, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.width(12.dp))
-            Text(tr("모든 폴더 검색"), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-            Switch(
-                checked = searchAll,
-                onCheckedChange = { value ->
-                    searchAllState.value = value
-                    inboxApplySearchAllFolders(mail, context, value)
-                },
-                modifier = Modifier.semantics { contentDescription = tr("모든 폴더 검색") }
-            )
         }
     }
 }
@@ -1332,11 +1335,6 @@ internal fun InboxUserMenu(
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         HorizontalDivider()
-        DropdownMenuItem(
-            text = { Text(tr("계정 전환")) },
-            leadingIcon = { Icon(Icons.Outlined.ManageAccounts, null) },
-            onClick = { close(); onSwitchAccount() }
-        )
         Box(Modifier.padding(horizontal = 8.dp)) { MessageContentPrivacy(mail, showAllowlist = false) }
         DropdownMenuItem(
             text = { Text(tr("모든 폴더 검색")) },
@@ -1357,19 +1355,29 @@ internal fun InboxUserMenu(
             )
         }
         if (!mail.api.demo) entry(tr("프로필"), Icons.Outlined.Person) { mail.page = Page.PROFILE }
-        entry(tr("이메일 계정"), Icons.Outlined.ManageAccounts) { mail.page = Page.ACCOUNTS }
-        entry(tr("폴더 관리"), Icons.Outlined.FolderOpen) { mail.page = Page.FOLDERS }
-        entry(tr("메일 규칙"), Icons.AutoMirrored.Outlined.Rule) { mail.page = Page.RULES }
-        entry(tr("템플릿"), Icons.Outlined.Description) { mail.page = Page.TEMPLATES }
-        entry(tr("플러그인 및 연동"), Icons.Outlined.Extension) { mail.page = Page.PLUGINS }
-        if (!mail.api.demo) {
-            entry(tr("AI 도우미"), Icons.Outlined.AutoAwesome) { mail.page = Page.AI }
-            entry(tr("알림"), Icons.Outlined.Notifications) { mail.page = Page.NOTIFICATIONS }
+        entry(tr("설정"), Icons.Outlined.Settings) { mail.openSettingsTab(SettingsTabId.ACCOUNTS) }
+        entry(tr("계정 전환"), Icons.Outlined.ManageAccounts, onSwitchAccount)
+        var expanded by remember(mail) { mutableStateOf(false) }
+        DropdownMenuItem(
+            text = { Text(tr("더보기")) },
+            leadingIcon = { Icon(Icons.Outlined.MoreHoriz, null) },
+            trailingIcon = { Icon(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null) },
+            onClick = { expanded = !expanded }
+        )
+        if (expanded) {
+            entry(tr("이메일 계정"), Icons.Outlined.ManageAccounts) { mail.page = Page.ACCOUNTS }
+            entry(tr("폴더 관리"), Icons.Outlined.FolderOpen) { mail.page = Page.FOLDERS }
+            entry(tr("메일 규칙"), Icons.AutoMirrored.Outlined.Rule) { mail.page = Page.RULES }
+            entry(tr("템플릿"), Icons.Outlined.Description) { mail.page = Page.TEMPLATES }
+            entry(tr("플러그인 및 연동"), Icons.Outlined.Extension) { mail.page = Page.PLUGINS }
+            if (!mail.api.demo) {
+                entry(tr("AI 도우미"), Icons.Outlined.AutoAwesome) { mail.page = Page.AI }
+                entry(tr("알림"), Icons.Outlined.Notifications) { mail.page = Page.NOTIFICATIONS }
+            }
+            if (mail.pluginActive("gtd")) entry(tr("업무 정리"), Icons.Outlined.TaskAlt) { mail.page = Page.GTD }
+            if (mail.user.optBoolean("isAdmin")) entry(tr("관리자"), Icons.Outlined.AdminPanelSettings) { mail.page = Page.ADMIN }
+            entry(tr("명령 검색"), Icons.Outlined.Keyboard) { mail.commandMode = "palette" }
         }
-        if (mail.pluginActive("gtd")) entry(tr("업무 정리"), Icons.Outlined.TaskAlt) { mail.page = Page.GTD }
-        if (mail.user.optBoolean("isAdmin")) entry(tr("관리자"), Icons.Outlined.AdminPanelSettings) { mail.page = Page.ADMIN }
-        entry(tr("설정"), Icons.Outlined.Settings) { mail.page = Page.SETTINGS }
-        entry(tr("명령 검색"), Icons.Outlined.Keyboard) { mail.commandMode = "palette" }
         if (mail.hasPin) entry(tr("화면 잠금"), Icons.Outlined.Lock, onLock)
         entry(if (mail.api.demo) tr("체험 모드 종료") else tr("로그아웃"), Icons.AutoMirrored.Outlined.Logout, onLogout)
     }
