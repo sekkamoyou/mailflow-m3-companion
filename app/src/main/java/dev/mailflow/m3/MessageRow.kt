@@ -388,8 +388,6 @@ internal fun MessageRow(mail: Mailbox, row: JSONObject, modifier: Modifier = Mod
 
     val onDone = if (gtdDoneAvailable && !selecting && !mail.mutating) ::completeGtd else null
 
-    LaunchedEffect(mail.query) { mail.resetRowParityForQuery() }
-    LaunchedEffect(mail.selection) { mail.syncRowSelectionState() }
     LaunchedEffect(mail.current?.id) {
         val currentId = mail.current?.id
         if (currentId != null) {

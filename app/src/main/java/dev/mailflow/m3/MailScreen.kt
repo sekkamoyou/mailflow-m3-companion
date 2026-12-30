@@ -72,6 +72,8 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
     val dragController = remember { InboxDragController() }
     val scrollMemory = remember { mutableStateMapOf<String, InboxScrollPosition>() }
     val view = mail.query
+    LaunchedEffect(mail, view, mail.pageStart) { mail.resetRowParityForQuery() }
+    LaunchedEffect(mail.selection) { mail.syncRowSelectionState() }
     val search = remember(mail) { MailSearchState(mail) }
     val gtd = rememberInboxGtd(mail)
     val message = mail.current
