@@ -135,7 +135,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     private val pictureCache = lazy { android.util.LruCache<String, android.graphics.Bitmap>(80) }
     val pictures by pictureCache
     val conversationMode get() = conversationMode(prefs)
-    private fun categorizedFor(account: String) = prefs.optBoolean("categorizationEnabled") ||
+    internal fun categorizedFor(account: String) = prefs.optBoolean("categorizationEnabled") ||
         (account.isNotBlank() && accounts.any { it.id == account && it.optBoolean("categorization_enabled") })
     val categorized get() = categorizedFor(query.account)
     val threaded get() = conversationMode != "off" && query.search.isBlank() && query.folder != "Snoozed"

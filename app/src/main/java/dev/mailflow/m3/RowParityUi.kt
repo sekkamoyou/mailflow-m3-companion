@@ -448,7 +448,7 @@ internal fun RowActionMenuItems(
         } else if (!spamPaths.isNullOrEmpty() && spam.action == "spam" && spam.enabled) {
             add(RowActionItem("spam", tr("스팸 신고"), Icons.Outlined.Report) { onDialog("spam", targets) })
         }
-        if (mail.categorized) {
+        if (mail.categorizedFor(row.str("account_id"))) {
             add(RowActionItem("category", tr("분류 변경"), Icons.Outlined.Category) { onDialog("category", listOf(row)) })
             add(RowActionItem("sender", tr("이 발신자 자동 분류"), Icons.Outlined.FilterAlt) { onDialog("sender", listOf(row)) })
         }
