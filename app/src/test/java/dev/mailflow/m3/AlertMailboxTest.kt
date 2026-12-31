@@ -86,6 +86,33 @@ class AlertMailboxTest {
         }
     }
 
+    @Test fun openingOutsideAScopedSearchKeepsItsPageAndEarlierCategory() = withMailbox { _, mail ->
+        mail.load()
+        mail.navigate(MailQuery(account = "a", unread = true, sort = "subject", ascending = true))
+        mail.navigate(mail.query.copy(category = "newsletter"))
+        mail.turnPage(true)
+        val origin = mail.query
+        assertEquals("newsletter", origin.category)
+        assertEquals(25, mail.pageStart)
+        mail.search("report", all = false)
+        mail.turnPage(true)
+        val search = mail.query
+        assertTrue(search.inFolder)
+        assertTrue(search.unread)
+        val ids = mail.messages.map { it.id }
+        mail.openAlertMessage(tap) { true }
+        assertEquals(tap.id, mail.current?.id)
+        assertEquals("tag", mail.tags[tap.id]?.single()?.id)
+        assertEquals("body", mail.body?.str("text"))
+        mail.closeMessage()
+        assertEquals(search, mail.query)
+        assertEquals(25, mail.pageStart)
+        assertEquals(ids, mail.messages.map { it.id })
+        mail.closeSearch()
+        assertEquals(origin, mail.query)
+        assertEquals(25, mail.pageStart)
+    }
+
     @Test fun replyUsesTappedAccountWithoutReplacingTheOriginalFolderOrFetchingTheBody() = withMailbox { api, mail ->
         mail.load()
         mail.navigate(MailQuery(account = "a", folder = "Projects"))
@@ -178,5 +205,26 @@ class AlertMailboxTest {
         assertTrue(api.calls.contains("/mail/resolve-message?ref=${tap.id}"))
         mail.closeMessage()
         assertEquals(view, mail.query)
+    }
+
+    @Test fun coldTapWaitsForPreferencesAndAChangedSlotDropsTheResponse() = withMailbox { api, mail ->
+        coroutineScope {
+            api.preferences = CompletableDeferred()
+            mail.load()
+            assertTrue(mail.accounts.isNotEmpty())
+            var valid = true
+            api.fetch = CompletableDeferred()
+            val opening = launch(start = CoroutineStart.UNDISPATCHED) { mail.openAlertMessage(tap) { valid } }
+            assertFalse(api.calls.contains(path))
+            api.preferences!!.complete(Unit)
+            yield()
+            assertTrue(api.calls.contains(path))
+            valid = false
+            api.fetch!!.complete(Unit)
+            opening.join()
+            assertNull(mail.current)
+            assertTrue(api.calls.none { it.startsWith("$path/body") })
+            assertEquals("primary", mail.query.category)
+        }
     }
 }

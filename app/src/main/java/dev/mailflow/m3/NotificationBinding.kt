@@ -327,8 +327,14 @@ fun NotificationBinding(mail: Mailbox) {
         mail.show(announcementText(nextAlert.announcement))
     }
     val tap = MailNotifications.tapped ?: return
-    LaunchedEffect(tap, mail.composing, mail.page, mail.accounts) {
-        if (tap.session != context.alerts.getString("session", null)) return@LaunchedEffect
+    LaunchedEffect(mail, tap, mail.composing, mail.page, mail.accounts) {
+        fun stillCurrent() = MailNotifications.tapped == tap &&
+            tap.session == context.alerts.getString("session", null) &&
+            owner == context.alerts.getString("owner", null)
+        if (!stillCurrent()) {
+            if (MailNotifications.tapped == tap) MailNotifications.tapped = null
+            return@LaunchedEffect
+        }
         if (!canOpenAlert(mail.page, mail.composing != null, tap.scheduled && isScheduledId(tap.id))) {
             mail.show(tr("편지함으로 돌아가면 알림의 메일이 열립니다."))
             return@LaunchedEffect
@@ -340,14 +346,9 @@ fun NotificationBinding(mail: Mailbox) {
                 openScheduledMessage(mail, tap.id)
                 return@LaunchedEffect
             }
-            val row = mail.api.request("GET", "/mail/messages/${encode(tap.id)}") as JSONObject
-            val account = row.str("account_id")
-            if (mail.accounts.any { it.id == account } && row.id == tap.id) {
-                mail.navigate(MailQuery(account = account, folder = row.str("folder").ifBlank { "INBOX" }))
-                mail.open(row, reply = if (tap.reply) "reply" else null)
-            }
+            mail.openAlertMessage(tap, ::stillCurrent)
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { mail.show(e.userMessage()) }
+        catch (e: Exception) { if (stillCurrent()) mail.show(e.userMessage()) }
         if (MailNotifications.tapped == tap) MailNotifications.tapped = null
     }
 }
