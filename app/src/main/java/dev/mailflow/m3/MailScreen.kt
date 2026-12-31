@@ -504,7 +504,7 @@ private fun Inbox(
                         }
                     }
                     // Keep the viewport and its end anchor identical on refresh.
-                    if (mail.mutating || (mail.loading && mail.messages.isNotEmpty())) {
+                    if (mail.mutating || (mail.userLoading && mail.messages.isNotEmpty())) {
                         LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
                     } else if (mail.error.isNotBlank() && mail.messages.isNotEmpty()) {
                         Snackbar(
@@ -603,7 +603,7 @@ private fun InboxHeading(
             else if (!desktop && count > 0 && !gtd.active) Text(
                 if (count > 999) "999+" else count.toString(), style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant)
-            if (desktop) BarIcon(Icons.Outlined.Sync, tr("새로고침"), !mail.loading) {
+            if (desktop) BarIcon(Icons.Outlined.Sync, tr("새로고침"), !mail.userLoading) {
                 if (gtd.active) gtd.reload() else mail.refresh(sync = true)
             } else BarIcon(Icons.Outlined.Search, tr("메일 검색")) { search.open(context) }
             if (!gtd.active) {
@@ -668,7 +668,7 @@ private fun InboxPreferences(mail: Mailbox, layout: String, taskTab: Boolean, ac
                 TextButton({ close(); mail.page = Page.SETTINGS }) { Text(tr("설정")) }
             }
         },
-        dismissButton = { TextButton({ close(); mail.refresh(sync = true) }, enabled = !mail.loading) { Text(tr("새로고침")) } },
+        dismissButton = { TextButton({ close(); mail.refresh(sync = true) }, enabled = !mail.userLoading) { Text(tr("새로고침")) } },
         confirmButton = { TextButton(close) { Text(tr("닫기")) } }
     )
 }
@@ -679,10 +679,10 @@ private fun InboxPagination(mail: Mailbox) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             val range = "${mail.pageStart + 1}–${mail.pageStart + mail.messages.size}"
             Text(range + (mail.total?.let { " / $it" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-            BarIcon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, tr("이전 페이지"), !mail.loading && mail.pageStart > 0) {
+            BarIcon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, tr("이전 페이지"), !mail.userLoading && mail.pageStart > 0) {
                 mail.turnPage(false)
             }
-            BarIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, tr("다음 페이지"), !mail.loading && mail.more) { mail.turnPage(true) }
+            BarIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, tr("다음 페이지"), !mail.userLoading && mail.more) { mail.turnPage(true) }
         }
     }
 }

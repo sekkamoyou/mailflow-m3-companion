@@ -213,6 +213,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
     private var assistantActionsChecked = false
     private var listJob: Job? = null
+    internal var userLoading by mutableStateOf(false)
+        private set
     private var loadJob: Job? = null
     private var bodyJob: Job? = null
     private var manualReadRevision = 0L
@@ -435,6 +437,10 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         val target = if (restoreOrder && (changed || normalized.atRoot && normalized == MailQuery())) {
             normalized.withOrder(prefs)
         } else normalized
+        if (target == query && targetPage == null) {
+            refresh()
+            return
+        }
         query = target
         if (countsChanged) categoryCounts = JSONObject()
         if (changed) {
@@ -452,7 +458,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun turnPage(forward: Boolean) {
-        if (!paginated || loading || (forward && !more) || (!forward && pageStart == 0)) return
+        if (!paginated || userLoading || (forward && !more) || (!forward && pageStart == 0)) return
         closeMessage()
         collapseThread()
         selection = emptySet()
@@ -467,7 +473,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         val limit = if (append || paged) pageSize else maxOf(pageSize, offset)
         error = ""
         loading = true
-        listJob = task({ error = it; loading = false }) {
+        userLoading = sync || append || (paged && target != pageStart)
+        listJob = task({ error = it; loading = false; userLoading = false }) {
             if (sync) {
                 val payload = JSONObject()
                 if (view.account.isNotEmpty()) payload.put("accountId", view.account)
@@ -488,6 +495,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 data
             }
             if (query != view) return@task
+            userLoading = false
             val openedRow = if (!append && view.unread && view.search.isBlank() &&
                 (!paged || pageStart == result.start)) messages.find { it.id == current?.id } else null
             val expandedKey = expandedId?.let { id ->

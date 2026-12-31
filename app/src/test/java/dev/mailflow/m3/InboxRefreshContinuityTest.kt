@@ -104,4 +104,15 @@ class InboxRefreshContinuityTest {
         assertEquals("Updated", mail.messages.single().str("snippet"))
         assertEquals("Sent", mail.messages.single().getJSONArray("folder_paths").getString(0))
     }
+
+    @Test fun reselectKeepsTheCommittedListUntilResultsArrive() {
+        mail.load()
+        val old = mail.messages
+        val view = mail.query
+        listGate = CompletableDeferred()
+        mail.navigate(view)
+        assertSame(old, mail.messages)
+        assertFalse(mail.userLoading)
+        listGate!!.complete(Unit)
+    }
 }
