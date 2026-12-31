@@ -150,7 +150,7 @@ private class MailBodyView(context: Context) : WebView(context) {
             val extent = computeHorizontalScrollRange()
             if (width > 0 && extent > width + tolerance) {
                 fitAttempts++
-                zoomBy((width.toFloat() / extent).coerceIn(.25f, 1f))
+                zoomBy((width.toFloat() / extent).coerceIn(MIN_MAIL_SCALE, 1f))
             }
         }
     }

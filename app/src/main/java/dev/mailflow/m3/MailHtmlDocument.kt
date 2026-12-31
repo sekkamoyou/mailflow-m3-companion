@@ -7,6 +7,8 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.TextNode
 
+// A desktop statement can be more than four times the width of a split reader.
+internal const val MIN_MAIL_SCALE = 0.1f
 private const val SCALE_WRAPPER = "mf-scale-wrapper"
 private data class MailStyleSheet(val media: String, val css: String)
 
@@ -115,7 +117,7 @@ internal fun mailHtmlDocument(
 
     return buildString {
         append("<!DOCTYPE html><html translate=\"yes\"><head><meta charset=\"utf-8\">")
-        append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,minimum-scale=0.25\">")
+        append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,minimum-scale=$MIN_MAIL_SCALE\">")
         append("<meta name=\"color-scheme\" content=\"")
         append(if (effectiveDark) "dark" else "only light")
         append("\"><meta http-equiv=\"Content-Security-Policy\" content=\"")
@@ -166,9 +168,11 @@ video { max-width: 100% !important; height: auto !important; }
 #mf-scale-wrapper section, #mf-scale-wrapper article {
   max-width: 100% !important;
 }
-#mf-scale-wrapper > table, #mf-scale-wrapper > center > table,
-#mf-scale-wrapper > div > table, #mf-scale-wrapper > center > div > table {
-  max-width: 100% !important;
+/* A clipped wrapper must include the minimum width of its children so WebView
+   measures the whole table. Fluid layouts can still wrap to the pane width. */
+#mf-scale-wrapper div, #mf-scale-wrapper center,
+#mf-scale-wrapper section, #mf-scale-wrapper article {
+  min-width: min-content;
 }
 td, th { min-width: 0 !important; }
 td { word-break: break-word; }
