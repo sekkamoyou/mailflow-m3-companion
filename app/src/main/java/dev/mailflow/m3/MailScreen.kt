@@ -50,6 +50,26 @@ internal fun BarIcon(icon: ImageVector, label: String, enabled: Boolean = true, 
 
 @Composable
 fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
+    // Measure the actual workspace, including parent constraints, before the keyboard
+    // takes content space. Window insets padding accounts for already consumed bars.
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(bars)) {
+        val density = LocalDensity.current
+        val width = maxWidth.value
+        val height = maxHeight.value
+        // The subscription must outlive the drawer it selects. Recreating it
+        // on a layout change would reset the separating hinge to null.
+        val fold = rememberMailFold(width, height,
+            bars.getLeft(density, LocalLayoutDirection.current), bars.getTop(density))
+        MailScreenContent(mail, onLock, onLogout, width, height, fold)
+    }
+}
+
+@Composable
+private fun MailScreenContent(
+    mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit,
+    width: Float, height: Float, fold: PaneBoundary?
+) {
     InboxInitialLoadRecovery(mail)
     val scope = rememberCoroutineScope()
     var switching by remember { mutableStateOf(false) }
@@ -68,8 +88,14 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
             }
         )
     }
-    var fixedLeftState by remember { mutableStateOf(false) }
-    val drawer = key(fixedLeftState) { rememberDrawerState(DrawerValue.Closed) }
+    val layout = mailLayout(mail.prefs.str("layout"))
+    val split = fold?.split ?: mailSplit(layout, width, height)
+    val metrics = shellMetrics(width, height, fold)
+    val desktop = metrics.desktop
+    val fixedLeft = metrics.fixedLeft
+    val rail = metrics.rail
+    SideEffect { mail.markSinglePane(split == Split.NONE) }
+    val drawer = key(fixedLeft) { rememberDrawerState(DrawerValue.Closed) }
     val dragController = remember { InboxDragController() }
     val scrollMemory = remember { mutableStateMapOf<String, InboxScrollPosition>() }
     val view = mail.query
@@ -92,6 +118,10 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
     val motion = MaterialTheme.motionScheme
     val spatial = motion.defaultSpatialSpec<IntOffset>()
     val effects = motion.fastEffectsSpec<Float>()
+    // Move the same reader between single, side-by-side and stacked panes.
+    val reader = remember(mail, spatial, effects) {
+        movableContentOf { ReaderPane(mail, spatial, effects) }
+    }
     DisposableEffect(mail) { onDispose { mail.markSinglePane(false) } }
     fun setLeftCollapsed(value: Boolean) {
         leftCollapsed = value
@@ -160,44 +190,31 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         !inboxAtRoot(view, mail.categorized)) { back() }
     if (switching) AccountSwitcher(mail, { switching = false }, onLogout)
     MailCommands(mail) {
-        if (fixedLeftState) setLeftCollapsed(!leftCollapsed)
+        if (fixedLeft) setLeftCollapsed(!leftCollapsed)
         else scope.launch { if (drawer.isOpen) drawer.close() else drawer.open() }
     }
-    InboxNavigation(
-        fixed = fixedLeftState,
+    // Keep the same parent even as the separating hinge replaces a pinned
+    // sidebar with a drawer. Reparenting AndroidView can lose a Chromium frame.
+    ModalNavigationDrawer(
         drawerState = drawer,
         modifier = Modifier.onPreviewKeyEvent { event ->
             !mail.findingText && !search.waiting && mail.page == Page.MAIL && mail.composing == null &&
                 mail.keyHandler?.invoke(event.nativeKeyEvent) == true
         },
         gesturesEnabled = drawer.isOpen ||
-            (message == null && !mail.rowSelectionActive() && !fixedLeftState),
+            (message == null && !mail.rowSelectionActive() && !fixedLeft),
         drawerContent = {
-            MailDrawer(mail, onLock, onLogout, { switching = true },
+            // Keep a nonzero closed anchor without duplicating sidebar controls.
+            if (fixedLeft) Spacer(Modifier.width(SHELL_DRAWER_WIDTH.dp))
+            else MailDrawer(mail, onLock, onLogout, { switching = true },
                 visible = drawer.isOpen || drawer.targetValue == DrawerValue.Open) { scope.launch { drawer.close() } }
         }
     ) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val shellDesktopBg = maxWidth >= 840.dp && maxHeight >= 480.dp
-            Box(Modifier.fillMaxSize().background(
-                if (shellDesktopBg) MaterialTheme.colorScheme.surfaceContainerLow
-                else MaterialTheme.colorScheme.surface
-            )) {
-            BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-                val layout = mailLayout(mail.prefs.str("layout"))
-                val insets = WindowInsets.safeDrawing
-                val density = LocalDensity.current
-                val fold = rememberMailFold(maxWidth.value, maxHeight.value,
-                    insets.getLeft(density, LocalLayoutDirection.current), insets.getTop(density))
-                val split = fold?.split ?: mailSplit(layout, maxWidth.value, maxHeight.value)
-                val metrics = shellMetrics(maxWidth.value, maxHeight.value, fold)
-                val desktop = metrics.desktop
-                val fixedLeft = metrics.fixedLeft
-                val rail = metrics.rail
-                SideEffect {
-                    fixedLeftState = fixedLeft
-                    mail.markSinglePane(split == Split.NONE)
-                }
+        Box(Modifier.fillMaxSize().background(
+            if (desktop) MaterialTheme.colorScheme.surfaceContainerLow
+            else MaterialTheme.colorScheme.surface
+        )) {
+            Box(Modifier.fillMaxSize().imePadding()) {
                 val menuAction: (() -> Unit)? = when {
                     rail -> null
                     fixedLeft -> if (leftCollapsed) ({ setLeftCollapsed(false) }) else null
@@ -217,15 +234,12 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                         { switching = true }, dragController, rememberScroll
                     )
                 }
-                val reader: @Composable () -> Unit = {
-                    ReaderPane(mail, spatial, effects)
-                }
                 val singlePane: @Composable () -> Unit = {
                     InboxSinglePaneSidebarHost(layout, desktop) {
-                        SinglePane(mail, message, list, spatial, effects)
+                        SinglePane(message != null, list, reader, spatial, effects)
                     }
                 }
-                val maxPane = (maxWidth.value - 720f).coerceIn(280f, 400f)
+                val maxPane = (width - 720f).coerceIn(280f, 400f)
                 val colors = MaterialTheme.colorScheme
                 Column(Modifier.fillMaxSize()) {
                     if (desktop) ShellMatchHeader(
@@ -234,10 +248,9 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                         showBrand = fixedLeft && !leftCollapsed,
                         onToggle = if (fixedLeft) ({ setLeftCollapsed(!leftCollapsed) }) else null
                     )
-                    if (fixedLeft) {
-                        Row(
-                            Modifier.fillMaxSize().padding(end = 16.dp, bottom = 16.dp)
-                        ) {
+                    val margin = if (desktop) 16.dp else 0.dp
+                    Row(Modifier.fillMaxSize().padding(end = margin, bottom = margin)) {
+                        if (fixedLeft) {
                             if (leftCollapsed) {
                                 ShellMatchCollapsedSidebar(
                                     mail = mail, page = mail.page,
@@ -268,42 +281,29 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                                     }
                                 }
                             }
-                            Box(Modifier.weight(1f).fillMaxHeight()) {
-                                if (split != Split.NONE) {
-                                    MailPanes(layout, split, list, reader)
-                                } else {
-                                    singlePane()
-                                }
-                                if (!leftCollapsed) {
-                                    val bounded = leftWidth.coerceIn(280f, maxPane)
-                                    InboxLeftPaneResizeHandle(
-                                        width = bounded, min = 280f, max = maxPane,
-                                        onWidth = { leftWidth = it },
-                                        onCommit = {
-                                            paneStore.edit { putFloat("width", leftWidth) }
-                                            mail.savePrefs(json("sidebarWidth" to leftWidth.roundToInt().coerceIn(160, 400).toString()))
-                                        },
-                                        modifier = Modifier.align(Alignment.CenterStart).offset(x = (-6).dp)
-                                    )
-                                }
+                        } else if (rail) ShellMatchRail(
+                            page = mail.page,
+                            onMenu = { scope.launch { drawer.open() } },
+                            onMail = { mail.page = Page.MAIL; mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) },
+                            onContacts = { mail.page = Page.CONTACTS },
+                            onSettings = { mail.page = Page.SETTINGS }
+                        )
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            if (split != Split.NONE) MailPanes(layout, split, list, reader, fold)
+                            else singlePane()
+                            if (fixedLeft && !leftCollapsed) {
+                                val bounded = leftWidth.coerceIn(280f, maxPane)
+                                InboxLeftPaneResizeHandle(
+                                    width = bounded, min = 280f, max = maxPane,
+                                    onWidth = { leftWidth = it },
+                                    onCommit = {
+                                        paneStore.edit { putFloat("width", leftWidth) }
+                                        mail.savePrefs(json("sidebarWidth" to leftWidth.roundToInt().coerceIn(160, 400).toString()))
+                                    },
+                                    modifier = Modifier.align(Alignment.CenterStart).offset(x = (-6).dp)
+                                )
                             }
                         }
-                    } else if (split != Split.NONE || rail) {
-                        Row(Modifier.fillMaxSize().padding(end = if (rail) 16.dp else 0.dp, bottom = if (rail) 16.dp else 0.dp)) {
-                            if (rail) ShellMatchRail(
-                                page = mail.page,
-                                onMenu = { scope.launch { drawer.open() } },
-                                onMail = { mail.page = Page.MAIL; mail.navigate(inboxNormalizedCategory(MailQuery(), mail.categorized)) },
-                                onContacts = { mail.page = Page.CONTACTS },
-                                onSettings = { mail.page = Page.SETTINGS }
-                            )
-                            Box(Modifier.weight(1f).fillMaxHeight()) {
-                                if (split != Split.NONE) MailPanes(layout, split, list, reader, fold)
-                                else singlePane()
-                            }
-                        }
-                    } else {
-                        singlePane()
                     }
                 }
             }
@@ -313,25 +313,24 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
                     InboxBusinessNoticeOverlay(mail)
                 }
             }
-            }
         }
     }
 }
 
 @Composable
 private fun SinglePane(
-    mail: Mailbox,
-    message: org.json.JSONObject?,
+    reading: Boolean,
     list: @Composable () -> Unit,
+    reader: @Composable () -> Unit,
     spatial: FiniteAnimationSpec<IntOffset>,
     effects: FiniteAnimationSpec<Float>
 ) {
-    AnimatedContent(message, transitionSpec = {
-        val direction = if (targetState == null) -1 else 1
+    AnimatedContent(reading, transitionSpec = {
+        val direction = if (targetState) 1 else -1
         (fadeIn(effects) + slideInHorizontally(spatial) { direction * it / 4 }) togetherWith
             (fadeOut(effects) + slideOutHorizontally(spatial) { -direction * it / 6 })
-    }, contentKey = { it?.id }, label = "Message navigation") { selected ->
-        if (selected == null) list() else ReaderPane(mail, spatial, effects)
+    }, label = "Message navigation") { selected ->
+        if (selected) reader() else list()
     }
 }
 
@@ -714,16 +713,6 @@ private fun InboxPagination(mail: Mailbox) {
             BarIcon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, tr("다음 페이지"), !mail.userLoading && mail.more) { mail.turnPage(true) }
         }
     }
-}
-
-@Composable
-private fun InboxNavigation(
-    fixed: Boolean, drawerState: DrawerState, modifier: Modifier, gesturesEnabled: Boolean,
-    drawerContent: @Composable () -> Unit, content: @Composable () -> Unit
-) {
-    // A pinned list already contains the sidebar. Avoid a second set of off-screen controls.
-    if (fixed) Box(modifier.fillMaxSize()) { content() }
-    else ModalNavigationDrawer(drawerContent, modifier, drawerState, gesturesEnabled, content = content)
 }
 
 @Composable

@@ -54,7 +54,9 @@ internal fun mailListWidthRange(
     extent: Float, stacked: Boolean, panelApplicable: Boolean, panelHidden: Boolean, panelWidth: Float
 ): ClosedFloatingPointRange<Float> {
     if (stacked) {
-        val min = 260f
+        // The keyboard may leave less room than the combined pane minima. Keep
+        // both panes mounted and shrink their minima together until it closes.
+        val min = minOf(260f, extent.coerceAtLeast(0f) * (260f / (260f + 332f)))
         return min..(extent - 332f).coerceAtLeast(min)
     }
     val reserve = if (panelApplicable) {

@@ -1,5 +1,6 @@
 package dev.mailflow.m3
 
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.foundation.layout.*
@@ -115,7 +116,7 @@ class MailContentContinuityTest {
         (frame.root.rootView as ViewGroup).descendants.filterIsInstance<WebView>().single { it.isShown }
     }
 
-    @Test fun reloadKeepsTheRenderedDocument() {
+    @Test fun reloadAndChangingSidebarHostKeepTheRenderedDocument() {
         start(1280)
         ui.runOnIdle { mail.open(mail.messages.single()) }
         frame.assertInDocument("Continuity sample")
@@ -127,5 +128,25 @@ class MailContentContinuityTest {
         gate.complete(Unit)
         ui.waitForIdle()
         assertSame(initial, browser())
+        var detachments = 0
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) { detachments++ }
+        }
+        ui.runOnIdle { initial.addOnAttachStateChangeListener(listener) }
+        for (dp in listOf(980, 1280)) {
+            ui.runOnIdle { width.intValue = dp }
+            frame.assertInDocument("Continuity sample")
+            assertSame(initial, browser())
+        }
+        ui.runOnIdle {
+            initial.removeOnAttachStateChangeListener(listener)
+            assertEquals(0, detachments)
+        }
+        for (dp in listOf(390, 980)) {
+            ui.runOnIdle { width.intValue = dp }
+            frame.assertInDocument("Continuity sample")
+            assertSame(initial, browser())
+        }
     }
 }
