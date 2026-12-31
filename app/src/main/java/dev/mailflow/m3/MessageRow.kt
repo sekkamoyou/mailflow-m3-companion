@@ -171,18 +171,25 @@ fun MailAvatar(mail: Mailbox, row: JSONObject, name: String, selected: Boolean =
     val email = row.str("from_email").lowercase()
     val gravatar = mail.prefs.optBoolean("gravatarAvatars")
     val favicons = mail.prefs.optBoolean("senderFavicons")
-    val photo by produceState<ImageBitmap?>(null, email, gravatar, favicons, row.optBoolean("has_contact_photo")) {
-        value = null
-        if (mail.api.demo || !email.matches(directoryAddress) || name != row.sender) return@produceState
+    val eligible = !mail.api.demo && name == row.sender
+    val sources = remember(email, eligible, gravatar, favicons, row.optBoolean("has_contact_photo")) {
+        if (!eligible || !email.matches(directoryAddress)) return@remember emptyList<String>()
         val domain = email.substringAfter('@')
-        val src = buildList {
+        buildList {
             if (row.optBoolean("has_contact_photo")) add("/contacts/photo?email=${encode(email)}")
             if (gravatar) add("/contacts/gravatar?email=${encode(email)}")
             if (favicons && domain.matches(Regex("""[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63}"""))) {
                 add("/sender-favicons/${encode(domain)}")
             }
         }
-        value = src.firstNotNullOfOrNull { mail.picture(it) }?.asImageBitmap()
+    }
+    // A recycled row should draw its cached photo on the first frame. Reset the
+    // producer when the owner, sender or allowed sources change.
+    val photo by key(mail, sources) {
+        val cached = remember { sources.firstNotNullOfOrNull { mail.pictures.get(it) }?.asImageBitmap() }
+        produceState(cached) {
+            value = sources.firstNotNullOfOrNull { mail.picture(it) }?.asImageBitmap()
+        }
     }
     val avatar = senderColor(email.ifBlank { name })
     val motion = MaterialTheme.motionScheme

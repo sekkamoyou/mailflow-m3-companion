@@ -502,9 +502,12 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 retainedUnreadId = openedRow?.id?.takeUnless { id -> distinct.any { it.id == id } }
             }
             val retained = keepOpenUnreadRow(distinct, openedRow, threaded)
-            messages = retained.filterNot { row ->
+            val incoming = retained.filterNot { row ->
                 row.id in removing || threadRemovalKey(row)?.let { it in removingThreads } == true
             }
+            val previews = prefs.optBoolean("showMessagePreviews", true)
+            val missing = if (api.demo) emptySet() else missingInboxMetadata(incoming, previews)
+            messages = retainInboxMetadata(incoming, messages, missing, previews)
             selection = selection.intersect(messages.map { it.id }.toSet())
             more = result.more
             loading = false
@@ -536,7 +539,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             }
             refreshTags()
             gtdIndex.reload(this@Mailbox)
-            enrichMessages()
+            enrichMessages(missing)
         }
     }
 
@@ -627,26 +630,16 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
     }
 
-    private fun enrichMessages() {
+    private fun enrichMessages(missing: Set<String>) {
         metadataJob?.cancel()
         if (api.demo) return
-        val allowPreviews = prefs.optBoolean("showMessagePreviews", true)
-        val missingPaths = messages.filter { it.id.isNotBlank() && it.optJSONArray("folder_paths") == null }.map { it.id }
-        val missingPreviews = if (allowPreviews) messages.filter { it.str("snippet").isBlank() }.map { it.id } else emptyList()
-        val missing = (missingPaths + missingPreviews).distinct().take(500)
         if (missing.isNotEmpty()) metadataJob = task(onError = {}) {
             val data = api.request("POST", "/mail/message-metadata", json("ids" to JSONArray(missing))) as JSONObject
-            val metadata = data.getJSONArray("messages").objects().associateBy { it.id }
+            if (!currentCoroutineContext().isActive) return@task
+            val updates = data.getJSONArray("messages").objects().associateBy { it.id }
+            val previews = prefs.optBoolean("showMessagePreviews", true)
             messages = messages.map { row ->
-                metadata[row.id]?.let { meta ->
-                    var next = row
-                    if (allowPreviews) {
-                        val snippet = meta.str("snippet")
-                        if (snippet.isNotEmpty()) next = next.with("snippet", snippet)
-                    }
-                    meta.optJSONArray("folder_paths")?.let { paths -> next = next.put("folder_paths", paths) }
-                    next
-                } ?: row
+                if (row.id !in missing) row else applyInboxMetadata(row, updates[row.id], previews)
             }
         }
         refreshReplyDraftIndicators()
