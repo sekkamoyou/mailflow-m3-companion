@@ -17,7 +17,7 @@ import org.json.JSONObject
 @Composable
 internal fun ThreadActionDialog(mail: Mailbox, anchor: JSONObject, close: () -> Unit) {
     val account = anchor.str("account_id")
-    val query = remember { mail.query }
+    val query = remember { mail.readerQueryFor(anchor) }
     val folder = if (query.search.isBlank() && query.folder != "Snoozed") query.folder else anchor.str("folder")
     val unified = query.account.isBlank()
     var all by remember { mutableStateOf(unified) }

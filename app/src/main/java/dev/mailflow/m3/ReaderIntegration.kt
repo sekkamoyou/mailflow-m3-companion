@@ -174,7 +174,7 @@ internal suspend fun collectConversationPrintResult(
     mail: Mailbox, row: JSONObject, currentBody: JSONObject?
 ): ConversationPrintResult {
     val threadId = row.str("thread_id")
-    val unified = mail.query.account.isBlank()
+    val unified = mail.readerQueryFor(row).account.isBlank()
     val rows = if (threadId.isBlank()) listOf(row) else {
         val existing = mail.conversation
         val all = if (existing.isNotEmpty()) existing else {

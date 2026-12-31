@@ -164,6 +164,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     private var inlineJob: Job? = null
     private var linkJob: Job? = null
     private var draftJob: Job? = null
+    private var singleDraftJob: Job? = null
+    private var singleDraft by mutableStateOf<ReplyDraftStatus?>(null)
     private var autoDraftJob: Job? = null
     private var draftRequestSequence = 0L
     private var directDraftRequest = 0L
@@ -525,7 +527,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 conversationMode == "pane") {
                 threadJob?.cancel()
                 threadJob = task(onError = {}) {
-                    val rows = threadMessages(open)
+                    val rows = threadMessages(open, unified = readerQueryFor(open).account.isBlank())
                     if (current?.id == open.id) {
                         conversation = rows
                         refreshTags()
@@ -543,7 +545,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         draftJob = null
         val view = query
         if (api.demo || !view.folder.equals("INBOX", ignoreCase = true)) return
-        val ids = replyDraftIndicatorIds(messages, current, view)
+        val ids = replyDraftIndicatorIds(messages, current.takeUnless { singleReader }, view)
         val revision = replyDraftRevision
         val threadedScope = threaded
         val account = view.account
@@ -651,6 +653,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     private fun resetReplyDraftState() {
+        singleDraftJob?.cancel()
+        singleDraft = null
         draftJob?.cancel()
         draftJob = null
         autoDraftJob?.cancel()
@@ -673,16 +677,45 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             status.copy(source = "stale", stale = true)
         }
         lastDraftIndicatorRevision = -1L
+        if (singleReader) current?.let(::ensureSelectedReplyDraftIndicator)
         refreshReplyDraftIndicators()
         maybeScheduleAutoReplyDraft(current, null)
     }
 
+    internal fun readerDraftStatus(row: JSONObject): ReplyDraftStatus? =
+        if (singleReader && current?.id == row.id) singleDraft else replyDrafts[row.id]
+
     private fun updateReplyDraftStatus(id: String, status: ReplyDraftStatus) {
         if (id.isBlank()) return
-        replyDrafts = replyDrafts + (id to status)
+        if (singleReader && current?.id == id) singleDraft = status
+        else replyDrafts = replyDrafts + (id to status)
     }
 
     private fun ensureSelectedReplyDraftIndicator(row: JSONObject) {
+        if (singleReader) {
+            // The list can represent another account or an entire thread. A direct
+            // selection must never open another account's draft from its indicator.
+            singleDraftJob?.cancel()
+            singleDraft = null
+            if (api.demo || !row.str("folder").equals("INBOX", true)) return
+            val account = row.str("account_id")
+            val cached = replyDrafts[row.id]
+            if (!threaded && cached != null && !cached.stale && (!cached.exists || cached.accountId == account)) {
+                singleDraft = cached
+                return
+            }
+            singleDraftJob = task(onError = {}) {
+                val request = replyDraftIndicatorPayload(listOf(row.id), false, account)
+                val result = api.request("POST", "/mail/reply-drafts/indicators", request) as JSONObject
+                val info = result.optJSONObject("indicators")?.optJSONObject(row.id) ?: return@task
+                if (!currentCoroutineContext().isActive || !singleReader || current?.id != row.id) return@task
+                if (info.optBoolean("exists") && info.str("accountId") == account) {
+                    singleDraft = ReplyDraftStatus(exists = true, accountId = account)
+                    maybeScheduleAutoReplyDraft(current, null)
+                }
+            }
+            return
+        }
         if (api.demo || !replyDraftIndicatorEligible(row, query)) return
         if (lastDraftIndicatorQuery != query || lastDraftIndicatorRevision != replyDraftRevision) {
             refreshReplyDraftIndicators()
@@ -961,6 +994,47 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         windows.forEach { window -> window.message = update(window.message) }
     }
 
+    // An alert is a single-message selection over the current list. Navigating to its
+    // source folder would also discard the search origin, page and scroll position.
+    internal suspend fun openAlertMessage(tap: AlertTap, stillCurrent: () -> Boolean) {
+        if (tap.scheduled || !validNotificationId(tap.id)) return
+        val owner = user.id
+        val load = loadJob
+        fun valid() = stillCurrent() && scope.isActive && user.id == owner &&
+            load === loadJob && page == Page.MAIL && composing == null
+        // Accounts are published before preferences on cold start and after unlock.
+        load?.join()
+        if (!valid() || accounts.isEmpty()) return
+        val view = query
+        val start = pageStart
+        val selected = current?.id
+        val row = api.request("GET", "/mail/messages/${encode(tap.id)}") as JSONObject
+        if (!currentCoroutineContext().isActive || !valid() || row.id != tap.id ||
+            query != view || pageStart != start || current?.id != selected) return
+        openSingleMessage(row, reply = tap.reply)
+    }
+
+    private var singleReader = false
+
+    // Preserve the account and folder boundary of the reader for conversation actions.
+    // An ordinary row in the underlying unified list still uses the list's own scope.
+    internal fun readerQueryFor(row: JSONObject): MailQuery =
+        if (singleReader && current === row) MailQuery(row.str("account_id"), row.str("folder"))
+        else query
+
+    private fun openSingleMessage(row: JSONObject, reply: Boolean = false) {
+        val account = row.str("account_id")
+        if (account.isBlank() || row.str("folder").isBlank() ||
+            accounts.none { it.id == account && it.optBoolean("enabled", true) }) return
+        // A resolved UUID represents one message, never a whole thread or a checked set.
+        val message = row.with("message_count", 1)
+        endRowSelection()
+        if (reply) {
+            closeMessage()
+            composeReplyFromList(message)
+        } else openReader(message, inThread = false, reply = null, single = true)
+    }
+
     // Called by the host only after an authenticated unlock for the same server and user.
     // The caller consumes the stored id first and supplies a guard so a stale response or any
     // user activity, share, deep link, notification tap or logout cancels the restore.
@@ -981,11 +1055,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                 if (page != startPage || query != startQuery || current?.id != startCurrent ||
                     composing != startComposing || selection != startSelection ||
                     windows.size != startWindows || editors.size != startEditors) return@launch
-                val account = row.str("account_id")
-                if (account.isBlank() || accounts.none { it.id == account }) return@launch
-                if (row.str("folder").isBlank() || !canRestore()) return@launch
-                navigate(MailQuery(account = account, folder = row.str("folder")))
-                open(row)
+                if (canRestore()) openSingleMessage(row)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1402,7 +1472,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             cancel()
             return
         }
-        val view = query
+        val view = readerQueryFor(row)
+        val single = singleReader
         if (current?.id != row.id || !autoOpenReplyDraftAllowed(prefs, view, row, webScope = true)) {
             cancel()
             return
@@ -1412,11 +1483,11 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             cancel()
             return
         }
-        if (manualDraftRequest != 0L || replyDrafts[row.id]?.exists != true) {
+        if (manualDraftRequest != 0L || readerDraftStatus(row)?.exists != true) {
             cancel()
             return
         }
-        val threadedNow = threaded
+        val threadedNow = !single && threaded
         val accountId = view.account
         val revision = replyDraftRevision
         val key = listOf(
@@ -1430,13 +1501,13 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         autoDraftKey = key
         val token = ++autoDraftToken
         fun valid(): Boolean =
-            token == autoDraftToken && query == view && threaded == threadedNow &&
+            token == autoDraftToken && single == singleReader && (single || query == view && threaded == threadedNow) &&
                 replyDraftRevision == revision && current?.id == row.id &&
                 prefs.optBoolean("autoOpenReplyDrafts") &&
                 autoOpenReplyDraftAllowed(prefs, view, row, webScope = true) &&
                 manualDraftRequest == 0L &&
                 (composing == null || composing in automaticReplySeeds) &&
-                replyDrafts[row.id]?.exists == true
+                readerDraftStatus(row)?.exists == true
 
         autoDraftJob = scope.launch {
             try {
@@ -1450,6 +1521,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                     return@launch
                 }
                 val draft = seed.message ?: JSONObject()
+                if (single && draft.str("account_id") != accountId) return@launch
                 updateReplyDraftStatus(row.id, ReplyDraftStatus(
                     exists = true, accountId = draft.str("account_id"), source = "live"
                 ))
@@ -1460,7 +1532,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             } catch (e: Exception) {
                 if (valid()) {
                     updateReplyDraftStatus(row.id, ReplyDraftStatus(
-                        exists = replyDrafts[row.id]?.exists == true,
+                        exists = readerDraftStatus(row)?.exists == true,
                         error = e.userMessage(), source = "live"
                     ))
                     autoDraftHandledKey = key
@@ -1479,8 +1551,9 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             return
         }
         val view = query
-        val scopeThreaded = threaded
-        val account = view.account
+        val single = singleReader && current === row
+        val scopeThreaded = !single && threaded
+        val account = readerQueryFor(row).account
         val scopeCurrent = current?.id
         val scopeComposing = composing
         val sequence = ++draftRequestSequence
@@ -1491,7 +1564,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             try {
                 val seed = fetchReplyDraft(api, row, scopeThreaded, account)
                 if (draftRequestSequence != sequence) return@launch
-                val ownsContext = query == view && threaded == scopeThreaded &&
+                val ownsContext = query == view && (if (single) singleReader else threaded == scopeThreaded) &&
                     current?.id == scopeCurrent && composing === scopeComposing
                 if (!ownsContext) {
                     show(tr("선택한 메시지 또는 작성 창이 변경되어 답장 초안 열기가 취소되었습니다. 다시 열어 주세요."))
@@ -1503,6 +1576,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
                     return@launch
                 }
                 val draft = seed.message ?: JSONObject()
+                if (single && draft.str("account_id") != account) return@launch
                 val opened = commitReplyDraftSeed(row, seed, automatic = false) { true }
                 if (opened) {
                     updateReplyDraftStatus(row.id, ReplyDraftStatus(
@@ -1707,7 +1781,10 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         }
     }
 
-    private fun openReader(row: JSONObject, inThread: Boolean, reply: String?) {
+    private fun openReader(
+        row: JSONObject, inThread: Boolean, reply: String?,
+        single: Boolean = singleReader && (inThread || current === row)
+    ) {
         if (reply != null && !inThread && this.composeReplyFromList(row, reply == "replyAll")) return
         linkJob?.cancel()
         val previousId = current?.id
@@ -1726,10 +1803,11 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             autoDraftHandledKey = ""
         }
         current = item
+        singleReader = single
         val thread = row.str("thread_id")
         if (!inThread && thread.isNotBlank() && conversationMode == "pane") {
             threadJob = task {
-                val rows = threadMessages(row)
+                val rows = threadMessages(row, unified = !single && query.account.isBlank())
                 if (current?.id == row.id) {
                     conversation = rows
                     refreshTags()
@@ -1783,6 +1861,10 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun closeMessage() {
+        singleDraftJob?.cancel()
+        singleDraftJob = null
+        singleDraft = null
+        singleReader = false
         dropRetainedUnread()
         showImageConfirm = ""
         autoDraftJob?.cancel()

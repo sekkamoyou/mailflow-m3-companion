@@ -140,8 +140,8 @@ fun Reader(mail: Mailbox, message: JSONObject) {
         Surface(Modifier.weight(1f).fillMaxWidth(), color = MaterialTheme.colorScheme.surface,
             shape = MaterialTheme.shapes.extraLarge) {
             Column {
-                val draftStatus = mail.replyDrafts[message.id]
-                if (replyDraftVisible(message, mail.query.folder, draftStatus)) {
+                val draftStatus = mail.readerDraftStatus(message)
+                if (replyDraftVisible(message, mail.readerQueryFor(message).folder, draftStatus)) {
                     val retry = !draftStatus?.error.isNullOrBlank()
                     OutlinedButton(
                         onClick = { mail.replyDraft(message) },
