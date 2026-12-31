@@ -213,6 +213,8 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
     private var assistantActionsChecked = false
     private var listJob: Job? = null
+    internal var pendingSearch by mutableStateOf<MailQuery?>(null)
+        private set
     internal var userLoading by mutableStateOf(false)
         private set
     private var loadJob: Job? = null
@@ -271,11 +273,13 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            onError(e.userMessage())
+            // A cancelled transport can still complete with an IOException.
+            if (isActive) onError(e.userMessage())
         }
     }
 
     fun load() {
+        cancelPendingSearch()
         loadJob?.cancel()
         if (!api.demo) task(onError = {}) {
             val config = api.request("GET", "/auth/registration-status") as JSONObject
@@ -373,22 +377,40 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         return selectable
     }
 
+    internal fun cancelPendingSearch() {
+        if (pendingSearch == null) return
+        listJob?.cancel()
+        pendingSearch = null
+        userLoading = false
+        loading = false
+    }
+
     fun closeSearch() {
+        cancelPendingSearch()
+        if (query.search.isBlank()) return
         val origin = beforeSearch ?: MailQuery(query.account, query.folder)
         val restorePage = beforeSearchPageStart.coerceAtLeast(0)
         val restoreLoaded = beforeSearchOffset.coerceAtLeast(0)
-        beforeSearch = null
-        beforeSearchPageStart = 0
-        beforeSearchOffset = 0
         navigateInternal(origin, restoreOrder = true, targetPage = restorePage, restoreLoaded = restoreLoaded)
     }
 
-    fun search(value: String, all: Boolean = searchAllFolders) {
+    fun search(value: String, all: Boolean = searchAllFolders) = search(value, all, rememberTerm = true)
+
+    internal fun search(value: String, all: Boolean, rememberTerm: Boolean) {
         val term = value.trim().take(500)
         if (term.isEmpty()) return
         if (query.canScope) searchAllFolders = all
         val ref = (api as? HttpMailApi)?.let { messageReference(it.origin, term) }
-        if (ref == null) return navigate(query.forInboxSearch(term, all))
+        if (ref == null) {
+            val target = query.forInboxSearch(term, all)
+            if (target == pendingSearch) {
+                if (rememberTerm) recentSearches = inboxCommitRecentSearch(recentSearches, term)
+                return
+            }
+            navigateInternal(target, restoreOrder = true, targetPage = null, rememberTerm = rememberTerm)
+            return
+        }
+        cancelPendingSearch()
         linkJob?.cancel()
         linkJob = task {
             val row = api.request("GET", "/mail/resolve-message?ref=${encode(ref)}") as JSONObject
@@ -405,29 +427,22 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun navigate(next: MailQuery, restoreOrder: Boolean = true) {
+        navigateInternal(next, restoreOrder, targetPage = null)
+    }
+
+    private fun navigateInternal(
+        next: MailQuery, restoreOrder: Boolean, targetPage: Int?, restoreLoaded: Int = 0,
+        rememberTerm: Boolean = true
+    ) {
         val enteringSearch = next.search.isNotBlank() && query.search.isBlank()
         if (enteringSearch) {
             beforeSearch = query
             beforeSearchPageStart = pageStart
             beforeSearchOffset = offset
         }
-        if (next.search.isBlank()) {
-            beforeSearch = null
-            beforeSearchPageStart = 0
-            beforeSearchOffset = 0
-        }
-        navigateInternal(next, restoreOrder, targetPage = null)
-    }
-
-    private fun navigateInternal(
-        next: MailQuery, restoreOrder: Boolean, targetPage: Int?, restoreLoaded: Int = 0
-    ) {
         linkJob?.cancel()
-        collapseThread()
-        resetReplyDraftState()
+        cancelPendingSearch()
         page = Page.MAIL
-        closeMessage()
-        selection = emptySet()
         val scopeChanged = query.account != next.account || query.folder != next.folder
         val destination = if (scopeChanged && next.search.isBlank() && query.search.isBlank())
             next.copy(category = "") else next
@@ -437,28 +452,52 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         val target = if (restoreOrder && (changed || normalized.atRoot && normalized == MailQuery())) {
             normalized.withOrder(prefs)
         } else normalized
+        if (target.search.isNotBlank()) recentSearches = inboxSearchHistoryResult(recentSearches, target.search, rememberTerm)
         if (target == query && targetPage == null) {
+            closeMessage()
+            collapseThread()
+            selection = emptySet()
             refresh()
             return
         }
-        query = target
-        if (countsChanged) categoryCounts = JSONObject()
-        if (changed) {
-            refreshCategories()
-            clearBodyCache()
+        fun commitDestination() {
+            metadataJob?.cancel()
+            collapseThread()
+            resetReplyDraftState()
+            closeMessage()
+            selection = emptySet()
+            query = target
+            if (target.search.isBlank()) {
+                beforeSearch = null
+                beforeSearchPageStart = 0
+                beforeSearchOffset = 0
+            }
+            if (countsChanged) categoryCounts = JSONObject()
+            if (changed) {
+                refreshCategories()
+                clearBodyCache()
+            }
+            offset = if (paginated) 0 else restoreLoaded.coerceAtLeast(0)
+            pageStart = if (paginated) (targetPage ?: 0).coerceAtLeast(0) else 0
+            total = null
+            messages = emptyList()
+            more = false
+            roleViewFolders = emptyList()
         }
-        if (target.search.isNotBlank()) recentSearches = (listOf(target.search) + recentSearches).distinct().take(10)
-        offset = if (paginated) 0 else restoreLoaded.coerceAtLeast(0)
-        pageStart = if (paginated) (targetPage ?: 0).coerceAtLeast(0) else 0
-        total = null
-        messages = emptyList()
-        more = false
-        roleViewFolders = emptyList()
-        refresh(target = pageStart)
+        // Only carry a list across a search within the same account and folder.
+        // Publish the query with its first page, never a new query with old rows.
+        if (!scopeChanged && messages.isNotEmpty() && (target.search.isNotBlank() || query.search.isNotBlank())) {
+            pendingSearch = target
+            requestList(target, append = false, sync = false, target = targetPage ?: 0,
+                loaded = restoreLoaded, onArrival = ::commitDestination)
+        } else {
+            commitDestination()
+            refresh(target = pageStart)
+        }
     }
 
     fun turnPage(forward: Boolean) {
-        if (!paginated || userLoading || (forward && !more) || (!forward && pageStart == 0)) return
+        if (!paginated || userLoading || pendingSearch != null || (forward && !more) || (!forward && pageStart == 0)) return
         closeMessage()
         collapseThread()
         selection = emptySet()
@@ -466,15 +505,28 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun refresh(append: Boolean = false, sync: Boolean = false, target: Int = pageStart) {
+        if (pendingSearch == null) requestList(query, append, sync, target, offset)
+    }
+
+    private fun requestList(
+        view: MailQuery, append: Boolean, sync: Boolean, target: Int, loaded: Int,
+        onArrival: (() -> Unit)? = null
+    ) {
         listJob?.cancel()
-        val view = query
         val paged = paginated
-        val start = if (paged) target else if (append) offset else 0
-        val limit = if (append || paged) pageSize else maxOf(pageSize, offset)
+        val start = if (paged) target else if (append) loaded else 0
+        val limit = if (append || paged) pageSize else maxOf(pageSize, loaded)
+        val grouped = conversationMode != "off" && view.search.isBlank() && view.folder != "Snoozed"
         error = ""
         loading = true
         userLoading = sync || append || (paged && target != pageStart)
-        listJob = task({ error = it; loading = false; userLoading = false }) {
+        listJob = task({
+            if (pendingSearch == view) onArrival?.invoke()
+            pendingSearch = null
+            error = it
+            loading = false
+            userLoading = false
+        }) {
             if (sync) {
                 val payload = JSONObject()
                 if (view.account.isNotEmpty()) payload.put("accountId", view.account)
@@ -490,12 +542,16 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             }
             var roleFolderPayload: List<JSONObject>? = null
             val result = loadMailRange(start, limit, if (view.search.isEmpty()) 500 else 200, paged) { position, count ->
-                val data = api.request("GET", view.path(position, count, threaded, conversationMode == "pane")) as JSONObject
+                val data = api.request("GET", view.path(position, count, grouped, conversationMode == "pane")) as JSONObject
                 if (roleFolderPayload == null) roleFolderPayload = data.optJSONArray("roleFolders")?.objects()
                 data
             }
-            if (query != view) return@task
+            if (!currentCoroutineContext().isActive) return@task
+            val priorRows = messages
+            onArrival?.invoke()
+            pendingSearch = null
             userLoading = false
+            if (query != view) return@task
             val openedRow = if (!append && view.unread && view.search.isBlank() &&
                 (!paged || pageStart == result.start)) messages.find { it.id == current?.id } else null
             val expandedKey = expandedId?.let { id ->
@@ -515,7 +571,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             }
             val previews = prefs.optBoolean("showMessagePreviews", true)
             val missing = if (api.demo) emptySet() else missingInboxMetadata(incoming, previews)
-            messages = retainInboxMetadata(incoming, messages, missing, previews)
+            messages = retainInboxMetadata(incoming, priorRows, missing, previews)
             selection = selection.intersect(messages.map { it.id }.toSet())
             more = result.more
             loading = false
@@ -1786,6 +1842,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         row: JSONObject, inThread: Boolean, reply: String?,
         single: Boolean = singleReader && (inThread || current === row)
     ) {
+        cancelPendingSearch()
         if (reply != null && !inThread && this.composeReplyFromList(row, reply == "replyAll")) return
         linkJob?.cancel()
         val previousId = current?.id
@@ -2403,6 +2460,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun pause() {
+        cancelPendingSearch()
         categoryJob?.cancel()
         linkJob?.cancel()
         inlineJob?.cancel()

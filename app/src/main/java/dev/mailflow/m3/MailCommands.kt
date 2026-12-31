@@ -260,7 +260,7 @@ internal fun MailCommands(mail: Mailbox, drawer: () -> Unit) {
     }
     DisposableEffect(mail) {
         mail.keyHandler = { event ->
-            if (mail.searchFieldFocused || mail.commandMode.isNotEmpty() || modal.isNotEmpty() || mail.composing != null) false
+            if (mail.searchFieldFocused || mail.pendingSearch != null || mail.commandMode.isNotEmpty() || modal.isNotEmpty() || mail.composing != null) false
             else {
                 val key = event.shortcutBindingFromEvent()
                 val name = key?.let { sequence.resolve(it, event.eventTime, mail.prefs.optJSONObject("shortcuts")) }

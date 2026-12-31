@@ -84,18 +84,21 @@ internal class MailSearchState(private val mail: Mailbox) {
         private set
     var input: String
         get() = inputValue.text
-        set(value) { inputValue = TextFieldValue(value, TextRange(value.length)) }
+        set(value) { edit(TextFieldValue(value, TextRange(value.length))) }
 
     fun edit(next: TextFieldValue) {
-        inputValue = next.copy(text = inboxSearchInput(next.text))
+        val text = inboxSearchInput(next.text)
+        if (inboxSearchTerm(text) != inboxSearchTerm(input)) mail.cancelPendingSearch()
+        inputValue = next.copy(text = text)
     }
     var all by mutableStateOf(false)
     var hints by mutableStateOf(false)
-    val waiting get() = editing && inboxSearchTerm(input) != mail.query.search
+    val waiting get() = mail.pendingSearch != null || (editing && inboxSearchTerm(input) != mail.query.search)
 
     fun open(context: android.content.Context) {
-        input = mail.query.search
-        all = if (input.isNotBlank() && mail.query.canScope) !mail.query.inFolder else inboxSavedSearchAllFolders(context)
+        val view = mail.pendingSearch ?: mail.query
+        inputValue = TextFieldValue(view.search, TextRange(view.search.length))
+        all = if (input.isNotBlank() && view.canScope) !view.inFolder else inboxSavedSearchAllFolders(context)
         hints = false
         editing = true
     }
@@ -103,7 +106,7 @@ internal class MailSearchState(private val mail: Mailbox) {
     fun dismiss(clear: Boolean = false) {
         editing = false
         hints = false
-        if (clear && mail.query.search.isNotBlank()) mail.closeSearch()
+        if (clear) mail.closeSearch()
     }
 
     fun search(before: () -> Unit, commit: Boolean, keepEditing: Boolean = false) {
@@ -114,9 +117,7 @@ internal class MailSearchState(private val mail: Mailbox) {
         }
         if (mail.query.search != term || (mail.query.canScope && all == mail.query.inFolder)) {
             if (mail.query.search.isBlank()) before()
-            val previous = mail.recentSearches
-            mail.search(term, all)
-            if (mail.query.search == term) mail.recentSearches = inboxSearchHistoryResult(previous, term, commit)
+            mail.search(term, all, rememberTerm = commit)
         } else if (commit) mail.recentSearches = inboxCommitRecentSearch(mail.recentSearches, term)
         if (commit && !keepEditing) dismiss()
     }
@@ -190,12 +191,6 @@ internal fun MailSearchField(mail: Mailbox, state: MailSearchState, before: () -
                     }
                 }
             )
-            if (searchMatchShowsProgress(state.waiting)) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(24.dp).semantics { contentDescription = tr("검색 중…") },
-                    color = colors.primary, trackColor = colors.secondaryContainer, strokeWidth = 2.dp
-                )
-            }
             if (searchMatchShowsClear(state.input)) {
                 BarIcon(Icons.Outlined.Clear, tr("지우기")) {
                     state.input = ""
@@ -255,7 +250,6 @@ private fun DesktopMailSearchField(mail: Mailbox, state: MailSearchState, before
             }
             BarIcon(Icons.Outlined.Search, tr("검색 실행"), state.input.isNotBlank()) { state.search(before, true) }
         }
-        if (state.waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 

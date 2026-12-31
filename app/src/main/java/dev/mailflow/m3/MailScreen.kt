@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -166,7 +167,7 @@ fun MailScreen(mail: Mailbox, onLock: () -> Unit, onLogout: () -> Unit) {
         fixed = fixedLeftState,
         drawerState = drawer,
         modifier = Modifier.onPreviewKeyEvent { event ->
-            !mail.findingText && mail.page == Page.MAIL && mail.composing == null &&
+            !mail.findingText && !search.waiting && mail.page == Page.MAIL && mail.composing == null &&
                 mail.keyHandler?.invoke(event.nativeKeyEvent) == true
         },
         gesturesEnabled = drawer.isOpen ||
@@ -404,118 +405,36 @@ private fun Inbox(
                 if (mail.selection.isEmpty()) InboxEmptySelectionBar(mail) else SelectionBar(mail)
             } else {
                 InboxHeading(mail, wide, layout, menu, accounts, search, gtd, onBeforeSearch)
-                if (!search.waiting) InboxFilters(mail, gtd, wide)
-                if (!search.waiting) InboxSearchScopeBar(mail)
             }
-            if (gtd.active && !search.waiting) {
-                InboxGtdContent(gtd, Modifier.weight(1f).fillMaxWidth())
-            } else if (search.waiting) {
-                Spacer(Modifier.weight(1f))
-            } else Column(Modifier.weight(1f)) {
-                PullToRefreshBox(
-                    isRefreshing = mail.loading && mail.messages.isEmpty(),
-                    onRefresh = { if (!mail.loading) mail.refresh(sync = true) },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    LazyColumn(
-                        state = scroll, modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = if (wide) 68.dp else 120.dp)
-                    ) {
-                        // A stable first item lets a live arrival appear when already at the top.
-                        item(key = "top") { Spacer(Modifier.height(1.dp)) }
-                        if (folderHits.isNotEmpty()) item(key = "folder-results") {
-                            InboxFolderSearchResults(mail, folderHits)
-                        }
-                        if (mail.error.isNotEmpty() && mail.messages.isEmpty()) item {
-                            val searching = view.search.isNotBlank()
-                            StatusPanel(
-                                Icons.Outlined.CloudOff,
-                                if (searching) tr("검색 실패") else tr("메일을 불러올 수 없습니다"),
-                                mail.error, tr("다시 시도"),
-                                secondaryAction = if (searching) tr("검색어 지우기") else "",
-                                secondaryClick = { if (searching) mail.closeSearch() }
-                            ) { if (searching) mail.refresh() else mail.load() }
-                        }
-                        if (mail.messages.isEmpty() && !mail.loading && mail.error.isBlank()) item {
-                            val empty = inboxEmptyMessage(
-                                view, mail.accounts.any { it.optBoolean("enabled", true) }, mail.categorized
-                            )
-                            if (empty.category != null) {
-                                EmptyInboxCategory(empty.category, mail.categoryCounts)
-                            } else {
-                                val icon = when {
-                                    view.search.isNotBlank() || view.unread -> Icons.Outlined.SearchOff
-                                    view.folder == "Snoozed" -> Icons.Outlined.Schedule
-                                    view.folder == "INBOX" -> Icons.Outlined.Inbox
-                                    else -> Icons.Outlined.Folder
-                                }
-                                StatusPanel(icon, empty.title, empty.detail, empty.action) {
-                                    when (empty.actionKind) {
-                                        InboxEmptyAction.CLEAR_SEARCH -> mail.closeSearch()
-                                        InboxEmptyAction.SHOW_ALL -> mail.navigate(view.copy(unread = false))
-                                        InboxEmptyAction.COMPOSE -> mail.compose()
-                                        InboxEmptyAction.ACCOUNTS -> mail.page = Page.ACCOUNTS
-                                        InboxEmptyAction.NONE -> Unit
-                                    }
-                                }
-                            }
-                        }
-                        mail.messages.forEach { row ->
-                            item(key = inboxRowKey(row, mail.threaded), contentType = "message") {
-                                val animate = Modifier.animateItem(
-                                    fadeInSpec = motion.defaultEffectsSpec(),
-                                    placementSpec = motion.defaultSpatialSpec(),
-                                    fadeOutSpec = motion.fastEffectsSpec()
-                                )
-                                if (fixedLeft) {
-                                    Row(Modifier.fillMaxWidth().then(animate), verticalAlignment = Alignment.CenterVertically) {
-                                        InboxMessageDragHandle(mail, row, dragController)
-                                        Box(Modifier.weight(1f)) { MessageRow(mail, row) }
-                                    }
-                                } else {
-                                    MessageRow(mail, row, animate)
-                                }
-                            }
-                            if (!selecting && row.id == mail.expandedId) {
-                                if (mail.inlineMessages.isEmpty()) item(key = "progress") {
-                                    if (mail.inlineError.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
-                                    else StatusPanel(Icons.Outlined.CloudOff, tr("대화를 열 수 없습니다"), mail.inlineError, tr("다시 시도")) {
-                                        mail.expandThread(row)
-                                    }
-                                }
-                                items(mail.inlineMessages, key = { "thread-" + it.id }, contentType = { "reply" }) { reply ->
-                                    InlineMessage(mail, reply, Modifier.animateItem())
-                                }
-                            }
-                        }
-                        if (!mail.paginated && mail.more) item(key = "load-more") {
-                            LaunchedEffect(mail.messages.size, mail.loading) {
-                                if (!mail.loading && mail.error.isBlank()) mail.refresh(append = true)
-                            }
-                            Box(Modifier.fillMaxWidth().padding(12.dp).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                                if (mail.loading) LoadingIndicator(modifier = Modifier.size(40.dp))
-                                else TextButton({ mail.refresh(append = true) }) { Text(tr("메일 더 보기")) }
-                            }
-                        } else if (!mail.paginated && mail.messages.isNotEmpty()) item(key = "end-of-list") {
-                            Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                Text(tr("더 이상 메시지가 없습니다"), style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant)
-                            }
-                        }
+            val waiting = searchMatchShowsProgress(search.waiting)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                // The visible list still belongs to the previous query. Keep it
+                // mounted but block input and accessibility actions until commit.
+                val freeze = if (waiting) Modifier.clearAndSetSemantics { }
+                    .onPreviewKeyEvent { true } else Modifier
+                Column(Modifier.fillMaxSize().then(freeze)) {
+                    if (!selecting) {
+                        InboxFilters(mail, gtd, wide)
+                        InboxSearchScopeBar(mail)
                     }
-                    // Keep the viewport and its end anchor identical on refresh.
-                    if (mail.mutating || (mail.userLoading && mail.messages.isNotEmpty())) {
-                        LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
-                    } else if (mail.error.isNotBlank() && mail.messages.isNotEmpty()) {
-                        Snackbar(
-                            Modifier.align(Alignment.BottomCenter).padding(8.dp),
-                            action = { TextButton({ mail.refresh() }) { Text(tr("다시 시도")) } }
-                        ) { Text(mail.error, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    if (gtd.active) {
+                        InboxGtdContent(gtd, Modifier.weight(1f).fillMaxWidth())
+                    } else InboxRows(mail, view, scroll, wide, fixedLeft, selecting, folderHits, dragController)
+                    if (!gtd.active) InboxPagination(mail)
+                }
+                if (waiting) {
+                    val label = tr("검색 중…")
+                    Box(Modifier.matchParentSize().pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                        }
+                    }.clearAndSetSemantics { contentDescription = label }) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                 }
             }
-            if (!gtd.active && !search.waiting) InboxPagination(mail)
         }
+
         Column(Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = if (mail.paginated && (mail.more || mail.pageStart > 0)) 62.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             AnimatedVisibility(showTop && !gtd.active && !selecting && !search.waiting) {
@@ -527,6 +446,116 @@ private fun Inbox(
                 exit = fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec())) {
                 ShellMatchFab(false, tr("메일 쓰기"), { mail.compose() })
             }
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.InboxRows(
+    mail: Mailbox, view: MailQuery, scroll: LazyListState, wide: Boolean, fixedLeft: Boolean,
+    selecting: Boolean, folderHits: List<InboxFolderSearchHit>, dragController: InboxDragController
+) {
+    val colors = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    PullToRefreshBox(
+        isRefreshing = mail.loading && mail.messages.isEmpty() && mail.pendingSearch == null,
+        onRefresh = { if (!mail.loading) mail.refresh(sync = true) },
+        modifier = Modifier.weight(1f)
+    ) {
+        LazyColumn(
+            state = scroll, modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = if (wide) 68.dp else 120.dp)
+        ) {
+            // A stable first item lets a live arrival appear when already at the top.
+            item(key = "top") { Spacer(Modifier.height(1.dp)) }
+            if (folderHits.isNotEmpty()) item(key = "folder-results") {
+                InboxFolderSearchResults(mail, folderHits)
+            }
+            if (mail.error.isNotEmpty() && mail.messages.isEmpty()) item {
+                val searching = view.search.isNotBlank()
+                StatusPanel(
+                    Icons.Outlined.CloudOff,
+                    if (searching) tr("검색 실패") else tr("메일을 불러올 수 없습니다"),
+                    mail.error, tr("다시 시도"),
+                    secondaryAction = if (searching) tr("검색어 지우기") else "",
+                    secondaryClick = { if (searching) mail.closeSearch() }
+                ) { if (searching) mail.refresh() else mail.load() }
+            }
+            if (mail.messages.isEmpty() && !mail.loading && mail.error.isBlank()) item {
+                val empty = inboxEmptyMessage(
+                    view, mail.accounts.any { it.optBoolean("enabled", true) }, mail.categorized
+                )
+                if (empty.category != null) {
+                    EmptyInboxCategory(empty.category, mail.categoryCounts)
+                } else {
+                    val icon = when {
+                        view.search.isNotBlank() || view.unread -> Icons.Outlined.SearchOff
+                        view.folder == "Snoozed" -> Icons.Outlined.Schedule
+                        view.folder == "INBOX" -> Icons.Outlined.Inbox
+                        else -> Icons.Outlined.Folder
+                    }
+                    StatusPanel(icon, empty.title, empty.detail, empty.action) {
+                        when (empty.actionKind) {
+                            InboxEmptyAction.CLEAR_SEARCH -> mail.closeSearch()
+                            InboxEmptyAction.SHOW_ALL -> mail.navigate(view.copy(unread = false))
+                            InboxEmptyAction.COMPOSE -> mail.compose()
+                            InboxEmptyAction.ACCOUNTS -> mail.page = Page.ACCOUNTS
+                            InboxEmptyAction.NONE -> Unit
+                        }
+                    }
+                }
+            }
+            mail.messages.forEach { row ->
+                item(key = inboxRowKey(row, mail.threaded), contentType = "message") {
+                    val animate = if (view.search.isNotBlank()) Modifier else Modifier.animateItem(
+                        fadeInSpec = motion.defaultEffectsSpec(),
+                        placementSpec = motion.defaultSpatialSpec(),
+                        fadeOutSpec = motion.fastEffectsSpec()
+                    )
+                    if (fixedLeft) {
+                        Row(Modifier.fillMaxWidth().then(animate), verticalAlignment = Alignment.CenterVertically) {
+                            InboxMessageDragHandle(mail, row, dragController)
+                            Box(Modifier.weight(1f)) { MessageRow(mail, row) }
+                        }
+                    } else {
+                        MessageRow(mail, row, animate)
+                    }
+                }
+                if (!selecting && row.id == mail.expandedId) {
+                    if (mail.inlineMessages.isEmpty()) item(key = "progress") {
+                        if (mail.inlineError.isBlank()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        else StatusPanel(Icons.Outlined.CloudOff, tr("대화를 열 수 없습니다"), mail.inlineError, tr("다시 시도")) {
+                            mail.expandThread(row)
+                        }
+                    }
+                    items(mail.inlineMessages, key = { "thread-" + it.id }, contentType = { "reply" }) { reply ->
+                        InlineMessage(mail, reply, Modifier.animateItem())
+                    }
+                }
+            }
+            if (!mail.paginated && mail.more) item(key = "load-more") {
+                LaunchedEffect(mail.messages.size, mail.loading) {
+                    if (!mail.loading && mail.error.isBlank()) mail.refresh(append = true)
+                }
+                Box(Modifier.fillMaxWidth().padding(12.dp).heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                    if (mail.loading) LoadingIndicator(modifier = Modifier.size(40.dp))
+                    else TextButton({ mail.refresh(append = true) }) { Text(tr("메일 더 보기")) }
+                }
+            } else if (!mail.paginated && mail.messages.isNotEmpty()) item(key = "end-of-list") {
+                Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                    Text(tr("더 이상 메시지가 없습니다"), style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
+                }
+            }
+        }
+        // Keep the viewport and its end anchor identical on refresh.
+        if (mail.mutating || (mail.userLoading && mail.messages.isNotEmpty())) {
+            LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+        } else if (mail.error.isNotBlank() && mail.messages.isNotEmpty()) {
+            Snackbar(
+                Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                action = { TextButton({ mail.refresh() }) { Text(tr("다시 시도")) } }
+            ) { Text(mail.error, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
     }
 }

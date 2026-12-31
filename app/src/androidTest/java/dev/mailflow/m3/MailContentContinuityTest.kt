@@ -96,4 +96,19 @@ class MailContentContinuityTest {
         ui.waitForIdle()
         assertEquals(before, listOf(preview, label).map { it.assertIsDisplayed().fetchSemanticsNode().boundsInRoot })
     }
+
+    @Test fun searchKeepsRowsButHidesStaleActionsUntilArrival() {
+        start()
+        val before = mail.messages
+        val gate = CompletableDeferred<Unit>()
+        ui.onNodeWithText("Report").assertIsDisplayed()
+        ui.runOnIdle { searchGate = gate; mail.search("unknown") }
+        ui.onNodeWithContentDescription(tr("검색 중…")).assertIsDisplayed()
+        ui.onNodeWithText("Report").assertDoesNotExist()
+        ui.runOnIdle { assertSame(before, mail.messages) }
+        gate.complete(Unit)
+        ui.waitUntil(5000) { mail.query.search == "unknown" && !mail.loading }
+        ui.onNodeWithContentDescription(tr("검색 중…")).assertDoesNotExist()
+        ui.runOnIdle { assertTrue(mail.messages.isEmpty()) }
+    }
 }

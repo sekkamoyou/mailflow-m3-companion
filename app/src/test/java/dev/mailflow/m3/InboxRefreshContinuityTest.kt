@@ -105,7 +105,7 @@ class InboxRefreshContinuityTest {
         assertEquals("Sent", mail.messages.single().getJSONArray("folder_paths").getString(0))
     }
 
-    @Test fun reselectKeepsTheCommittedListUntilResultsArrive() {
+    @Test fun reselectAndSearchKeepTheCommittedListUntilResultsArrive() {
         mail.load()
         val old = mail.messages
         val view = mail.query
@@ -114,5 +114,41 @@ class InboxRefreshContinuityTest {
         assertSame(old, mail.messages)
         assertFalse(mail.userLoading)
         listGate!!.complete(Unit)
+        val gate = CompletableDeferred<Unit>()
+        listGate = gate
+        val visible = mail.messages
+        mail.search("first", all = true, rememberTerm = false)
+        assertSame(visible, mail.messages)
+        assertEquals(view, mail.query)
+        assertEquals("first", mail.pendingSearch?.search)
+        assertTrue(mail.recentSearches.isEmpty())
+        gate.complete(Unit)
+        assertNull(mail.pendingSearch)
+        assertEquals("first", mail.query.search)
+        listGate = CompletableDeferred()
+        mail.closeSearch()
+        assertEquals("first", mail.query.search)
+        assertEquals(1, mail.messages.size)
+        listGate!!.complete(Unit)
+        assertEquals(view, mail.query)
+    }
+
+    @Test fun cancelledSearchNeverReplacesNewerResultsEvenOnLateError() {
+        mail.load()
+        for (error in listOf(false, true)) {
+            failure = error
+            val gate = CompletableDeferred<Unit>()
+            listGate = gate
+            mail.search("obsolete")
+            listGate = null
+            failure = false
+            mail.search("actual")
+            gate.complete(Unit)
+            assertEquals("actual", mail.query.search)
+            assertEquals(1, mail.messages.size)
+            assertTrue(mail.error.isEmpty())
+            assertFalse(mail.loading)
+            mail.closeSearch()
+        }
     }
 }
