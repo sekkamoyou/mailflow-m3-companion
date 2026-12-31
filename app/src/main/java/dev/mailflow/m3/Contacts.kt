@@ -30,11 +30,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -67,22 +70,20 @@ internal fun avatarPaths(email: String, hasPhoto: Boolean, prefs: JSONObject): L
 @Composable
 fun ContactsScreen(api: MailApi, onBack: () -> Unit, onCompose: (String) -> Unit) {
     var query by retain(api) { mutableStateOf("") }
-    var rows by remember { mutableStateOf(emptyList<JSONObject>()) }
-    var offset by remember { mutableIntStateOf(0) }
-    var total by remember { mutableIntStateOf(0) }
+    var rows by remember(api) { mutableStateOf(emptyList<JSONObject>()) }
+    var offset by remember(api) { mutableIntStateOf(0) }
+    var total by remember(api) { mutableIntStateOf(0) }
     var refresh by remember { mutableIntStateOf(0) }
     var filter by retain(api) { mutableStateOf("") }
     var carddav by retain(api) { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf("") }
-    var endReached by remember { mutableStateOf(false) }
+    var endReached by remember(api) { mutableStateOf(false) }
     var editing by retain(api) { mutableStateOf<JSONObject?>(null) }
     var selectedId by retain(api) { mutableStateOf<String?>(null) }
-    var detail by remember { mutableStateOf<JSONObject?>(null) }
+    var detail by remember(api) { mutableStateOf<JSONObject?>(null) }
     var detailLoading by remember { mutableStateOf(false) }
     var detailError by remember { mutableStateOf("") }
     var detailRefresh by remember { mutableIntStateOf(0) }
-    var prefs by remember { mutableStateOf(JSONObject()) }
+    var prefs by remember(api) { mutableStateOf(JSONObject()) }
     val scroll = rememberLazyListState()
 
     LaunchedEffect(api) {
@@ -95,34 +96,39 @@ fun ContactsScreen(api: MailApi, onBack: () -> Unit, onCompose: (String) -> Unit
         ContactsCardDav(api) { carddav = false; offset = 0; refresh++ }
         return
     }
+    // Keep the last page visible while a new search settles. Loading and errors
+    // belong to one request, so a cancelled lookup cannot re-enable stale rows.
+    var loading by remember(api, query, filter, offset, refresh) { mutableStateOf(true) }
+    var error by remember(api, query, filter, offset, refresh) { mutableStateOf("") }
+    val replacing = loading && offset == 0
     LaunchedEffect(api, query, filter, offset, refresh) {
-        loading = true
-        error = ""
-        if (offset == 0) {
-            rows = emptyList()
-            total = 0
-            endReached = false
-            scroll.scrollToItem(0)
-            if (query.isNotBlank()) delay(M3_CONTACT_SEARCH_DEBOUNCE_MS)
-        }
+        val firstPage = offset == 0
+        val path = "/contacts?limit=$M3_CONTACT_PAGE_SIZE&offset=$offset&q=${encode(query.trim())}" +
+            if (filter.isNotEmpty()) "&is_auto=$filter" else ""
+        if (firstPage && query.isNotBlank()) delay(M3_CONTACT_SEARCH_DEBOUNCE_MS)
         try {
-            val path = "/contacts?limit=$M3_CONTACT_PAGE_SIZE&offset=$offset&q=${encode(query.trim())}" +
-                if (filter.isNotEmpty()) "&is_auto=$filter" else ""
             val response = api.request("GET", path) as JSONObject
+            ensureActive()
             val page = response.getJSONArray("contacts").objects()
-            rows = (rows + page).distinctBy { it.getString("id") }
+            rows = (if (firstPage) page else rows + page).distinctBy { it.getString("id") }
             total = response.optInt("total", rows.size)
             endReached = page.isEmpty() || rows.size >= total
+            if (firstPage) scroll.requestScrollToItem(0)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            ensureActive()
+            if (firstPage) {
+                rows = emptyList()
+                total = 0
+                endReached = false
+            }
             error = e.userMessage()
-        } finally {
-            loading = false
         }
+        loading = false
     }
 
-    LaunchedEffect(selectedId, detailRefresh) {
+    LaunchedEffect(api, selectedId, detailRefresh) {
         val id = selectedId ?: return@LaunchedEffect
         detailLoading = true
         detailError = ""
@@ -138,7 +144,7 @@ fun ContactsScreen(api: MailApi, onBack: () -> Unit, onCompose: (String) -> Unit
     }
 
     // Load the next page as the list approaches the bottom, honoring the current query/filter.
-    LaunchedEffect(scroll, rows.size, total, loading, error, endReached) {
+    LaunchedEffect(scroll, rows.size, total, loading, error, endReached, query, filter) {
         snapshotFlow { scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }.collect { last ->
             if (last >= rows.size - 5 && !loading && error.isEmpty() && !endReached && rows.size < total) {
                 offset = rows.size
@@ -192,7 +198,7 @@ fun ContactsScreen(api: MailApi, onBack: () -> Unit, onCompose: (String) -> Unit
                             }
                         }
                         ContactsListBody(
-                            api, rows, loading, error, query, filter, total, prefs, scroll, selectedId,
+                            api, rows, loading, replacing, error, query, filter, total, prefs, scroll, selectedId,
                             onQuery = { query = it; offset = 0 },
                             onFilter = { filter = it; offset = 0 },
                             onRetry = { refresh++ },
@@ -252,7 +258,7 @@ fun ContactsScreen(api: MailApi, onBack: () -> Unit, onCompose: (String) -> Unit
             ) { padding ->
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
                     ContactsListBody(
-                        api, rows, loading, error, query, filter, total, prefs, scroll, selectedId,
+                        api, rows, loading, replacing, error, query, filter, total, prefs, scroll, selectedId,
                         onQuery = { query = it; offset = 0 },
                         onFilter = { filter = it; offset = 0 },
                         onRetry = { refresh++ },
@@ -270,6 +276,7 @@ private fun ContactsListBody(
     api: MailApi,
     rows: List<JSONObject>,
     loading: Boolean,
+    replacing: Boolean,
     error: String,
     query: String,
     filter: String,
@@ -287,7 +294,14 @@ private fun ContactsListBody(
         OutlinedTextField(
             value = query, onValueChange = onQuery,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            leadingIcon = {
+                if (replacing && rows.isNotEmpty()) {
+                    CircularProgressIndicator(
+                        Modifier.size(24.dp).semantics { contentDescription = tr("검색 중…") },
+                        strokeWidth = 2.dp
+                    )
+                } else Icon(Icons.Outlined.Search, null)
+            },
             trailingIcon = {
                 if (query.isNotEmpty()) IconButton({ onQuery("") }) {
                     Icon(Icons.Outlined.Close, tr("검색어 지우기"))
@@ -328,10 +342,11 @@ private fun ContactsListBody(
                         }
                     },
                     trailingContent = {
-                        if (email.matches(directoryAddress)) IconButton({ onCompose(email) }) {
+                        if (email.matches(directoryAddress)) IconButton({ onCompose(email) }, enabled = !replacing) {
                             Icon(Icons.Outlined.Mail, tr("{1} 메일 쓰기", name))
                         }
                     },
+                    enabled = !replacing,
                     onClick = { onOpen(contact) }
                 )
             }
@@ -346,7 +361,7 @@ private fun ContactsListBody(
                         if (query.isBlank()) tr("등록된 연락처가 없습니다.") else tr("검색 결과가 없습니다."),
                         Modifier.padding(24.dp)
                     )
-                    loading -> CircularProgressIndicator(Modifier.padding(16.dp))
+                    loading && !replacing -> CircularProgressIndicator(Modifier.padding(16.dp))
                 }
             }
             if (total > 0) item {
