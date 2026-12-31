@@ -151,4 +151,27 @@ class InboxRefreshContinuityTest {
             mail.closeSearch()
         }
     }
+
+    @Test fun bodyRemainsUntilRefetchedButDoesNotSurviveRevokedAccess() {
+        mail.load()
+        mail.open(mail.messages.single())
+        val first = requireNotNull(mail.body)
+        bodyGate = CompletableDeferred()
+        bodyText = "replacement"
+        mail.load()
+        assertSame(first, mail.body)
+        bodyGate!!.complete(Unit)
+        assertEquals("replacement", mail.body?.str("text"))
+        bodyFailure = IOException("offline")
+        mail.load()
+        assertEquals("replacement", mail.body?.str("text"))
+        assertNotNull(mail.snackbar.currentSnackbarData)
+        bodyFailure = ApiError(403, JSONObject())
+        mail.load()
+        assertNull(mail.body)
+        assertTrue(mail.bodyError.isNotBlank())
+        enabled = false
+        mail.load()
+        assertNull(mail.current)
+    }
 }

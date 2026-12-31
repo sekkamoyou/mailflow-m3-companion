@@ -289,19 +289,21 @@ fun MessageContent(
     val allowProxy = shown.optBoolean("remoteImagesProxied") && !shown.optBoolean("remoteImagesBlocked") && proxyAllowed
     val scroll = rememberLazyListState()
     val html = displayed.str("html")
-    var htmlFailed by remember(displayed, allowProxy) { mutableStateOf(false) }
+    val darkCss = displayed.str("darkCss")
+    val lightOnly = shown.optBoolean("lightOnly")
+    var htmlFailed by remember(html, darkCss, lightOnly, allowProxy) { mutableStateOf(false) }
     val showDocument = !plain && !empty && !htmlFailed && html.isNotBlank() && (search.isBlank() || !matchCase)
     // An envelope change must drop the previous WebView immediately, before a
     // coroutine starts building the replacement (including on an image revoke).
-    val document by key(displayed, showDocument, wantDark, paper, allowProxy) {
+    val document by key(html, darkCss, lightOnly, showDocument, wantDark, paper, allowProxy) {
         produceState<String?>(null) {
             if (!showDocument) return@produceState
             fun color(value: Color) = "#%06x".format(value.toArgb() and 0xffffff)
             val prepared = withContext(Dispatchers.Default) {
                 if (html.length > 8_000_000 || html.count { it == '<' } > 50_000) return@withContext null
                 try {
-                    mailHtmlDocument(html, message.id, allowProxy, wantDark, displayed.str("darkCss"),
-                        shown.optBoolean("lightOnly"), color(paper.surface), color(paper.onSurface), color(paper.primary))
+                    mailHtmlDocument(html, message.id, allowProxy, wantDark, darkCss,
+                        lightOnly, color(paper.surface), color(paper.onSurface), color(paper.primary))
                 } catch (_: IllegalArgumentException) { null }
             }
             if (prepared.isNullOrBlank()) htmlFailed = true else value = prepared
@@ -309,16 +311,16 @@ fun MessageContent(
     }
     // Text-only mail, case-sensitive search, and devices without a usable WebView keep
     // the selectable native reader. Do not parse a rich document twice on open.
-    val blocks by key(displayed, paper, plain, allowProxy, empty, showDocument, selectAll) {
+    val text = displayed.str("text")
+    val snippet = displayed.str("snippet").ifBlank { message.str("snippet") }
+    val blocks by key(html, text, snippet, paper, plain, allowProxy, empty, showDocument, selectAll) {
         produceState<List<ReaderBlock>?>(null) {
             if (empty && !plain || showDocument && !selectAll) {
                 value = emptyList()
                 return@produceState
             }
-            val source = displayed
             val result = withContext(Dispatchers.Default) {
-                readerBlocks(if (plain) "" else html, source.str("text"),
-                    source.str("snippet").ifBlank { message.str("snippet") }, message.id,
+                readerBlocks(if (plain) "" else html, text, snippet, message.id,
                     allowProxy, paper.primary, paper.surface, paper.onSurface) { destination = it }
             }
             if (!showDocument && wantDark && paper.surface.luminance() < .35f &&

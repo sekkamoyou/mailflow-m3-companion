@@ -280,6 +280,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
 
     fun load() {
         cancelPendingSearch()
+        revalidation?.cancel()
         loadJob?.cancel()
         if (!api.demo) task(onError = {}) {
             val config = api.request("GET", "/auth/registration-status") as JSONObject
@@ -288,6 +289,9 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         loadJob = task({ error = it; loading = false }) {
             assistantActionsChecked = false
             accounts = loadAccountsWithRetry(api)
+            current?.let { row ->
+                if (accounts.none { it.id == row.str("account_id") && it.optBoolean("enabled", true) }) closeMessage()
+            }
             val loadedPrefs = api.request("GET", "/auth/preferences") as JSONObject
             applyServerPrefsSnapshot(loadedPrefs, reset = true)
             prefs.str("language").takeIf { it.isNotEmpty() }?.let(AppLanguage::choose)
@@ -304,7 +308,46 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
             refreshCounts()
             accounts.filter { it.optBoolean("enabled", true) && (it.id == query.account || isExpanded(it.id)) }
                 .forEach { getFolders(it.id) }
-            current?.let { open(it) }
+            // A settings reload must not navigate away from the message or restart
+            // automatic read/reply actions. Revalidate it under the new image policy.
+            current?.let { row ->
+                val displayed = body
+                if (displayed == null || remoteImageBodyStale(
+                        displayed, prefs, row.str("from_email"), hasOneTimeRemoteImageGrant(row.id)
+                    )) {
+                    openReader(row, inThread = false, reply = null)
+                } else {
+                    ensureSelectedReplyDraftIndicator(row)
+                    revalidateReader(row)
+                }
+            }
+        }
+    }
+
+    private var revalidation: Job? = null
+
+    private fun revalidateReader(row: JSONObject) {
+        revalidation?.cancel()
+        revalidation = task(onError = { error ->
+            if (current?.id == row.id) {
+                body = null
+                bodyError = error
+            }
+        }) {
+            val fresh = try {
+                loadReaderBodyForPolicy(row)
+            } catch (error: java.io.IOException) {
+                // An offline refresh does not invalidate existing content. Always
+                // drop it on an access denial, deletion or policy change.
+                if (error is ApiError && error.status < 500) throw error
+                if (currentCoroutineContext().isActive && current?.id == row.id) show(error.userMessage())
+                return@task
+            }
+            if (currentCoroutineContext().isActive && current?.id == row.id) {
+                body = fresh
+                bodyError = ""
+                prefetchNeighbors(row)
+            }
         }
     }
 
@@ -1843,6 +1886,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
         single: Boolean = singleReader && (inThread || current === row)
     ) {
         cancelPendingSearch()
+        revalidation?.cancel()
         if (reply != null && !inThread && this.composeReplyFromList(row, reply == "replyAll")) return
         linkJob?.cancel()
         val previousId = current?.id
@@ -1919,6 +1963,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
     }
 
     fun closeMessage() {
+        revalidation?.cancel()
         singleDraftJob?.cancel()
         singleDraftJob = null
         singleDraft = null
@@ -2461,6 +2506,7 @@ class Mailbox(val api: MailApi, user: JSONObject, parent: CoroutineScope) {
 
     fun pause() {
         cancelPendingSearch()
+        revalidation?.cancel()
         categoryJob?.cancel()
         linkJob?.cancel()
         inlineJob?.cancel()

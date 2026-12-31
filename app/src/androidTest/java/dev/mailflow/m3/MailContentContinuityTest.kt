@@ -1,6 +1,5 @@
 package dev.mailflow.m3
 
-import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.compose.foundation.layout.*
@@ -110,5 +109,23 @@ class MailContentContinuityTest {
         ui.waitUntil(5000) { mail.query.search == "unknown" && !mail.loading }
         ui.onNodeWithContentDescription(tr("검색 중…")).assertDoesNotExist()
         ui.runOnIdle { assertTrue(mail.messages.isEmpty()) }
+    }
+
+    private fun browser(): WebView = ui.runOnIdle {
+        (frame.root.rootView as ViewGroup).descendants.filterIsInstance<WebView>().single { it.isShown }
+    }
+
+    @Test fun reloadKeepsTheRenderedDocument() {
+        start(1280)
+        ui.runOnIdle { mail.open(mail.messages.single()) }
+        frame.assertInDocument("Continuity sample")
+        val initial = browser()
+        val gate = CompletableDeferred<Unit>()
+        ui.runOnIdle { bodyGate = gate; mail.load() }
+        ui.waitUntil(5000) { bodyCount >= 2 }
+        assertSame(initial, browser())
+        gate.complete(Unit)
+        ui.waitForIdle()
+        assertSame(initial, browser())
     }
 }
